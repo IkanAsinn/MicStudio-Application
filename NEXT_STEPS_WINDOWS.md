@@ -20,7 +20,7 @@ Langkah berurutan yang harus dilakukan sendiri di Windows, karena cloud (Linux) 
    cmake -S windows/apo/shim -B build/shim -A x64
    cmake --build build/shim --config Release
    ```
-   Perbaiki TODO di `windows/apo/shim/MicStudioApo.h`/`.cpp` (header/lib `CBaseAudioProcessingObject`, agregasi COM, `CreateAudioMediaType`, `GetEffectsList`). Rujukan: contoh resmi SwapAPO di Windows-driver-samples (`audio/sysvad/APO`).
+   DLL ini sudah terbukti bisa dibangun di CI windows-latest. Sisa TODO di `windows/apo/shim/MicStudioApo.cpp` dan `dllmain.cpp`: flag APO untuk EFX capture, agregasi COM, `CreateAudioMediaType`, `GetEffectsList`, path ProgramData dari `SHGetKnownFolderPath`. Rujukan: contoh resmi SwapAPO di Windows-driver-samples (`audio/sysvad/APO`).
 
 ## 1. Fase 4: riset APO (lingkungan terisolasi, bukan laptop harian)
 

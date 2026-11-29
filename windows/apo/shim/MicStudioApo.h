@@ -14,7 +14,7 @@
 
 #include <windows.h>
 #include <audioenginebaseapo.h>
-#include <baseaudioprocessingobject.h>  // TODO(windows): pastikan tersedia di SDK/WDK yang dipakai CI.
+#include <baseaudioprocessingobject.h>  // Windows SDK; terbukti terkompilasi di CI windows-latest.
 #include <audioengineextensionapo.h>
 
 #include "clsid.h"

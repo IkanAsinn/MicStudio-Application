@@ -41,7 +41,7 @@ Terakhir diperbarui: 2026-11-29.
 
 ### Ditulis, belum diuji di Windows
 
-- `windows/apo/shim/*`: kelas COM APO (IAudioProcessingObject, RT, Configuration, IAudioSystemEffects2), class factory, `.def`, CMake. Build shim di CI diberi `continue-on-error` (eksperimental). TODO(windows) ada di kode dengan rujukan dokumentasi.
+- `windows/apo/shim/*`: kelas COM APO (IAudioProcessingObject, RT, Configuration, IAudioSystemEffects2), class factory, `.def`, CMake. **`MicStudioApo.dll` terkompilasi dan tertaut di CI windows-latest** (MSVC 19.52, SDK 10.0.26100, `audiobaseprocessingobject.lib`, `audiomediatypecrt.lib`), tetapi belum pernah dimuat atau dijalankan. TODO(windows) ada di kode dengan rujukan dokumentasi.
 - `windows/app/src/win/*`: registry HKLM/HKCU, registrasi COM, enumerasi MMDevice, `IAudioEndpointVolume`, `IMMNotificationClient`, autostart `HKCU\...\Run`, perintah `--install/--uninstall/--restore-last-good/--repair/--status/--autostart`. Hanya dicek kompilasi dan clippy (target `x86_64-pc-windows-msvc`).
 
 ### Belum dikerjakan

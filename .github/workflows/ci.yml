@@ -74,10 +74,7 @@ jobs:
           Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Lib" -Recurse -Filter *.lib |
             Where-Object { $_.FullName -match 'um\\x64' -and $_.Name -match 'audio|apo' } |
             ForEach-Object { $_.FullName }
-      - name: Build shim COM C++ (eksperimental, BELUM DIUJI DI WINDOWS)
-        # Header CBaseAudioProcessingObject mungkin tidak ada di image runner
-        # (lihat TODO di MicStudioApo.h). Kegagalan dilaporkan, tidak memblok.
-        continue-on-error: true
+      - name: Build DLL APO (shim COM C++ + staticlib Rust; dibangun, BELUM DIJALANKAN)
         run: |
           cmake -S windows/apo/shim -B build/shim -A x64
           cmake --build build/shim --config Release
