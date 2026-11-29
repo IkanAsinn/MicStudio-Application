@@ -16,7 +16,11 @@ pub const AUTOSTART_FLAG: &str = "--autostart";
 /// tidak absolut atau mengandung karakter yang tidak bisa dikutip aman.
 pub fn run_command(exe: &Path) -> Option<String> {
     let s = exe.to_str()?;
-    let absolute = exe.is_absolute() || (s.len() > 2 && s.as_bytes()[1] == b':');
+    // `C:\...` dianggap absolut di semua platform (agar teruji di Linux);
+    // `C:foo` (relatif terhadap drive) dan `\foo` ditolak.
+    let b = s.as_bytes();
+    let drive_abs = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    let absolute = drive_abs || exe.is_absolute();
     if !absolute || s.contains('"') || s.chars().any(char::is_control) {
         return None;
     }
@@ -48,7 +52,13 @@ mod tests {
         );
         assert!(run_command(Path::new("MicStudio.exe")).is_none());
         assert!(run_command(Path::new("C:\\a\"b.exe")).is_none());
-        assert!(run_command(Path::new("/opt/micstudio/MicStudio")).is_some());
+        assert!(run_command(Path::new("C:MicStudio.exe")).is_none());
+        assert!(run_command(Path::new(r"\MicStudio.exe")).is_none());
+        // Path gaya Unix hanya sah di luar Windows.
+        assert_eq!(
+            run_command(Path::new("/opt/micstudio/MicStudio")).is_some(),
+            !cfg!(windows)
+        );
     }
 
     #[test]
