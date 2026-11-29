@@ -1,0 +1,24 @@
+[package]
+name = "dsp-core"
+description = "Inti DSP Mic Studio: rantai gain, high-pass, noise suppression, gate, EQ, kompresor, limiter."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["rnnoise"]
+# Noise suppression RNNoise (profil Hemat) lewat crate Rust murni nnnoiseless.
+rnnoise = ["dep:nnnoiseless"]
+
+[dependencies]
+nnnoiseless = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+hound.workspace = true
+
+[[bench]]
+name = "deadline"
+harness = false
