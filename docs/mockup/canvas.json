@@ -1,0 +1,65 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-11-29T12:00:00Z"
+  },
+  "title": "Mockup Mic Studio",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1040,
+      "h": 680,
+      "title": "Equalizer"
+    },
+    "Dynamics.dc.html": {
+      "x": 1120,
+      "y": 0,
+      "w": 1040,
+      "h": 680,
+      "title": "Noise dan Gate"
+    },
+    "Tray.dc.html": {
+      "x": 3360,
+      "y": 0,
+      "w": 880,
+      "h": 820,
+      "title": "Tray dan Status"
+    },
+    "Backup.dc.html": {
+      "x": 2240,
+      "y": 0,
+      "w": 1040,
+      "h": 680,
+      "title": "Cadangan"
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Dynamics.dc.html",
+    "Backup.dc.html",
+    "Tray.dc.html"
+  ],
+  "notes": {
+    "t1": {
+      "x": 0,
+      "y": -260,
+      "text": "Mic Studio: mockup aplikasi pengendali",
+      "kind": "title1",
+      "maxW": 4240
+    },
+    "n1": {
+      "x": 0,
+      "y": 720,
+      "w": 300,
+      "text": "Nilai di grafik, meter, dan status hanyalah contoh. Aplikasi ringan: tray, jendela dibuat hanya saat dibuka, tanpa animasi saat tersembunyi.",
+      "fill": "gray"
+    }
+  },
+  "designSystems": []
+}

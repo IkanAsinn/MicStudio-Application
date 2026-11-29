@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Mic Studio, Tray dan Status</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:880px;height:820px;box-sizing:border-box;padding:32px;display:flex;gap:32px;align-items:flex-start;background:#0f1012;color:#e8e9ec;font-family:'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;font-size:14px;border-radius:10px;border:1px solid #34373d">
+  <div style="width:296px;flex:none;display:flex;flex-direction:column;gap:8px">
+    <span style="font-size:12px;color:#9ba0a8">Menu tray</span>
+    <div style="border-radius:12px;background:#25272b;border:1px solid #3a3e45;padding:12px;display:flex;flex-direction:column;gap:4px">
+      <div style="display:flex;align-items:center;gap:10px;padding:8px 8px 12px">
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4cc2b0" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        <div style="display:flex;flex-direction:column">
+          <span style="font-weight:600">Mic Studio</span>
+          <span style="font-size:12px;color:#5bd18a">Efek aktif di Cloud 3</span>
+        </div>
+      </div>
+      <span style="font-size:11px;letter-spacing:0.08em;color:#9ba0a8;padding:4px 8px">PRESET</span>
+      <sc-for list="{{presets}}" as="p" hint-placeholder-count="4">
+        <button style="display:flex;justify-content:space-between;align-items:center;text-align:left;padding:9px 8px;border-radius:8px;border:0;background:{{p.bg}};color:#e8e9ec;font-size:14px"><span>{{p.name}}</span><span style="color:#4cc2b0">{{p.mark}}</span></button>
+      </sc-for>
+      <div style="height:1px;background:#3a3e45;margin:6px 0"></div>
+      <button role="switch" aria-checked="true" style="display:flex;justify-content:space-between;align-items:center;padding:9px 8px;border-radius:8px;border:0;background:transparent;color:#e8e9ec;font-size:14px"><span>Efek aktif</span><span style="font-size:12px;color:#9ba0a8">Ctrl+Alt+B</span></button>
+      <button role="switch" aria-checked="true" style="display:flex;justify-content:space-between;align-items:center;padding:9px 8px;border-radius:8px;border:0;background:transparent;color:#e8e9ec;font-size:14px"><span>Mulai bersama Windows</span><span style="font-size:12px;color:#4cc2b0">Aktif</span></button>
+      <button style="text-align:left;padding:9px 8px;border-radius:8px;border:0;background:transparent;color:#e8e9ec;font-size:14px">Buka Mic Studio</button>
+      <button style="text-align:left;padding:9px 8px;border-radius:8px;border:0;background:transparent;color:#e8e9ec;font-size:14px">Keluar (efek tetap berjalan)</button>
+    </div>
+  </div>
+  <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:16px">
+    <span style="font-size:12px;color:#9ba0a8">Status dan Perbaikan</span>
+    <div style="border-radius:12px;background:#1e2024;border:1px solid #2c2f34;padding:16px;display:flex;flex-direction:column;gap:12px">
+      <h1 style="margin:0;font-size:18px;font-weight:600">Pemeriksaan saat start</h1>
+      <sc-for list="{{checks}}" as="c" hint-placeholder-count="5">
+        <div style="display:flex;gap:10px;align-items:flex-start">
+          <span style="flex:none;margin-top:5px;width:10px;height:10px;border-radius:50%;background:{{c.color}}"></span>
+          <div style="display:flex;flex-direction:column;gap:2px">
+            <span style="font-size:14px;font-weight:600">{{c.title}}</span>
+            <span style="font-size:12px;color:#9ba0a8">{{c.note}}</span>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+    <div style="border-radius:12px;background:#2a2318;border:1px solid #e8b04a;padding:16px;display:flex;flex-direction:column;gap:10px">
+      <span style="font-size:14px;font-weight:600;color:#f0c46a">APO tidak ditemukan di mic Cloud 3</span>
+      <span style="font-size:13px;color:#e8e9ec">Registrasi hilang, misalnya setelah update driver. Mic tetap berfungsi, tanpa efek.</span>
+      <div style="display:flex;gap:8px">
+        <button style="padding:8px 16px;border-radius:8px;border:0;background:#4cc2b0;color:#0d1f1c;font-weight:600">Perbaiki</button>
+        <button style="padding:8px 16px;border-radius:8px;border:1px solid #3a3e45;background:transparent;color:#e8e9ec">Lihat detail</button>
+      </div>
+    </div>
+    <div style="border-radius:12px;background:#1e2024;border:1px solid #2c2f34;padding:16px;display:flex;flex-direction:column;gap:10px">
+      <span style="font-size:14px;font-weight:600">Darurat</span>
+      <span style="font-size:13px;color:#9ba0a8">Jika suara bermasalah, matikan efek dulu, lalu reset device.</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button style="padding:8px 16px;border-radius:8px;border:1px solid #e8b04a;background:transparent;color:#f0c46a;font-weight:600">Matikan efek sekarang</button>
+        <button style="padding:8px 16px;border-radius:8px;border:1px solid #3a3e45;background:transparent;color:#e8e9ec">Reset device Cloud 3</button>
+        <button style="padding:8px 16px;border-radius:8px;border:1px solid #3a3e45;background:transparent;color:#e8e9ec">Copot APO</button>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":880,"height":820}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const names = ['Flat', 'Voice Boost', 'Gaming/Discord', 'Ruangan Berisik'];
+    return {
+      presets: names.map((name) => ({ name, bg: name === 'Voice Boost' ? '#2f3238' : 'transparent', mark: name === 'Voice Boost' ? 'Aktif' : '' })),
+      checks: [
+        { title: 'APO terpasang di Cloud 3', note: 'Efek endpoint terdaftar.', color: '#5bd18a' },
+        { title: 'Preset terbaca', note: 'Dibaca dari file saat mulai.', color: '#5bd18a' },
+        { title: 'Mode fail-open siap', note: 'Konfigurasi rusak berarti efek dimatikan otomatis.', color: '#5bd18a' },
+        { title: 'Gain mic', note: 'Terbaca dari Windows, diterapkan ulang saat device muncul.', color: '#5bd18a' },
+        { title: 'Voice Focus Windows aktif', note: 'Bisa memproses suara dua kali. Matikan di pengaturan suara.', color: '#e8b04a' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

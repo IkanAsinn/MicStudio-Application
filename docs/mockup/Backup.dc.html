@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Mic Studio, Cadangan</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:1040px;height:680px;box-sizing:border-box;display:flex;flex-direction:column;background:#17181b;color:#e8e9ec;font-family:'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;font-size:14px;border-radius:10px;overflow:hidden;border:1px solid #34373d">
+  <div style="height:40px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 4px 0 16px;background:#1e2024;border-bottom:1px solid #2c2f34">
+    <div style="display:flex;align-items:center;gap:10px">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4cc2b0" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      <span style="font-size:13px;color:#c9ccd2">Mic Studio</span>
+    </div>
+    <div style="display:flex">
+      <button aria-label="Minimize" style="width:46px;height:36px;border:0;background:transparent;color:#c9ccd2"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.2"><path d="M1 6h10"/></svg></button>
+      <button aria-label="Maximize" style="width:46px;height:36px;border:0;background:transparent;color:#c9ccd2"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.5" y="1.5" width="9" height="9"/></svg></button>
+      <button aria-label="Close" style="width:46px;height:36px;border:0;background:transparent;color:#c9ccd2"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.2"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9"/></svg></button>
+    </div>
+  </div>
+  <div style="flex:1;min-height:0;display:flex">
+    <div style="width:232px;flex:none;box-sizing:border-box;padding:16px;display:flex;flex-direction:column;gap:16px;background:#1a1b1e;border-right:1px solid #2c2f34">
+      <div style="padding:12px;border-radius:10px;background:#212328;border:1px solid #2c2f34;display:flex;flex-direction:column;gap:4px">
+        <span style="font-size:14px;font-weight:600">HyperX Cloud 3</span>
+        <span style="font-size:12px;color:#9ba0a8">USB, mono, 48 kHz</span>
+        <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:#5bd18a;margin-top:4px"><span style="width:8px;height:8px;border-radius:50%;background:#5bd18a"></span>Efek aktif</span>
+      </div>
+      <nav aria-label="Bagian" style="display:flex;flex-direction:column;gap:2px">
+        <a href="Main.dc.html" style="padding:9px 12px;border-radius:8px;color:#c9ccd2;text-decoration:none">Equalizer</a>
+        <a href="Dynamics.dc.html" style="padding:9px 12px;border-radius:8px;color:#c9ccd2;text-decoration:none">Noise dan Gate</a>
+        <a href="Backup.dc.html" style="padding:9px 12px;border-radius:8px;background:#2a2d33;color:#e8e9ec;text-decoration:none;font-weight:600">Cadangan</a>
+        <a href="Tray.dc.html" style="padding:9px 12px;border-radius:8px;color:#c9ccd2;text-decoration:none">Status dan Perbaikan</a>
+      </nav>
+      <div style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:8px">
+        <span style="font-size:12px;color:#9ba0a8;line-height:1.5">Cadangan disimpan lokal di ProgramData. Tidak ada yang dikirim ke internet.</span>
+      </div>
+    </div>
+    <div style="flex:1;min-width:0;box-sizing:border-box;padding:24px;display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px">
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <h1 style="margin:0;font-size:22px;font-weight:600">Cadangan</h1>
+          <span style="font-size:13px;color:#9ba0a8">Salinan otomatis registrasi APO, preset, pengaturan, dan DLL terakhir yang berfungsi.</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button style="padding:8px 14px;border-radius:8px;border:1px solid #3a3e45;background:transparent;color:#e8e9ec">Ekspor</button>
+          <button style="padding:8px 14px;border-radius:8px;border:1px solid #4cc2b0;background:#4cc2b0;color:#0f1a18;font-weight:600">Cadangkan sekarang</button>
+        </div>
+      </div>
+      <div style="display:flex;gap:12px">
+        <div style="flex:1;box-sizing:border-box;padding:14px;border-radius:12px;background:#1e2024;border:1px solid #2c2f34;display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <div style="display:flex;flex-direction:column;gap:2px">
+            <span style="font-size:14px;font-weight:600">Cadangan otomatis</span>
+            <span style="font-size:12px;color:#9ba0a8">Saat preset berubah, sebelum pembaruan, dan setelah 7 hari tanpa masalah</span>
+          </div>
+          <button role="switch" aria-checked="true" aria-label="Cadangan otomatis" style="flex:none;width:44px;height:24px;border-radius:12px;border:0;background:#4cc2b0;position:relative"><span style="position:absolute;top:3px;right:3px;width:18px;height:18px;border-radius:50%;background:#0f1a18"></span></button>
+        </div>
+        <div style="flex:1;box-sizing:border-box;padding:14px;border-radius:12px;background:#1e2024;border:1px solid #2c2f34;display:flex;flex-direction:column;gap:2px">
+          <span style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;color:#5bd18a"><span style="width:8px;height:8px;border-radius:50%;background:#5bd18a"></span>Terakhir baik: kemarin 21:40</span>
+          <span style="font-size:12px;color:#9ba0a8">Ditandai setelah 7 hari tanpa kegagalan. Dipakai untuk pemulihan cepat.</span>
+        </div>
+      </div>
+      <div style="flex:1;min-height:0;border-radius:12px;background:#1e2024;border:1px solid #2c2f34;display:flex;flex-direction:column;overflow:hidden">
+        <div style="flex:none;display:grid;grid-template-columns:170px 1fr 120px 110px;gap:12px;padding:10px 16px;font-size:11px;letter-spacing:0.08em;color:#9ba0a8;border-bottom:1px solid #2c2f34">
+          <span>WAKTU</span><span>ALASAN</span><span>STATUS</span><span></span>
+        </div>
+        <div style="flex:1;min-height:0;overflow-y:auto">
+          <sc-for list="{{snaps}}" as="s" hint-placeholder-count="7">
+            <div style="display:grid;grid-template-columns:170px 1fr 120px 110px;gap:12px;align-items:center;padding:9px 16px;border-bottom:1px solid #25282d;background:{{s.bg}}">
+              <span style="font-size:13px;color:#c9ccd2">{{s.time}}</span>
+              <span style="font-size:13px">{{s.reason}}</span>
+              <span style="font-size:12px;color:{{s.color}}">{{s.status}}</span>
+              <button style="padding:5px 10px;border-radius:8px;border:1px solid #3a3e45;background:transparent;color:#e8e9ec;font-size:12px">Pulihkan</button>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:#9ba0a8">
+        <span>Menyimpan 10 cadangan terbaru, ditambah terakhir baik dan sebelum pemasangan.</span>
+        <span>Pemulihan registri meminta izin admin.</span>
+      </div>
+    </div>
+  </div>
+  <div style="height:32px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px;background:#1e2024;border-top:1px solid #2c2f34;font-size:12px;color:#9ba0a8">
+    <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:50%;background:#5bd18a"></span>APO aktif di mic Cloud 3</span>
+    <span>Nilai contoh: 12 cadangan, 3,4 MB</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1040,"height":680}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const rows = [
+      ['Hari ini 09:12', 'Preset Voice Boost diubah', 'Otomatis', false],
+      ['Kemarin 21:40', 'Tanda terakhir baik (7 hari stabil)', 'Terakhir baik', true],
+      ['Kemarin 18:05', 'Pengaturan gate diubah', 'Otomatis', false],
+      ['3 hari lalu 20:30', 'Preset Gaming/Discord dibuat', 'Otomatis', false],
+      ['5 hari lalu 19:02', 'Sebelum pembaruan v0.4.1', 'Otomatis', false],
+      ['9 hari lalu 11:15', 'Cadangan manual', 'Manual', false],
+      ['12 hari lalu 08:47', 'Sebelum pemasangan APO', 'Dikunci', false]
+    ];
+    return {
+      snaps: rows.map(([time, reason, status, good]) => ({
+        time, reason, status,
+        color: good ? '#5bd18a' : (status === 'Dikunci' ? '#e8b04a' : '#9ba0a8'),
+        bg: good ? '#202a26' : 'transparent'
+      }))
+    };
+  }
+}
+</script>
+</body>
+</html>
