@@ -99,6 +99,10 @@ STDMETHODIMP CMicStudioApo::LockForProcess(UINT32 nIn, APO_CONNECTION_DESCRIPTOR
         m_channels = f.dwSamplesPerFrame;
         m_sampleRate = static_cast<UINT32>(f.fFramesPerSecond);
         // Alokasi di sini (bukan di thread audio). Null = salin apa adanya.
+        if (m_rust) {
+            msapo_close(m_rust, 0);
+            m_rust = nullptr;
+        }
         m_rust = msapo_open(m_sampleRate, m_channels, reinterpret_cast<const uint8_t*>(kDataDir),
                             sizeof(kDataDir) - 1);
     }
