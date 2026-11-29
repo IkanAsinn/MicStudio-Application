@@ -1,0 +1,153 @@
+# Evaluasi objektif preset bawaan (2026-11-29, Linux, sinyal sintetis)
+
+Evaluasi objektif: preset Flat
+Sinyal sintetis 48 kHz: suara buatan -20 dBFS RMS + noise ruangan -50 dBFS.
+Metrik ini tidak menilai 'enak didengar'; untuk itu butuh rekaman mic asli.
+
+varian                     jeda masuk  jeda keluar reduksi jeda   bicara Δ    puncak
+preset apa adanya            -50.0 dB     -50.0 dB       0.0 dB    +0.0 dB   -6.8 dB
+preset + RNNoise 100%        -50.0 dB     -68.2 dB      18.2 dB    -0.0 dB   -6.1 dB
+
+Distorsi (THD harmonik 2-5) sinus -12 dBFS, efek aktif, NS mati:
+     100 Hz: THD 0.000%
+    1000 Hz: THD 0.000%
+    3000 Hz: THD 0.001%
+  1000 Hz -1 dBFS: THD 0.000%, puncak keluar -1.00 dBFS
+
+Latensi rantai: 1007 sampel (21.0 ms; target PLAN.md < 30 ms)
+Efek mati: keluaran identik bit-per-bit dengan masukan: ya
+
+Evaluasi objektif: preset Voice Boost
+Sinyal sintetis 48 kHz: suara buatan -20 dBFS RMS + noise ruangan -50 dBFS.
+Metrik ini tidak menilai 'enak didengar'; untuk itu butuh rekaman mic asli.
+
+varian                     jeda masuk  jeda keluar reduksi jeda   bicara Δ    puncak
+preset apa adanya            -50.0 dB     -51.0 dB       1.0 dB    -1.7 dB   -5.6 dB
+preset + RNNoise 100%        -50.0 dB     -69.2 dB      19.2 dB    -1.7 dB   -5.4 dB
+
+Distorsi (THD harmonik 2-5) sinus -12 dBFS, efek aktif, NS mati:
+     100 Hz: THD 0.112%
+    1000 Hz: THD 0.015%
+    3000 Hz: THD 0.006%
+  1000 Hz -1 dBFS: THD 0.024%, puncak keluar -1.00 dBFS
+
+Latensi rantai: 1007 sampel (21.0 ms; target PLAN.md < 30 ms)
+Efek mati: keluaran identik bit-per-bit dengan masukan: ya
+
+Evaluasi objektif: preset Siaran
+Sinyal sintetis 48 kHz: suara buatan -20 dBFS RMS + noise ruangan -50 dBFS.
+Metrik ini tidak menilai 'enak didengar'; untuk itu butuh rekaman mic asli.
+
+varian                     jeda masuk  jeda keluar reduksi jeda   bicara Δ    puncak
+preset apa adanya            -50.0 dB     -49.8 dB      -0.2 dB    -2.1 dB   -6.5 dB
+preset + RNNoise 100%        -50.0 dB     -65.8 dB      15.8 dB    -2.0 dB   -6.0 dB
+
+Distorsi (THD harmonik 2-5) sinus -12 dBFS, efek aktif, NS mati:
+     100 Hz: THD 0.279%
+    1000 Hz: THD 0.029%
+    3000 Hz: THD 0.011%
+  1000 Hz -1 dBFS: THD 0.040%, puncak keluar -1.00 dBFS
+
+Latensi rantai: 1007 sampel (21.0 ms; target PLAN.md < 30 ms)
+Efek mati: keluaran identik bit-per-bit dengan masukan: ya
+
+Evaluasi objektif: preset Podcast
+Sinyal sintetis 48 kHz: suara buatan -20 dBFS RMS + noise ruangan -50 dBFS.
+Metrik ini tidak menilai 'enak didengar'; untuk itu butuh rekaman mic asli.
+
+varian                     jeda masuk  jeda keluar reduksi jeda   bicara Δ    puncak
+preset apa adanya            -50.0 dB     -50.4 dB       0.5 dB    -2.2 dB   -6.3 dB
+preset + RNNoise 100%        -50.0 dB     -66.8 dB      16.9 dB    -2.1 dB   -6.0 dB
+
+Distorsi (THD harmonik 2-5) sinus -12 dBFS, efek aktif, NS mati:
+     100 Hz: THD 0.256%
+    1000 Hz: THD 0.029%
+    3000 Hz: THD 0.011%
+  1000 Hz -1 dBFS: THD 0.040%, puncak keluar -1.00 dBFS
+
+Latensi rantai: 1007 sampel (21.0 ms; target PLAN.md < 30 ms)
+Efek mati: keluaran identik bit-per-bit dengan masukan: ya
+
+Evaluasi objektif: preset Gaming/Discord
+Sinyal sintetis 48 kHz: suara buatan -20 dBFS RMS + noise ruangan -50 dBFS.
+Metrik ini tidak menilai 'enak didengar'; untuk itu butuh rekaman mic asli.
+
+varian                     jeda masuk  jeda keluar reduksi jeda   bicara Δ    puncak
+preset apa adanya            -50.0 dB     -51.4 dB       1.5 dB    -1.7 dB   -5.3 dB
+preset + RNNoise 100%        -50.0 dB     -68.8 dB      18.8 dB    -1.6 dB   -5.1 dB
+
+Distorsi (THD harmonik 2-5) sinus -12 dBFS, efek aktif, NS mati:
+     100 Hz: THD 0.079%
+    1000 Hz: THD 0.015%
+    3000 Hz: THD 0.006%
+  1000 Hz -1 dBFS: THD 0.024%, puncak keluar -1.00 dBFS
+
+Latensi rantai: 1007 sampel (21.0 ms; target PLAN.md < 30 ms)
+Efek mati: keluaran identik bit-per-bit dengan masukan: ya
+
+Evaluasi objektif: preset Ruangan Berisik
+Sinyal sintetis 48 kHz: suara buatan -20 dBFS RMS + noise ruangan -50 dBFS.
+Metrik ini tidak menilai 'enak didengar'; untuk itu butuh rekaman mic asli.
+
+varian                     jeda masuk  jeda keluar reduksi jeda   bicara Δ    puncak
+preset apa adanya            -50.0 dB     -73.3 dB      23.3 dB    -1.0 dB   -4.5 dB
+
+Distorsi (THD harmonik 2-5) sinus -12 dBFS, efek aktif, NS mati:
+     100 Hz: THD 0.000%
+    1000 Hz: THD 0.000%
+    3000 Hz: THD 0.001%
+  1000 Hz -1 dBFS: THD 0.000%, puncak keluar -1.00 dBFS
+
+Latensi rantai: 1007 sampel (21.0 ms; target PLAN.md < 30 ms)
+Efek mati: keluaran identik bit-per-bit dengan masukan: ya
+
+Evaluasi objektif: preset Warm
+Sinyal sintetis 48 kHz: suara buatan -20 dBFS RMS + noise ruangan -50 dBFS.
+Metrik ini tidak menilai 'enak didengar'; untuk itu butuh rekaman mic asli.
+
+varian                     jeda masuk  jeda keluar reduksi jeda   bicara Δ    puncak
+preset apa adanya            -50.0 dB     -50.4 dB       0.4 dB    -1.0 dB   -6.0 dB
+preset + RNNoise 100%        -50.0 dB     -66.1 dB      16.1 dB    -0.9 dB   -5.5 dB
+
+Distorsi (THD harmonik 2-5) sinus -12 dBFS, efek aktif, NS mati:
+     100 Hz: THD 0.159%
+    1000 Hz: THD 0.014%
+    3000 Hz: THD 0.005%
+  1000 Hz -1 dBFS: THD 0.024%, puncak keluar -1.00 dBFS
+
+Latensi rantai: 1007 sampel (21.0 ms; target PLAN.md < 30 ms)
+Efek mati: keluaran identik bit-per-bit dengan masukan: ya
+
+Evaluasi objektif: preset Jernih
+Sinyal sintetis 48 kHz: suara buatan -20 dBFS RMS + noise ruangan -50 dBFS.
+Metrik ini tidak menilai 'enak didengar'; untuk itu butuh rekaman mic asli.
+
+varian                     jeda masuk  jeda keluar reduksi jeda   bicara Δ    puncak
+preset apa adanya            -50.0 dB     -50.1 dB       0.1 dB    -2.2 dB   -6.1 dB
+preset + RNNoise 100%        -50.0 dB     -66.6 dB      16.6 dB    -2.1 dB   -5.9 dB
+
+Distorsi (THD harmonik 2-5) sinus -12 dBFS, efek aktif, NS mati:
+     100 Hz: THD 0.229%
+    1000 Hz: THD 0.029%
+    3000 Hz: THD 0.011%
+  1000 Hz -1 dBFS: THD 0.041%, puncak keluar -1.00 dBFS
+
+Latensi rantai: 1007 sampel (21.0 ms; target PLAN.md < 30 ms)
+Efek mati: keluaran identik bit-per-bit dengan masukan: ya
+
+Evaluasi objektif: preset Radio/Telepon
+Sinyal sintetis 48 kHz: suara buatan -20 dBFS RMS + noise ruangan -50 dBFS.
+Metrik ini tidak menilai 'enak didengar'; untuk itu butuh rekaman mic asli.
+
+varian                     jeda masuk  jeda keluar reduksi jeda   bicara Δ    puncak
+preset apa adanya            -50.0 dB     -52.6 dB       2.6 dB    -4.6 dB   -8.6 dB
+preset + RNNoise 100%        -50.0 dB     -63.1 dB      13.1 dB    -4.6 dB   -8.6 dB
+
+Distorsi (THD harmonik 2-5) sinus -12 dBFS, efek aktif, NS mati:
+     100 Hz: THD 0.000%
+    1000 Hz: THD 0.077%
+    3000 Hz: THD 0.025%
+  1000 Hz -1 dBFS: THD 0.088%, puncak keluar -1.00 dBFS
+
+Latensi rantai: 1007 sampel (21.0 ms; target PLAN.md < 30 ms)
+Efek mati: keluaran identik bit-per-bit dengan masukan: ya
