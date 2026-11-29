@@ -12,18 +12,9 @@ add_library(MicStudioApo SHARED MicStudioApo.cpp dllmain.cpp MicStudioApo.def)
 target_compile_definitions(MicStudioApo PRIVATE UNICODE _UNICODE)
 target_compile_options(MicStudioApo PRIVATE /W4 /permissive- /guard:cf /Qspectre /sdl)
 target_link_options(MicStudioApo PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT /CETCOMPAT)
-# Pustaka basis APO dari Windows SDK. Nama pustaka belum pasti (TODO(windows)),
-# jadi dicari dengan beberapa nama; CI mencetak daftar pustaka audio di SDK.
-find_library(MSAPO_MEDIATYPE_LIB NAMES audiomediatypecrt audiomediatype)
-find_library(MSAPO_BASEAPO_LIB NAMES audiobaseprocessingobject baseaudioprocessingobject)
-message(STATUS "audiomediatype: ${MSAPO_MEDIATYPE_LIB}")
-message(STATUS "base APO: ${MSAPO_BASEAPO_LIB}")
-set(MSAPO_SDK_LIBS "")
-foreach(lib IN ITEMS ${MSAPO_MEDIATYPE_LIB} ${MSAPO_BASEAPO_LIB})
-  if(lib)
-    list(APPEND MSAPO_SDK_LIBS "${lib}")
-  endif()
-endforeach()
-# Pustaka sistem yang biasa dibutuhkan staticlib Rust: ws2_32 userenv ntdll bcrypt.
-target_link_libraries(MicStudioApo PRIVATE "${RUST_LIB}" ${MSAPO_SDK_LIBS} ole32 uuid
-                      ws2_32 userenv ntdll bcrypt advapi32)
+# Pustaka basis APO dari Windows SDK (nama dipastikan dari daftar pustaka SDK
+# 10.0.26100 di runner CI: um\x64\audiobaseprocessingobject.lib dan
+# audiomediatypecrt.lib). Ditautkan lewat nama; linker MSVC mencari di LIB SDK.
+# synchronization: WaitOnAddress/WakeByAddress* yang dipakai std Rust.
+target_link_libraries(MicStudioApo PRIVATE "${RUST_LIB}" audiobaseprocessingobject audiomediatypecrt
+                      ole32 uuid ws2_32 userenv ntdll bcrypt advapi32 synchronization)

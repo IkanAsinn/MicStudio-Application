@@ -37,14 +37,22 @@ mod tests {
     #[test]
     fn clsid_matches_cpp_header() {
         let h = include_str!("../shim/clsid.h").to_lowercase();
-        let strip = |s: &str| s.trim_matches(|c| c == '{' || c == '}').to_string();
-        assert!(
-            h.contains(&strip(CLSID_RELEASE)),
-            "CLSID rilis tidak cocok dengan shim/clsid.h"
-        );
-        assert!(
-            h.contains(&strip(CLSID_DEBUG)),
-            "CLSID debug tidak cocok dengan shim/clsid.h"
-        );
+        for c in [CLSID_RELEASE, CLSID_DEBUG] {
+            // Bandingkan inisialisasi numerik yang dipakai kompiler, bukan komentar.
+            let hex: String = c.chars().filter(|ch| ch.is_ascii_hexdigit()).collect();
+            let b = |i: usize, n: usize| format!("0x{}", &hex[i..i + n]);
+            let tail: Vec<String> = (0..8).map(|k| b(16 + 2 * k, 2)).collect();
+            let init = format!(
+                "{{{}, {}, {}, {{{}}}}}",
+                b(0, 8),
+                b(8, 4),
+                b(12, 4),
+                tail.join(", ")
+            );
+            assert!(
+                h.contains(&init),
+                "CLSID {c} tidak cocok dengan shim/clsid.h: {init}"
+            );
+        }
     }
 }
