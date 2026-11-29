@@ -256,6 +256,12 @@ dependencies = [
 [[package]]
 name = "harness-stub"
 version = "0.1.0"
+dependencies = [
+ "micstudio-apo",
+ "preset",
+ "proptest",
+ "serde_json",
+]
 
 [[package]]
 name = "hashbrown"
