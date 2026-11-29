@@ -1,7 +1,19 @@
 [package]
 name = "micstudio-apo"
+description = "Inti APO Mic Studio: C ABI untuk shim COM C++ (BELUM DIUJI DI WINDOWS)."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
+
+[lib]
+# staticlib: ditautkan ke DLL APO oleh shim C++ (windows/apo/shim).
+# rlib: dipakai harness-stub dan tes di Linux.
+crate-type = ["staticlib", "rlib"]
+
 [dependencies]
+dsp-core = { workspace = true, features = ["rnnoise"] }
+preset.workspace = true
+serde.workspace = true
+serde_json.workspace = true

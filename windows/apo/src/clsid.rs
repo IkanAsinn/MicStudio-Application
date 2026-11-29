@@ -1,0 +1,43 @@
+//! CLSID APO. Berbeda untuk build debug dan rilis agar build uji tidak
+//! pernah menimpa registrasi build rilis (aturan PLAN.md).
+//!
+//! Salinan yang sama ada di `shim/clsid.h`; tes `clsid_matches_cpp_header`
+//! memastikan keduanya tidak menyimpang.
+
+/// CLSID build rilis.
+pub const CLSID_RELEASE: &str = "{c064b6b4-c9ee-4cd9-8158-1fe81d17868a}";
+/// CLSID build debug.
+pub const CLSID_DEBUG: &str = "{af48a6dc-0ba6-45d0-9b8c-9fece79a99b3}";
+
+/// CLSID untuk profil build saat ini.
+pub const fn current() -> &'static str {
+    if cfg!(debug_assertions) {
+        CLSID_DEBUG
+    } else {
+        CLSID_RELEASE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_and_release_differ() {
+        assert_ne!(CLSID_DEBUG, CLSID_RELEASE);
+    }
+
+    #[test]
+    fn clsid_matches_cpp_header() {
+        let h = include_str!("../shim/clsid.h").to_lowercase();
+        let strip = |s: &str| s.trim_matches(|c| c == '{' || c == '}').to_string();
+        assert!(
+            h.contains(&strip(CLSID_RELEASE)),
+            "CLSID rilis tidak cocok dengan shim/clsid.h"
+        );
+        assert!(
+            h.contains(&strip(CLSID_DEBUG)),
+            "CLSID debug tidak cocok dengan shim/clsid.h"
+        );
+    }
+}

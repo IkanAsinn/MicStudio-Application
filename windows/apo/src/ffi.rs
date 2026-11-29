@@ -1,0 +1,505 @@
+//! C ABI yang dipanggil shim COM C++ (`shim/MicStudioApo.cpp`).
+//!
+//! Kode di berkas ini portabel dan diuji di Linux (lewat `harness-stub` dan
+//! tes di bawah). Pemanggilan dari `audiodg.exe` lewat shim C++ **belum diuji
+//! di Windows**.
+//!
+//! Aturan batas FFI:
+//! - setiap fungsi dibungkus `catch_unwind`; panic tidak pernah melewati FFI;
+//! - setelah panic, objek ditandai "poisoned" dan selanjutnya hanya menyalin
+//!   masukan ke keluaran (fail-open);
+//! - pointer null, ukuran aneh, dan format tak didukung -> salin apa adanya;
+//! - `msapo_process` bebas alokasi dan lock (thread audio). Fungsi lain
+//!   dipanggil dari thread non-real-time (LockForProcess, IPC).
+
+use std::cell::UnsafeCell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use dsp_core::exchange::{self, ParamReceiver, ParamSender};
+use dsp_core::{ChainParams, CompiledParams, NsProfile, Processor};
+use preset::{decide_active, ActiveDecision};
+
+use crate::init_guard::{FileMarker, GuardDecision, InitGuard};
+
+/// Versi ABI; shim C++ menolak DLL dengan versi berbeda.
+pub const MSAPO_ABI_VERSION: u32 = 1;
+/// Batas frame per panggilan (pengaman terhadap nilai liar dari host).
+pub const MAX_FRAMES_PER_CALL: u32 = 1 << 16;
+
+pub const MSAPO_OK: i32 = 0;
+/// Audio disalin apa adanya (bypass/fail-open). Bukan kesalahan fatal.
+pub const MSAPO_PASSTHROUGH: i32 = 1;
+pub const MSAPO_E_INVALID: i32 = -1;
+pub const MSAPO_E_PANIC: i32 = -2;
+
+pub const ACTIVE_FILE: &str = "active.json";
+pub const GUARD_FILE: &str = "apo-guard.json";
+
+/// State milik thread audio.
+struct RtState {
+    processor: Processor,
+    rx: ParamReceiver<CompiledParams>,
+}
+
+/// Objek APO yang dipegang shim C++ (pointer opak).
+pub struct MsApo {
+    rt: UnsafeCell<Option<RtState>>,
+    tx: Mutex<ParamSender<CompiledParams>>,
+    channels: u32,
+    sample_rate: u32,
+    latency_frames: u32,
+    /// Saklar Efek Aktif/Mati yang diminta (dibaca thread audio tiap blok).
+    effects_wanted: AtomicBool,
+    /// Bila false (init guard/konfigurasi rusak), efek tidak pernah aktif.
+    effects_allowed: bool,
+    poisoned: AtomicBool,
+    guard_path: Option<PathBuf>,
+}
+
+// SAFETY: `rt` hanya diakses dari thread audio (msapo_process/msapo_reset,
+// yang menurut kontrak APO tidak berjalan bersamaan). Semua field lain
+// atomik atau dilindungi Mutex (hanya di sisi kontrol).
+unsafe impl Sync for MsApo {}
+unsafe impl Send for MsApo {}
+
+impl MsApo {
+    /// Buat objek. `config` = isi `active.json` (None = tidak ada).
+    pub fn new(
+        sample_rate: u32,
+        channels: u32,
+        config: Option<&[u8]>,
+        guard: GuardDecision,
+    ) -> Option<Self> {
+        let decision = decide_active(config);
+        let (params, effects, profile, allowed) = match (&decision, &guard) {
+            (_, GuardDecision::Bypass(_)) => {
+                (ChainParams::default(), false, NsProfile::Hemat, false)
+            }
+            (ActiveDecision::Bypass(_), _) => {
+                (ChainParams::default(), false, NsProfile::Hemat, false)
+            }
+            (
+                ActiveDecision::Apply {
+                    params,
+                    effects_enabled,
+                    profile,
+                },
+                GuardDecision::Proceed,
+            ) => (*params, *effects_enabled, *profile, true),
+        };
+        let mut processor = Processor::new(sample_rate, profile).ok()?;
+        let compiled = CompiledParams::compile(&params, sample_rate);
+        processor.apply_compiled(&compiled);
+        let effects = effects && allowed && channels == 1;
+        processor.set_effects_enabled(effects);
+        processor.reset();
+        let latency_frames = processor.latency() as u32;
+        let (tx, rx) = exchange::channel(compiled);
+        Some(Self {
+            rt: UnsafeCell::new(Some(RtState { processor, rx })),
+            tx: Mutex::new(tx),
+            channels,
+            sample_rate,
+            latency_frames,
+            effects_wanted: AtomicBool::new(effects),
+            effects_allowed: allowed,
+            poisoned: AtomicBool::new(false),
+            guard_path: None,
+        })
+    }
+
+    /// Thread audio. `input` dan `output` boleh sama (in-place).
+    ///
+    /// # Safety
+    /// `input`/`output` valid untuk `frames * channels` float.
+    unsafe fn process_raw(&self, input: *const f32, output: *mut f32, frames: u32) -> i32 {
+        let n = frames as usize * self.channels as usize;
+        if self.poisoned.load(Ordering::Relaxed) || self.channels != 1 {
+            // SAFETY: kontrak fungsi; `copy` aman untuk wilayah yang tumpang tindih.
+            unsafe { std::ptr::copy(input, output, n) };
+            return MSAPO_PASSTHROUGH;
+        }
+        // SAFETY: hanya thread audio yang menyentuh `rt`.
+        let rt = unsafe { &mut *self.rt.get() };
+        let Some(rt) = rt.as_mut() else {
+            unsafe { std::ptr::copy(input, output, n) };
+            return MSAPO_PASSTHROUGH;
+        };
+        if let Some(c) = rt.rx.latest() {
+            rt.processor.apply_compiled(c);
+        }
+        let want = self.effects_wanted.load(Ordering::Relaxed) && self.effects_allowed;
+        if rt.processor.effects_enabled() != want {
+            rt.processor.set_effects_enabled(want);
+        }
+        if !std::ptr::eq(input, output) {
+            unsafe { std::ptr::copy(input, output, n) };
+        }
+        // SAFETY: `output` valid untuk `n` float dan tidak dipakai bersamaan.
+        let buf = unsafe { std::slice::from_raw_parts_mut(output, n) };
+        rt.processor.process(buf);
+        MSAPO_OK
+    }
+
+    fn apply_config(&self, bytes: &[u8]) -> i32 {
+        match decide_active(Some(bytes)) {
+            ActiveDecision::Apply {
+                params,
+                effects_enabled,
+                ..
+            } => {
+                // Kompilasi (trigonometri) di thread kontrol, bukan audio.
+                let c = CompiledParams::compile(&params, self.sample_rate);
+                match self.tx.lock() {
+                    Ok(mut tx) => tx.publish(c),
+                    Err(_) => return MSAPO_E_INVALID,
+                }
+                self.effects_wanted
+                    .store(effects_enabled, Ordering::Relaxed);
+                MSAPO_OK
+            }
+            ActiveDecision::Bypass(_) => {
+                // Konfigurasi baru rusak: matikan efek (suara asli).
+                self.effects_wanted.store(false, Ordering::Relaxed);
+                MSAPO_PASSTHROUGH
+            }
+        }
+    }
+}
+
+fn guarded<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+/// Salin masukan ke keluaran tanpa memeriksa objek (jalur darurat).
+///
+/// # Safety
+/// Pointer valid untuk `n` float atau null.
+unsafe fn passthrough(input: *const f32, output: *mut f32, n: usize) {
+    if !input.is_null() && !output.is_null() && !std::ptr::eq(input, output) {
+        unsafe { std::ptr::copy(input, output, n) };
+    }
+}
+
+fn read_opt(path: &Path, max: usize) -> Option<Vec<u8>> {
+    preset::fsio::read_limited(path, max).ok()
+}
+
+#[no_mangle]
+pub extern "C" fn msapo_abi_version() -> u32 {
+    MSAPO_ABI_VERSION
+}
+
+/// Buka APO: baca `active.json` dan penanda inisialisasi di `dir` (UTF-8,
+/// biasanya `C:\ProgramData\MicStudio`). Dipanggil dari LockForProcess.
+/// Mengembalikan null bila format tidak didukung; shim lalu melewatkan audio.
+///
+/// # Safety
+/// `dir_utf8` menunjuk `dir_len` byte yang valid, atau null.
+#[no_mangle]
+pub unsafe extern "C" fn msapo_open(
+    sample_rate: u32,
+    channels: u32,
+    dir_utf8: *const u8,
+    dir_len: usize,
+) -> *mut MsApo {
+    guarded(std::ptr::null_mut(), || {
+        if channels == 0 || channels > 16 || dir_len > 4096 {
+            return std::ptr::null_mut();
+        }
+        let dir = if dir_utf8.is_null() {
+            None
+        } else {
+            // SAFETY: kontrak fungsi.
+            let b = unsafe { std::slice::from_raw_parts(dir_utf8, dir_len) };
+            std::str::from_utf8(b).ok().map(PathBuf::from)
+        };
+        let (config, guard, guard_path) = match &dir {
+            Some(d) => {
+                let gp = d.join(GUARD_FILE);
+                let g = InitGuard::new(FileMarker { path: gp.clone() }).begin();
+                (
+                    read_opt(&d.join(ACTIVE_FILE), preset::settings::MAX_ACTIVE_BYTES),
+                    g,
+                    Some(gp),
+                )
+            }
+            None => (
+                None,
+                GuardDecision::Bypass("folder data tidak diketahui"),
+                None,
+            ),
+        };
+        match MsApo::new(sample_rate, channels, config.as_deref(), guard) {
+            Some(mut a) => {
+                a.guard_path = guard_path;
+                Box::into_raw(Box::new(a))
+            }
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
+/// Buat APO dari isi konfigurasi langsung (harness dan tes). Init guard
+/// dianggap lolos.
+///
+/// # Safety
+/// `config` menunjuk `len` byte yang valid, atau null.
+#[no_mangle]
+pub unsafe extern "C" fn msapo_create(
+    sample_rate: u32,
+    channels: u32,
+    config: *const u8,
+    len: usize,
+) -> *mut MsApo {
+    guarded(std::ptr::null_mut(), || {
+        if channels == 0 || channels > 16 {
+            return std::ptr::null_mut();
+        }
+        let cfg = if config.is_null() {
+            None
+        } else {
+            // SAFETY: kontrak fungsi.
+            Some(unsafe { std::slice::from_raw_parts(config, len) })
+        };
+        MsApo::new(sample_rate, channels, cfg, GuardDecision::Proceed)
+            .map_or(std::ptr::null_mut(), |a| Box::into_raw(Box::new(a)))
+    })
+}
+
+/// Tutup APO. `clean != 0` berarti berhenti normal (UnlockForProcess), dan
+/// penanda inisialisasi dikembalikan ke 0.
+///
+/// # Safety
+/// `h` dari `msapo_open`/`msapo_create` dan belum ditutup, atau null.
+#[no_mangle]
+pub unsafe extern "C" fn msapo_close(h: *mut MsApo, clean: i32) {
+    if h.is_null() {
+        return;
+    }
+    guarded((), || {
+        // SAFETY: kontrak fungsi; kepemilikan dikembalikan ke Rust.
+        let a = unsafe { Box::from_raw(h) };
+        if clean != 0 && !a.poisoned.load(Ordering::Relaxed) {
+            if let Some(p) = &a.guard_path {
+                let _ = InitGuard::new(FileMarker { path: p.clone() }).end_clean();
+            }
+        }
+        drop(a);
+    });
+}
+
+/// Proses `frames` frame interleaved float32. `input == output` diizinkan.
+/// Selalu mengisi `output` (diproses atau disalin apa adanya).
+///
+/// # Safety
+/// `input`/`output` valid untuk `frames * channels` float; `h` valid atau null.
+#[no_mangle]
+pub unsafe extern "C" fn msapo_process(
+    h: *const MsApo,
+    input: *const f32,
+    output: *mut f32,
+    frames: u32,
+) -> i32 {
+    if input.is_null() || output.is_null() || frames > MAX_FRAMES_PER_CALL {
+        return MSAPO_E_INVALID;
+    }
+    if h.is_null() {
+        // Tanpa objek, tidak diketahui jumlah kanal; shim yang menyalin.
+        return MSAPO_E_INVALID;
+    }
+    // SAFETY: kontrak fungsi.
+    let a = unsafe { &*h };
+    let n = frames as usize * a.channels as usize;
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
+        a.process_raw(input, output, frames)
+    })) {
+        Ok(r) => r,
+        Err(_) => {
+            a.poisoned.store(true, Ordering::Relaxed);
+            // SAFETY: kontrak fungsi.
+            unsafe { passthrough(input, output, n) };
+            MSAPO_E_PANIC
+        }
+    }
+}
+
+/// Terapkan konfigurasi baru (isi `active.json`) dari thread kontrol.
+///
+/// # Safety
+/// `bytes` menunjuk `len` byte yang valid; `h` valid atau null.
+#[no_mangle]
+pub unsafe extern "C" fn msapo_apply_config(h: *const MsApo, bytes: *const u8, len: usize) -> i32 {
+    if h.is_null() || bytes.is_null() {
+        return MSAPO_E_INVALID;
+    }
+    // SAFETY: kontrak fungsi.
+    let a = unsafe { &*h };
+    let b = unsafe { std::slice::from_raw_parts(bytes, len) };
+    guarded(MSAPO_E_PANIC, || a.apply_config(b))
+}
+
+/// Saklar Efek Aktif/Mati (aman dari thread mana pun).
+///
+/// # Safety
+/// `h` valid atau null.
+#[no_mangle]
+pub unsafe extern "C" fn msapo_set_effects_enabled(h: *const MsApo, enabled: i32) {
+    if let Some(a) = unsafe { h.as_ref() } {
+        a.effects_wanted.store(enabled != 0, Ordering::Relaxed);
+    }
+}
+
+/// Kosongkan state audio (APO Reset). Dipanggil saat tidak memproses.
+///
+/// # Safety
+/// `h` valid atau null; tidak bersamaan dengan `msapo_process`.
+#[no_mangle]
+pub unsafe extern "C" fn msapo_reset(h: *const MsApo) {
+    if let Some(a) = unsafe { h.as_ref() } {
+        guarded((), || {
+            // SAFETY: kontrak fungsi (tidak bersamaan dengan proses).
+            if let Some(rt) = unsafe { &mut *a.rt.get() } {
+                rt.processor.reset();
+            }
+        });
+    }
+}
+
+/// Latensi dalam frame.
+///
+/// # Safety
+/// `h` valid atau null.
+#[no_mangle]
+pub unsafe extern "C" fn msapo_latency_frames(h: *const MsApo) -> u32 {
+    unsafe { h.as_ref() }.map_or(0, |a| a.latency_frames)
+}
+
+/// 1 bila objek sudah "poisoned" (pernah panic) dan hanya menyalin.
+///
+/// # Safety
+/// `h` valid atau null.
+#[no_mangle]
+pub unsafe extern "C" fn msapo_is_poisoned(h: *const MsApo) -> i32 {
+    unsafe { h.as_ref() }.map_or(1, |a| a.poisoned.load(Ordering::Relaxed) as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn active(effects: bool) -> Vec<u8> {
+        let p = preset::builtin("voice-boost").unwrap().preset;
+        preset::ActiveConfig::new(p, effects, preset::Profile::Hemat)
+            .to_json()
+            .unwrap()
+    }
+
+    #[test]
+    fn missing_or_bad_config_is_bypass() {
+        for cfg in [None, Some(b"{rusak".to_vec()), Some(Vec::new())] {
+            let a = MsApo::new(48_000, 1, cfg.as_deref(), GuardDecision::Proceed).unwrap();
+            assert!(!a.effects_allowed);
+            let input: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+            let mut out = vec![0.0f32; 4800];
+            let r = unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 4800) };
+            assert_eq!(r, MSAPO_OK);
+            let d = a.latency_frames as usize;
+            assert_eq!(&out[d..], &input[..4800 - d]);
+        }
+    }
+
+    #[test]
+    fn guard_bypass_overrides_valid_config() {
+        let a = MsApo::new(48_000, 1, Some(&active(true)), GuardDecision::Bypass("uji")).unwrap();
+        assert!(!a.effects_allowed);
+        unsafe { msapo_set_effects_enabled(&a, 1) };
+        let input = vec![0.9f32; 4800];
+        let mut out = vec![0.0f32; 4800];
+        unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 4800) };
+        let d = a.latency_frames as usize;
+        assert!(out[d..].iter().all(|&v| v == 0.9), "efek tidak boleh aktif");
+    }
+
+    #[test]
+    fn multichannel_is_passthrough() {
+        let a = MsApo::new(48_000, 2, Some(&active(true)), GuardDecision::Proceed).unwrap();
+        let input: Vec<f32> = (0..960).map(|i| i as f32 / 960.0).collect();
+        let mut out = vec![0.0f32; 960];
+        let r = unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 480) };
+        assert_eq!(r, MSAPO_PASSTHROUGH);
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn c_abi_lifecycle_and_null_safety() {
+        unsafe {
+            assert_eq!(msapo_abi_version(), MSAPO_ABI_VERSION);
+            let cfg = active(true);
+            let h = msapo_create(48_000, 1, cfg.as_ptr(), cfg.len());
+            assert!(!h.is_null());
+            let mut buf = vec![0.1f32; 480];
+            assert_eq!(
+                msapo_process(h, buf.as_ptr(), buf.as_mut_ptr(), 480),
+                MSAPO_OK
+            );
+            assert_eq!(
+                msapo_process(h, std::ptr::null(), buf.as_mut_ptr(), 480),
+                MSAPO_E_INVALID
+            );
+            assert_eq!(
+                msapo_process(h, buf.as_ptr(), buf.as_mut_ptr(), MAX_FRAMES_PER_CALL + 1),
+                MSAPO_E_INVALID
+            );
+            assert_eq!(
+                msapo_apply_config(h, b"rusak".as_ptr(), 5),
+                MSAPO_PASSTHROUGH
+            );
+            assert_eq!(msapo_apply_config(h, cfg.as_ptr(), cfg.len()), MSAPO_OK);
+            msapo_reset(h);
+            assert!(msapo_latency_frames(h) > 0);
+            assert_eq!(msapo_is_poisoned(h), 0);
+            msapo_close(h, 1);
+            msapo_close(std::ptr::null_mut(), 1);
+            assert!(msapo_create(0, 1, std::ptr::null(), 0).is_null());
+            assert!(msapo_create(48_000, 0, std::ptr::null(), 0).is_null());
+            assert_eq!(
+                msapo_process(std::ptr::null(), buf.as_ptr(), buf.as_mut_ptr(), 1),
+                MSAPO_E_INVALID
+            );
+        }
+    }
+
+    #[test]
+    fn open_uses_dir_and_guard() {
+        let d = std::env::temp_dir().join(format!("micstudio-apo-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+        let ds = d.to_str().unwrap();
+        unsafe {
+            // Tiga sesi crash (tanpa close bersih) lalu APO bypass.
+            for _ in 0..crate::init_guard::MAX_PENDING {
+                let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len());
+                assert!((*h).effects_allowed);
+                msapo_close(h, 0);
+            }
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len());
+            assert!(!(*h).effects_allowed, "harus bypass setelah gagal berulang");
+            msapo_close(h, 1);
+            // Pengguna menekan Perbaiki.
+            InitGuard::new(FileMarker {
+                path: d.join(GUARD_FILE),
+            })
+            .reset_by_user()
+            .unwrap();
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len());
+            assert!((*h).effects_allowed);
+            msapo_close(h, 1);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
