@@ -1,0 +1,141 @@
+//! Perintah baris perintah `MicStudio.exe`. BELUM DIUJI DI WINDOWS.
+
+use std::error::Error;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use backup::{BackupStore, DirStorage, FolderState};
+use micstudio_apo::ffi::GUARD_FILE;
+use micstudio_apo::init_guard::{FileMarker, InitGuard};
+
+use super::platform::WinPlatform;
+use crate::install::{self, Context, EndpointRegistry, Paths, Platform};
+use crate::paths::system_paths;
+
+type R = Result<(), Box<dyn Error>>;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn paths() -> Result<Paths, Box<dyn Error>> {
+    system_paths().ok_or_else(|| "ProgramData/ProgramFiles tidak diketahui".into())
+}
+
+fn store(p: &Paths) -> Result<BackupStore<DirStorage>, Box<dyn Error>> {
+    Ok(BackupStore::new(
+        DirStorage::open(&p.backup_dir)?,
+        env!("CARGO_PKG_VERSION"),
+    ))
+}
+
+// TODO(windows): periksa hak admin (token elevated) sebelum --install/--uninstall
+// dan beri pesan jelas. https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation
+
+pub fn uninstall() -> R {
+    let p = paths()?;
+    let mut platform = WinPlatform::new()?;
+    let backups = store(&p)?;
+    let mut state = FolderState::new(&p.data_dir)?;
+    let mut ctx = Context {
+        platform: &mut platform,
+        backups: &backups,
+        state: &mut state,
+        paths: &p,
+        clsid: micstudio_apo::clsid::current(),
+        now_unix: now(),
+    };
+    let r = install::uninstall(&mut ctx)?;
+    println!("{r:#?}");
+    // Autostart ikut dimatikan.
+    super::autostart::set_enabled(false)?;
+    Ok(())
+}
+
+pub fn install(endpoint: Option<&str>) -> R {
+    let p = paths()?;
+    if !p.dll.is_file() {
+        return Err(format!("DLL APO tidak ada: {}", p.dll.display()).into());
+    }
+    let mut platform = WinPlatform::new()?;
+    let backups = store(&p)?;
+    let mut state = FolderState::new(&p.data_dir)?;
+    let mut ctx = Context {
+        platform: &mut platform,
+        backups: &backups,
+        state: &mut state,
+        paths: &p,
+        clsid: micstudio_apo::clsid::current(),
+        now_unix: now(),
+    };
+    let r = install::install(&mut ctx, endpoint)?;
+    println!("{r:#?}");
+    println!("APO terpasang dalam mode bypass (efek mati). Aktifkan dari aplikasi.");
+    Ok(())
+}
+
+pub fn restore_last_good() -> R {
+    let p = paths()?;
+    let mut platform = WinPlatform::new()?;
+    let backups = store(&p)?;
+    let mut state = FolderState::new(&p.data_dir)?;
+    let endpoint = platform
+        .capture_endpoints()?
+        .into_iter()
+        .find(|e| install::select_endpoint(std::slice::from_ref(e), None).is_ok())
+        .map(|e| e.id)
+        .unwrap_or_default();
+    let mut reg = EndpointRegistry {
+        platform: &mut platform,
+        endpoint_id: endpoint,
+    };
+    let r = backups.restore_last_good(&mut state, &mut reg, now())?;
+    println!("{r:#?}");
+    if !r.is_complete() {
+        return Err("sebagian isi gagal dipulihkan".into());
+    }
+    Ok(())
+}
+
+pub fn repair() -> R {
+    let p = paths()?;
+    InitGuard::new(FileMarker {
+        path: p.data_dir.join(GUARD_FILE),
+    })
+    .reset_by_user()?;
+    println!("Penanda inisialisasi direset. Cabut-pasang headset untuk memuat ulang APO.");
+    Ok(())
+}
+
+pub fn status() -> R {
+    let p = paths()?;
+    let platform = WinPlatform::new()?;
+    for e in platform.capture_endpoints()? {
+        let fx = platform.read_fx(&e.id)?;
+        println!("{} | {} | {:?}", e.friendly_name, e.id, fx);
+    }
+    let disabled = InitGuard::new(FileMarker {
+        path: p.data_dir.join(GUARD_FILE),
+    })
+    .is_disabled();
+    println!("APO dinonaktifkan otomatis: {disabled}");
+    println!("Autostart: {}", super::autostart::is_enabled()?);
+    Ok(())
+}
+
+/// Dijalankan dari nilai Run: tunggu, lalu (nanti) jalankan tray.
+pub fn autostart() -> R {
+    let p = paths()?;
+    let settings = preset::fsio::read_limited(
+        &p.data_dir.join("settings.json"),
+        preset::settings::MAX_SETTINGS_BYTES,
+    )
+    .ok()
+    .and_then(|b| preset::settings::parse_settings(&b).ok())
+    .unwrap_or_default();
+    let delay = crate::autostart::startup_delay_secs(&settings, true);
+    std::thread::sleep(std::time::Duration::from_secs(delay));
+    // TODO: UI tray belum dibuat (menunggu keputusan kerangka UI).
+    Ok(())
+}
