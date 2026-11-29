@@ -68,6 +68,12 @@ jobs:
         run: cargo test --workspace
       - name: Build staticlib APO dan aplikasi
         run: cargo build --release -p micstudio-apo -p micstudio-app
+      - name: Daftar pustaka audio di Windows SDK (diagnostik)
+        shell: pwsh
+        run: |
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Lib" -Recurse -Filter *.lib |
+            Where-Object { $_.FullName -match 'um\\x64' -and $_.Name -match 'audio|apo' } |
+            ForEach-Object { $_.FullName }
       - name: Build shim COM C++ (eksperimental, BELUM DIUJI DI WINDOWS)
         # Header CBaseAudioProcessingObject mungkin tidak ada di image runner
         # (lihat TODO di MicStudioApo.h). Kegagalan dilaporkan, tidak memblok.
