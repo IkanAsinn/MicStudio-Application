@@ -2,6 +2,7 @@
 //!
 //! - [`install`]: pemasangan/pelepasan APO, logika portabel yang diuji di
 //!   Linux dengan platform palsu;
+//! - [`health`]: health check saat mulai (registrasi hilang, APO nonaktif);
 //! - [`autostart`]: perintah autostart tertunda dan aturan penundaan;
 //! - [`paths`]: lokasi data di ProgramData;
 //! - `win` (hanya Windows): implementasi registry, COM, MMDevice,
@@ -10,6 +11,7 @@
 //! UI belum dibuat (menunggu keputusan kerangka UI; lihat DECISIONS.md).
 
 pub mod autostart;
+pub mod health;
 pub mod install;
 pub mod paths;
 

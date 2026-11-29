@@ -142,6 +142,11 @@ pub struct InstallState {
 }
 
 impl InstallState {
+    /// Parser ketat untuk `install.json`.
+    pub fn parse_bytes(b: &[u8]) -> Option<Self> {
+        Self::parse(b)
+    }
+
     fn parse(b: &[u8]) -> Option<Self> {
         let s: Self = serde_json::from_slice(b).ok()?;
         (s.format == INSTALL_FORMAT

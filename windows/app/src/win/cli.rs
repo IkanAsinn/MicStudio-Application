@@ -120,6 +120,7 @@ pub fn status() -> R {
     })
     .is_disabled();
     println!("APO dinonaktifkan otomatis: {disabled}");
+    println!("Health check: {:?}", crate::health::check(&platform, &p)?);
     println!("Autostart: {}", super::autostart::is_enabled()?);
     Ok(())
 }
