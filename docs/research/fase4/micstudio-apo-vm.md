@@ -164,3 +164,23 @@ Uji ulang `--status` dengan `check_readonly` (build 355d38e, dari snapshot clean
 ## Kebijakan "default owner = object creator" (2026-11-30): tidak bisa direproduksi
 
 `HKLM\SYSTEM\CurrentControlSet\Control\Lsa\nodefaultadminowner` di-set `1` lalu VM direstart. Berkas baru yang dibuat dari PowerShell admin tetap dimiliki `BUILTIN\Administrators`. Di `secpol.msc` (Security Options) build Windows 11 di VM ini, opsi "System objects: Default owner for objects created by members of the Administrators group" **tidak ada** lagi (yang ada hanya "Require case insensitivity…" dan "Strengthen default permissions…"; UAC juga menampilkan opsi baru "Configure type of Admin Approval Mode: Legacy"). Jadi kebijakan ini tampaknya tidak berlaku di build ini dan skenarionya tidak bisa diuji di VM. Kode tetap menangani kemungkinan itu: `DataDirLock` menjadikan Administrators pemilik berkas data setelah tiap perintah, dan folder yang baru dibuat diberi pemilik Administrators (`secure_dir.rs`). Nilai registry uji dikembalikan dengan revert snapshot.
+
+## Voice Clarity (Fase 4 nomor 5, 2026-11-30)
+
+Endpoint Cloud III di VM punya paket efek Windows **Voice Clarity** (perangkat `SWD\DRIVERENUM\{96BEDF2C-…}#VOCAEFFECTPACK…`, kelas `AudioProcessingObject`, DLL `voiceclaritycpuapo.dll`). Di `FxProperties` ia tercatat lewat `{9e6136e0-…},100` (penunjuk paket) dan subkey `{ec58d46d-…}\Default` (efek "Voice Focus": `{c050f28d-…},1 = 0xFFFFFFFF`, `,2` = deskripsi). Mic Studio tidak menyentuh nilai-nilai itu. `voiceclaritycpuapo.dll` sudah dimuat audiodg sejak Audiosrv mulai (juga tanpa mic dipakai), jadi keberadaan modul tidak menunjukkan efek sedang bekerja.
+
+Settings → Sound → Cloud III → **Audio enhancements**:
+
+- Tanpa Mic Studio: pilihan **Off / Voice Clarity** (terpilih: Voice Clarity, dengan sub-pengaturan Voice Focus = Automatic).
+- Setelah `--install` + restart Audiosrv: otomatis **Device Default Effects**; Voice Clarity dan Voice Focus tidak lagi ditampilkan. Jadi Windows memperlakukan efek perangkat (EFX Mic Studio) dan Voice Clarity sebagai pilihan yang saling menggantikan: tidak ada pemrosesan ganda, tetapi pemasangan Mic Studio **menggantikan** Voice Clarity. Perlu dijelaskan ke pengguna (noise suppression Mic Studio menjadi penggantinya).
+- **Masalah:** tepat setelah pemasangan, mic tidak menghasilkan suara sampai pilihan diubah ke Off lalu kembali ke Device Default Effects. Setelah itu `LockForProcess S_OK ch=1 rate=48000 rust=aktif` muncul saat merekam dan suara normal.
+
+Perbandingan ekspor endpoint (`ae-1` clean, `ae-2` setelah pasang, `ae-4` setelah Off → Default), selain nilai FxProperties milik kita dan cache format milik Windows:
+
+| Nilai `Properties` | clean | setelah pasang (tanpa suara) | setelah Off → Default |
+|---|---|---|---|
+| `{c876062a-a276-4ed6-b15b-3962e69007f8},3` | GUID `{348C62B2-0B77-466D-A7DB-E2AB84498212}`, lalu 1, 2, 1 | GUID `{00D5B26C-4D0F-4A83-BB69-C2F12DC5FB10}`, lalu 0, 0, 1 | sama dengan clean |
+| `{c876062a-…},2` | tidak ada | tidak ada | `"{348C62B2-…}"` |
+| `{3f777207-7e55-4a2a-8a26-39e31d49bdc1},0` | (blok A) | (blok B) | blok A |
+
+Nilai-nilai ini ditulis Windows sendiri, bukan pemasang. Arti GUID dan propertinya belum diketahui (belum ditemukan di dokumentasi; jangan ditebak). Blok B yang sama juga muncul pada snapshot "during" langkah 7. Belum dipastikan apakah mic juga diam waktu itu sebelum pengguna mengubah pilihan.
