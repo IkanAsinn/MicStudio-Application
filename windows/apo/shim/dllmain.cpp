@@ -25,17 +25,19 @@ public:
     STDMETHODIMP CreateInstance(IUnknown* outer, REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
-        // TODO(windows): audiodg dapat meminta agregasi (outer != null) untuk APO
-        // berbasis CBaseAudioProcessingObject; periksa contoh SwapAPO. Untuk saat ini ditolak.
-        if (outer) {
-            ApoTrace("CreateInstance CLASS_E_NOAGGREGATION");
+        // Agregasi COM: audiodg membuat APO dengan objek luar (terbukti di VM,
+        // DECISIONS D33). Aturan COM: saat agregasi hanya IUnknown yang boleh
+        // diminta, dan yang dikembalikan adalah IUnknown non-delegasi.
+        if (outer && riid != __uuidof(IUnknown)) {
+            ApoTrace("CreateInstance agregasi dengan riid bukan IUnknown");
             return CLASS_E_NOAGGREGATION;
         }
-        CMicStudioApo* p = new (std::nothrow) CMicStudioApo();
+        CMicStudioApo* p = new (std::nothrow) CMicStudioApo(outer);
         if (!p) return E_OUTOFMEMORY;
-        HRESULT hr = p->QueryInterface(riid, ppv);
-        ApoTrace("CreateInstance riid={%08lX-...} hr=0x%08lX", riid.Data1, hr);
-        p->Release();
+        IUnknown* inner = p->NonDelegatingUnknown();
+        HRESULT hr = inner->QueryInterface(riid, ppv);
+        ApoTrace("CreateInstance agregasi=%s riid={%08lX-...} hr=0x%08lX", outer ? "ya" : "tidak", riid.Data1, hr);
+        inner->Release();  // hitungan awal 1; tinggal referensi milik pemanggil
         return hr;
     }
     STDMETHODIMP LockServer(BOOL lock) override {

@@ -145,7 +145,10 @@ const CRegAPOProperties<1> CMicStudioApo::sm_RegProperties(
     static_cast<APO_FLAG>(APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | APO_FLAG_FRAMESPERSECOND_MUST_MATCH |
                           APO_FLAG_BITSPERSAMPLE_MUST_MATCH | APO_FLAG_INPLACE));
 
-CMicStudioApo::CMicStudioApo() : CBaseAudioProcessingObject(sm_RegProperties) {
+CMicStudioApo::CMicStudioApo(IUnknown* outer) : CBaseAudioProcessingObject(sm_RegProperties) {
+    m_inner.self = this;
+    // Objek luar tidak di-AddRef (aturan agregasi COM: ia pemilik kita).
+    m_outer = outer ? outer : static_cast<IUnknown*>(&m_inner);
     // Objek hidup mencegah DLL dibongkar (DllCanUnloadNow).
     InterlockedIncrement(&g_objects);
 }
@@ -158,30 +161,45 @@ CMicStudioApo::~CMicStudioApo() {
     InterlockedDecrement(&g_objects);
 }
 
-STDMETHODIMP_(ULONG) CMicStudioApo::AddRef() { return static_cast<ULONG>(InterlockedIncrement(&m_refCount)); }
+// IUnknown delegasi (dipakai lewat semua antarmuka APO).
+STDMETHODIMP_(ULONG) CMicStudioApo::AddRef() { return m_outer->AddRef(); }
+STDMETHODIMP_(ULONG) CMicStudioApo::Release() { return m_outer->Release(); }
+STDMETHODIMP CMicStudioApo::QueryInterface(REFIID riid, void** ppv) { return m_outer->QueryInterface(riid, ppv); }
 
-STDMETHODIMP_(ULONG) CMicStudioApo::Release() {
-    LONG r = InterlockedDecrement(&m_refCount);
-    if (r == 0) delete this;
+// IUnknown non-delegasi: identitas dan hitungan referensi objek ini.
+STDMETHODIMP_(ULONG) CMicStudioApo::InnerUnknown::AddRef() {
+    return static_cast<ULONG>(InterlockedIncrement(&self->m_refCount));
+}
+
+STDMETHODIMP_(ULONG) CMicStudioApo::InnerUnknown::Release() {
+    const LONG r = InterlockedDecrement(&self->m_refCount);
+    if (r == 0) delete self;
     return static_cast<ULONG>(r);
 }
 
-STDMETHODIMP CMicStudioApo::QueryInterface(REFIID riid, void** ppv) {
+STDMETHODIMP CMicStudioApo::InnerUnknown::QueryInterface(REFIID riid, void** ppv) {
     if (!ppv) return E_POINTER;
     *ppv = nullptr;
-    if (riid == __uuidof(IUnknown) || riid == __uuidof(IAudioProcessingObject)) {
-        *ppv = static_cast<IAudioProcessingObject*>(this);
+    if (riid == __uuidof(IUnknown)) {
+        // Saat agregasi, IUnknown yang dikembalikan harus yang non-delegasi.
+        *ppv = static_cast<IUnknown*>(this);
+        AddRef();
+        return S_OK;
+    }
+    if (riid == __uuidof(IAudioProcessingObject)) {
+        *ppv = static_cast<IAudioProcessingObject*>(self);
     } else if (riid == __uuidof(IAudioProcessingObjectRT)) {
-        *ppv = static_cast<IAudioProcessingObjectRT*>(this);
+        *ppv = static_cast<IAudioProcessingObjectRT*>(self);
     } else if (riid == __uuidof(IAudioProcessingObjectConfiguration)) {
-        *ppv = static_cast<IAudioProcessingObjectConfiguration*>(this);
+        *ppv = static_cast<IAudioProcessingObjectConfiguration*>(self);
     } else if (riid == __uuidof(IAudioSystemEffects) || riid == __uuidof(IAudioSystemEffects2)) {
-        *ppv = static_cast<IAudioSystemEffects2*>(this);
+        *ppv = static_cast<IAudioSystemEffects2*>(self);
     } else {
         ApoTrace("QueryInterface E_NOINTERFACE {%08lX-...}", riid.Data1);
         return E_NOINTERFACE;
     }
-    AddRef();
+    // Antarmuka APO mendelegasi: AddRef sampai ke objek luar bila diagregasi.
+    reinterpret_cast<IUnknown*>(*ppv)->AddRef();
     return S_OK;
 }
 
