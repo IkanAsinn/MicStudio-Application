@@ -221,3 +221,13 @@ Build 5de11e0, DLL sama dengan sebelumnya, mulai dari kondisi terpasang.
 - `--install` tanpa opsi (sudah terpasang): mencetak petunjuk, tanpa restart.
 
 Kesimpulan: D38 terbukti di VM. Untuk UI: peringatan sebelum restart harus menyebut bahwa aplikasi yang sedang memakai audio bisa terputus dan mungkin perlu dilanjutkan manual (Voice Recorder tidak menyambung sendiri). Belum diuji: restart dengan layanan dependen yang sedang berjalan.
+
+## Log trace opsional (D39, 2026-11-30)
+
+Build 1fc26c7 (DLL dan exe baru). `--uninstall --restart-audio` lalu `--install --restart-audio`: `DLL disalin` (DLL lama dilepas audiodg oleh restart, jadi penggantian berhasil tanpa langkah manual; D37 + D38 bekerja bersama).
+
+- Tanpa berkas log: setelah merekam, `apo-trace.log` tidak ada, `audiodg.exe` memuat `MicStudioApo.dll`. Build rilis tidak menulis apa pun.
+- `New-Item` berkas kosong (PowerShell admin): ACL diwarisi dari `guard`: `SYSTEM (I)(F)`, `Administrators (I)(F)`, `LOCAL SERVICE (I)(M)`, `Users (I)(RX)`. Setelah Voice Recorder dibuka ulang dan merekam, log terisi oleh audiodg (pid sama dengan `tasklist`): `IsInput/OutputFormatSupported` float32 mono 48 kHz `hr=0`, `LockForProcess S_OK ch=1 rate=48000 rust=aktif`, `UnlockForProcess`.
+- `Remove-Item` mematikan lagi.
+
+Kesimpulan: D39 terbukti di VM.
