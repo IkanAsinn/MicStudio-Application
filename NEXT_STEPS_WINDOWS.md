@@ -20,7 +20,7 @@ Langkah berurutan yang harus dilakukan sendiri di Windows, karena cloud (Linux) 
    cmake -S windows/apo/shim -B build/shim -A x64
    cmake --build build/shim --config Release
    ```
-   DLL ini sudah terbukti bisa dibangun di CI windows-latest. CLSID dan nama DLL mengikuti `RUST_PROFILE` (default `release`: `MicStudioApo.dll`; `debug`: `MicStudioApo-debug.dll`). `MicStudio.exe` hanya mau mendaftarkan DLL dengan profil yang sama dengan dirinya (kalau tidak: "DLL APO tidak ada"), dan DLL menolak dibuat bila profilnya tidak cocok dengan pustaka Rust yang ditautkan. Sisa TODO di `windows/apo/shim/MicStudioApo.cpp` dan `dllmain.cpp`: flag APO untuk EFX capture, agregasi COM, `CreateAudioMediaType`, `GetEffectsList`. Rujukan: contoh resmi SwapAPO di Windows-driver-samples (`audio/sysvad/APO`).
+   DLL ini sudah terbukti bisa dibangun di CI windows-latest. CLSID dan nama DLL mengikuti `RUST_PROFILE` (default `release`: `MicStudioApo.dll`; `debug`: `MicStudioApo-debug.dll`). `MicStudio.exe` hanya mau mendaftarkan DLL dengan profil yang sama dengan dirinya (kalau tidak: "DLL APO tidak ada"), dan DLL menolak dibuat bila profilnya tidak cocok dengan pustaka Rust yang ditautkan. Sisa TODO di `windows/apo/shim/MicStudioApo.cpp`: `CreateAudioMediaType`, `GetEffectsList`. Agregasi COM sudah didukung (D33). Rujukan: contoh resmi SwapAPO di Windows-driver-samples (`audio/sysvad/APO`).
 
 ## 1. Fase 4: riset APO (lingkungan terisolasi, bukan laptop harian)
 
@@ -29,8 +29,8 @@ Gunakan VM atau VHDX native boot dengan snapshot.
 Hasil sejauh ini ada di `docs/research/fase4/equalizer-apo-vm.md`. VM: VMware Workstation Pro, UEFI + Secure Boot + vTPM, Cloud III lewat USB passthrough.
 
 1. ~~Pasang APO pembanding tanpa test-signing~~ **Selesai**: Equalizer APO 1.4.2 dipakai sebagai pengganti SwapAPO (SwapAPO dipasang lewat driver sysvad yang butuh test-signing). APO pihak ketiga memproses mic Cloud III dengan Secure Boot aktif.
-2. Efek berlaku di aplikasi: **browser (WebRTC, Edge) terbukti**. Discord, Teams, dan Zoom belum diuji. Perhatikan aplikasi yang membuka mic dalam mode RAW (SFX bisa dilewati).
-3. ~~Nilai registry dan izin~~ **Selesai**: SFX `,5` + mode pemrosesan `{d3993a3f-…},5`; Administrators cukup `SetValue`; Users juga bisa menulis (D26, D27). Kode sudah disesuaikan (belum diuji di Windows).
+2. Efek berlaku di aplikasi: **Edge terbukti dengan EFX** (Edge memakai mode RAW, yang melewati SFX; D35). Discord, Teams, dan Zoom belum diuji, juga Edge dengan AGC browser aktif.
+3. ~~Nilai registry dan izin~~ **Selesai**: EFX `,7` + mode pemrosesan EFX `{d3993a3f-…},7` (D35; tanpa nilai mode EFX diabaikan); Administrators cukup `SetValue` (`reg.exe add` ditolak karena meminta hak lebih luas); Users juga bisa menulis (D27). Pemasang EFX belum diuji dari snapshot bersih.
 4. Pastikan registrasi `AudioEngine\AudioProcessingObjects\{CLSID}` yang dibutuhkan, dan periksa ACL yang dipasang `win/secure_dir.rs` pada `ProgramData\MicStudio` (APO = LOCAL SERVICE: baca saja, kecuali subfolder `guard`): APO harus bisa menulis penanda, pengguna biasa tidak bisa menulis apa pun di sana. Periksa juga bahwa token audiodg.exe memuat SID LOCAL SERVICE, bahwa pemilik berkas yang ditulis admin menjadi grup Administrators (juga dengan kebijakan "Object creator"), dan bahwa hardlink/junction yang ditanam di folder lemah ditolak tanpa mengubah ACL target.
 5. Cek interaksi dengan efek suara bawaan Windows 11. Di VM, endpoint Cloud III sudah punya `VocaEffectPack` ("Reduces background noise … using AI", kemungkinan Voice Clarity). Pastikan apakah efek itu aktif bersamaan dengan Mic Studio dan bagaimana mematikannya per perangkat.
 6. ~~Registrasi `AudioEngine\AudioProcessingObjects`~~ **Selesai**: Equalizer APO menulis entri di sana untuk CLSID-nya; pemasang Mic Studio kini juga menulisnya (D29, belum diuji di Windows).

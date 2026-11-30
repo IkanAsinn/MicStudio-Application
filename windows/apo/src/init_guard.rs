@@ -1,10 +1,10 @@
 //! Penanda inisialisasi: mematikan efek APO sendiri setelah kegagalan
 //! berulang (PLAN.md, "Fail-open").
 //!
-//! Yang dihitung adalah **proses** `audiodg.exe`, bukan instance APO. Sebagai
-//! SFX, satu instance dibuat per aplikasi yang membuka mic, jadi beberapa
-//! instance bisa hidup bersamaan di satu proses; semuanya mati bersama bila
-//! proses crash.
+//! Yang dihitung adalah **proses** `audiodg.exe`, bukan instance APO. Audiodg
+//! bisa membuat beberapa instance di satu proses (uji VM: sebagai SFX satu
+//! per aplikasi; sebagai EFX juga instance sementara untuk memeriksa format,
+//! D35), dan semuanya mati bersama bila proses crash.
 //!
 //! Cara kerja (tanpa I/O di thread audio):
 //! - `LockForProcess` -> [`InitGuard::begin`]: instance pertama di proses ini
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(g.begin(&mut ProcessState::new()), GuardDecision::Proceed);
     }
 
-    /// Banyak aplikasi membuka mic bersamaan (SFX: satu instance per stream)
+    /// Banyak instance bersamaan di satu proses (mis. SFX: satu per stream)
     /// tidak boleh dianggap crash berulang.
     #[test]
     fn concurrent_streams_in_one_process_never_disable() {

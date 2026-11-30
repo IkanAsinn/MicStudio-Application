@@ -584,7 +584,7 @@ mod tests {
             version: crate::install_state::INSTALL_VERSION,
             endpoint_id: endpoint.into(),
             clsid: crate::clsid::current().into(),
-            created_sfx_modes: true,
+            created_modes: true,
         };
         std::fs::write(d.join(INSTALL_STATE_FILE), serde_json::to_vec(&st).unwrap()).unwrap();
     }

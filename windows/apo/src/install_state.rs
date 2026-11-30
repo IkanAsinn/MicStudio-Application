@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 pub const INSTALL_STATE_FILE: &str = "install.json";
 pub const INSTALL_FORMAT: &str = "micstudio-install";
-/// Versi 2: SFX dan `created_sfx_modes`. Versi 1 (EFX) tidak pernah dirilis.
-pub const INSTALL_VERSION: u32 = 2;
+/// Versi 3: EFX (`,7`) dan `created_modes` (D35). Versi 1 (EFX tanpa
+/// daftar mode) dan 2 (SFX) hanya dipakai di VM uji dan ditolak.
+pub const INSTALL_VERSION: u32 = 3;
 /// Batas ukuran berkas saat dibaca.
 pub const MAX_INSTALL_STATE_BYTES: usize = 4096;
 
@@ -22,9 +23,9 @@ pub struct InstallState {
     /// Id endpoint MMDevice, mis. `{0.0.1.00000000}.{guid}`.
     pub endpoint_id: String,
     pub clsid: String,
-    /// Nilai mode SFX belum ada sebelum pemasangan dan dibuat oleh pemasang;
+    /// Nilai mode EFX belum ada sebelum pemasangan dan dibuat oleh pemasang;
     /// pelepas hanya menghapusnya bila `true`.
-    pub created_sfx_modes: bool,
+    pub created_modes: bool,
 }
 
 impl InstallState {
@@ -56,7 +57,7 @@ mod tests {
 
     fn ok() -> String {
         format!(
-            r#"{{"format":"micstudio-install","version":2,"endpoint_id":"{{0.0.1.00000000}}.{{a}}","clsid":"{}","created_sfx_modes":true}}"#,
+            r#"{{"format":"micstudio-install","version":3,"endpoint_id":"{{0.0.1.00000000}}.{{a}}","clsid":"{}","created_modes":true}}"#,
             crate::clsid::current()
         )
     }
@@ -70,14 +71,13 @@ mod tests {
             "{00000000-0000-0000-0000-000000000000}",
         );
         assert!(InstallState::parse(bad.as_bytes()).is_none());
-        // Versi 1 (EFX, tidak pernah dirilis) dan field yang hilang ditolak.
+        // Versi lama (1, 2) dan field yang hilang ditolak.
         assert!(
-            InstallState::parse(ok().replace("\"version\":2", "\"version\":1").as_bytes())
+            InstallState::parse(ok().replace("\"version\":3", "\"version\":2").as_bytes())
                 .is_none()
         );
         assert!(
-            InstallState::parse(ok().replace(",\"created_sfx_modes\":true", "").as_bytes())
-                .is_none()
+            InstallState::parse(ok().replace(",\"created_modes\":true", "").as_bytes()).is_none()
         );
         let big = vec![b' '; MAX_INSTALL_STATE_BYTES + 1];
         assert!(InstallState::parse(&big).is_none());

@@ -21,11 +21,12 @@ use backup::{BackupStore, ItemKind, RegistryStore, Storage, SystemState};
 
 /// Nilai FxProperties yang dibaca dan ditulis Mic Studio.
 ///
-/// Riset Fase 4 (`docs/research/fase4/equalizer-apo-vm.md`, DECISIONS D26):
-/// APO pihak ketiga terbukti memproses mic Cloud III sebagai **SFX**
-/// (`PKEY_FX_StreamEffectClsid`, `,5`) ditambah daftar mode pemrosesan
-/// (`PKEY_SFX_ProcessingModes_Supported_For_Streaming`, REG_MULTI_SZ). EFX
-/// (`,7`) belum terbukti untuk mic USB dengan driver kelas bawaan.
+/// Mic Studio dipasang sebagai **EFX** (`PKEY_FX_EndpointEffectClsid`, `,7`)
+/// ditambah daftar mode pemrosesan EFX (`{d3993a3f-…},7`, REG_MULTI_SZ,
+/// mode Default). DECISIONS D35, uji VM `docs/research/fase4/micstudio-apo-vm.md`:
+/// tanpa daftar mode itu EFX diabaikan Windows diam-diam; dengan itu APO
+/// dimuat dan berlaku juga untuk stream RAW (Edge/Chromium), yang
+/// melewati SFX ("Stream effects are not used for raw streams").
 /// https://learn.microsoft.com/windows-hardware/drivers/audio/audio-processing-object-architecture
 const FX_PKEY: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}";
 pub const FX_STREAM_EFFECT_CLSID: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5";
@@ -44,11 +45,14 @@ pub const EFFECT_SLOTS: &[&str] = &[
     FX_COMPOSITE_MODE_EFFECT_CLSID,
     FX_COMPOSITE_ENDPOINT_EFFECT_CLSID,
 ];
-/// Mode pemrosesan yang didukung SFX (REG_MULTI_SZ).
-pub const SFX_PROCESSING_MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5";
+/// Slot tempat CLSID Mic Studio ditulis (EFX).
+pub const OUR_FX_SLOT: &str = FX_ENDPOINT_EFFECT_CLSID;
+/// Mode pemrosesan yang didukung EFX (REG_MULTI_SZ). Nomor `,7` mengikuti
+/// slot EFX; terbukti di VM (D35).
+pub const EFX_PROCESSING_MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7";
 /// `AUDIO_SIGNALPROCESSINGMODE_DEFAULT`.
 pub const SIGNALPROCESSINGMODE_DEFAULT: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
-/// Nilai yang dibaca [`Platform::read_fx`]: semua slot efek dan mode SFX.
+/// Nilai yang dibaca [`Platform::read_fx`]: semua slot efek dan mode EFX.
 pub const READ_FX_VALUES: &[&str] = &[
     FX_STREAM_EFFECT_CLSID,
     FX_MODE_EFFECT_CLSID,
@@ -56,11 +60,11 @@ pub const READ_FX_VALUES: &[&str] = &[
     FX_COMPOSITE_STREAM_EFFECT_CLSID,
     FX_COMPOSITE_MODE_EFFECT_CLSID,
     FX_COMPOSITE_ENDPOINT_EFFECT_CLSID,
-    SFX_PROCESSING_MODES,
+    EFX_PROCESSING_MODES,
 ];
 /// Nilai yang boleh **ditulis** [`Platform::write_fx`] (menghapus boleh untuk
 /// semua [`READ_FX_VALUES`]).
-pub const WRITABLE_FX_VALUES: &[&str] = &[FX_STREAM_EFFECT_CLSID, SFX_PROCESSING_MODES];
+pub const WRITABLE_FX_VALUES: &[&str] = &[OUR_FX_SLOT, EFX_PROCESSING_MODES];
 
 /// Petunjuk nama perangkat target. TODO(windows): cocokkan juga hardware id
 /// (VID/PID USB) setelah diperiksa di perangkat asli; nama bisa diubah pengguna.
@@ -209,8 +213,8 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
         // Nilai milik pihak lain (APO vendor, efek komposit) tidak pernah
         // ditulis maupun dihapus.
         if r.values.iter().any(|v| {
-            !(v.name == FX_STREAM_EFFECT_CLSID && v.kind == "string" && is_our_clsid(&v.data))
-                && v.name != SFX_PROCESSING_MODES
+            !(v.name == OUR_FX_SLOT && v.kind == "string" && is_our_clsid(&v.data))
+                && v.name != EFX_PROCESSING_MODES
         }) {
             return Err(invalid(
                 "snapshot memuat nilai registry yang tidak dikelola",
@@ -222,7 +226,7 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
         // item ini dilaporkan gagal (RestoreReport::failed), registry tidak
         // disentuh.
         let cur = self.platform.read_fx(&self.endpoint_id)?;
-        if sfx_clsid(&cur) == sfx_clsid(&r.values) {
+        if our_slot_clsid(&cur) == our_slot_clsid(&r.values) {
             Ok(())
         } else {
             Err(invalid(
@@ -280,7 +284,7 @@ pub fn select_endpoint(
 
 fn our_value(clsid: &str) -> RegistryValue {
     RegistryValue {
-        name: FX_STREAM_EFFECT_CLSID.into(),
+        name: OUR_FX_SLOT.into(),
         kind: "string".into(),
         data: clsid.into(),
     }
@@ -288,7 +292,7 @@ fn our_value(clsid: &str) -> RegistryValue {
 
 fn our_modes_value() -> RegistryValue {
     RegistryValue {
-        name: SFX_PROCESSING_MODES.into(),
+        name: EFX_PROCESSING_MODES.into(),
         kind: "multi_sz".into(),
         data: SIGNALPROCESSINGMODE_DEFAULT.into(),
     }
@@ -323,10 +327,10 @@ fn foreign_slots(values: &[RegistryValue]) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn sfx_clsid(values: &[RegistryValue]) -> Option<&str> {
+pub(crate) fn our_slot_clsid(values: &[RegistryValue]) -> Option<&str> {
     values
         .iter()
-        .find(|v| v.name == FX_STREAM_EFFECT_CLSID)
+        .find(|v| v.name == OUR_FX_SLOT)
         .map(|v| v.data.as_str())
 }
 
@@ -344,16 +348,16 @@ fn pre_install_registration<S: Storage>(backups: &BackupStore<S>) -> Option<ApoR
     })
 }
 
-/// Endpoint tempat pemasang membuat nilai mode SFX: dari `install.json`, atau
+/// Endpoint tempat pemasang membuat nilai mode EFX: dari `install.json`, atau
 /// bila catatan itu hilang, dari snapshot `pre-install` (mode belum ada
 /// sebelum pemasangan). Folder data hanya bisa ditulis admin
 /// (`win::secure_dir`); akibat terburuk snapshot palsu hanyalah terhapusnya
 /// nilai mode yang isinya persis milik kita.
 fn modes_created_on(state: Option<&InstallState>, pre: Option<&ApoRegistration>) -> Option<String> {
     match state {
-        Some(s) => s.created_sfx_modes.then(|| s.endpoint_id.clone()),
+        Some(s) => s.created_modes.then(|| s.endpoint_id.clone()),
         None => pre
-            .filter(|r| !has_value(&r.values, SFX_PROCESSING_MODES))
+            .filter(|r| !has_value(&r.values, EFX_PROCESSING_MODES))
             .map(|r| r.endpoint_id.clone()),
     }
 }
@@ -380,11 +384,11 @@ pub struct UninstallReport {
 /// Hapus nilai FxProperties yang berisi CLSID kita (slot efek mana pun) pada
 /// `candidates`, lalu hapus registrasi COM kedua CLSID.
 ///
-/// `created_modes_on`: endpoint tempat pemasang membuat nilai mode SFX
+/// `created_modes_on`: endpoint tempat pemasang membuat nilai mode EFX
 /// (dari `install.json`). Nilai itu dihapus hanya di sana, hanya bila isinya
-/// masih persis yang kita tulis, dan hanya bila tidak ada SFX lain yang
+/// masih persis yang kita tulis, dan hanya bila tidak ada EFX lain yang
 /// memakainya. Tanpa `install.json` nilai itu dibiarkan: ia tidak memuat
-/// apa pun tanpa CLSID SFX.
+/// apa pun tanpa CLSID EFX.
 ///
 /// Catatan: pengguna biasa bisa menulis FxProperties, jadi nilai bisa berubah
 /// di antara baca dan hapus. Akibat terburuknya nilai yang baru ditulis
@@ -412,7 +416,7 @@ fn remove_registration<P: Platform>(
             && cur.contains(&our_modes_value())
             && foreign_slots(&cur).is_empty()
         {
-            remove.push(SFX_PROCESSING_MODES);
+            remove.push(EFX_PROCESSING_MODES);
         }
         if !remove.is_empty() {
             platform.write_fx(&ep, &[], &remove)?;
@@ -436,8 +440,8 @@ fn remove_registration<P: Platform>(
 /// Pelepasan darurat bila folder data tidak tepercaya (lihat
 /// `win::secure_dir`): hanya registry dan COM, tanpa membaca atau menghapus
 /// berkas apa pun di folder data. Semua endpoint diperiksa, karena
-/// `install.json` dan snapshot tidak bisa dipercaya. Nilai mode SFX yang
-/// mungkin dibuat pemasang dibiarkan (tanpa CLSID SFX ia tidak memuat apa pun).
+/// `install.json` dan snapshot tidak bisa dipercaya. Nilai mode EFX yang
+/// mungkin dibuat pemasang dibiarkan (tanpa CLSID EFX ia tidak memuat apa pun).
 pub fn uninstall_registry_only<P: Platform>(
     platform: &mut P,
 ) -> Result<UninstallReport, InstallError> {
@@ -564,7 +568,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
     let prev_state = read_install_state(ctx.paths);
     let mut repair = false;
     if !ours.is_empty() {
-        if ours != [FX_STREAM_EFFECT_CLSID] || sfx_clsid(&current) != Some(ctx.clsid) {
+        if ours != [OUR_FX_SLOT] || our_slot_clsid(&current) != Some(ctx.clsid) {
             // CLSID kita di slot lain atau dengan profil lain: bukan hasil
             // pemasangan ini. Bersihkan dulu lewat --uninstall.
             return Err(InstallError::ForeignEffect(
@@ -575,7 +579,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
             .as_ref()
             .is_some_and(|s| s.endpoint_id == ep.id && s.clsid == ctx.clsid);
         if state_ok
-            && has_value(&current, SFX_PROCESSING_MODES)
+            && has_value(&current, EFX_PROCESSING_MODES)
             && ctx.platform.com_registered(ctx.clsid)?
         {
             return Ok(InstallReport {
@@ -585,12 +589,12 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
                 repaired: false,
             });
         }
-        // Setengah terpasang (mis. COM, install.json, atau mode SFX hilang).
+        // Setengah terpasang (mis. COM, install.json, atau mode EFX hilang).
         repair = true;
     }
-    let modes_absent = !has_value(&current, SFX_PROCESSING_MODES);
+    let modes_absent = !has_value(&current, EFX_PROCESSING_MODES);
     // Saat perbaikan, catatan lama tetap berlaku bila untuk endpoint yang sama.
-    let created_sfx_modes = modes_absent
+    let created_modes = modes_absent
         || (repair
             && modes_created_on(
                 prev_state.as_ref(),
@@ -629,7 +633,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
             version: INSTALL_VERSION,
             endpoint_id: ep.id.clone(),
             clsid: ctx.clsid.into(),
-            created_sfx_modes,
+            created_modes,
         };
         let b = serde_json::to_vec_pretty(&st).map_err(|e| ("install.json", e.to_string()))?;
         preset::fsio::atomic_write(&ctx.paths.data_dir.join(INSTALL_STATE_FILE), &b)
@@ -658,7 +662,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
         ctx.platform
             .register_com(ctx.clsid, &ctx.paths.dll)
             .map_err(|e| ("registrasi COM", e.to_string()))?;
-        // Mode SFX lebih dulu: nilai CLSID adalah yang membuat APO dimuat.
+        // Mode EFX lebih dulu: nilai CLSID adalah yang membuat APO dimuat.
         let mut set = Vec::new();
         if modes_absent {
             set.push(our_modes_value());
@@ -671,7 +675,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
             .platform
             .read_fx(&ep.id)
             .map_err(|e| ("verifikasi", e.to_string()))?;
-        if sfx_clsid(&after) != Some(ctx.clsid) || !has_value(&after, SFX_PROCESSING_MODES) {
+        if our_slot_clsid(&after) != Some(ctx.clsid) || !has_value(&after, EFX_PROCESSING_MODES) {
             return Err(("verifikasi", "nilai registry tidak sesuai".into()));
         }
         Ok(())
@@ -748,7 +752,7 @@ pub(crate) mod fake {
                         .get(&format!("ep:{ep}:{n}"))
                         .map(|d| RegistryValue {
                             name: (*n).into(),
-                            kind: if *n == SFX_PROCESSING_MODES {
+                            kind: if *n == EFX_PROCESSING_MODES {
                                 "multi_sz"
                             } else {
                                 "string"
@@ -969,24 +973,23 @@ mod tests {
     }
 
     #[test]
-    fn writes_sfx_and_processing_mode() {
-        let mut env = Env::new("sfx");
+    fn writes_efx_and_processing_mode() {
+        let mut env = Env::new("efx");
         let mut p = platform();
         install(&mut env.ctx(&mut p), None).unwrap();
         assert_eq!(
-            p.reg
-                .get(&key(CLOUD, FX_STREAM_EFFECT_CLSID))
-                .map(String::as_str),
+            p.reg.get(&key(CLOUD, OUR_FX_SLOT)).map(String::as_str),
             Some(micstudio_apo::clsid::CLSID_RELEASE)
         );
         assert_eq!(
             p.reg
-                .get(&key(CLOUD, SFX_PROCESSING_MODES))
+                .get(&key(CLOUD, EFX_PROCESSING_MODES))
                 .map(String::as_str),
             Some(SIGNALPROCESSINGMODE_DEFAULT)
         );
-        assert!(!p.reg.contains_key(&key(CLOUD, FX_ENDPOINT_EFFECT_CLSID)));
-        assert!(read_install_state(&env.paths).unwrap().created_sfx_modes);
+        // SFX tidak ditulis (dilewati stream RAW; D35).
+        assert!(!p.reg.contains_key(&key(CLOUD, FX_STREAM_EFFECT_CLSID)));
+        assert!(read_install_state(&env.paths).unwrap().created_modes);
     }
 
     #[test]
@@ -995,14 +998,14 @@ mod tests {
         let mut p = platform();
         let driver_modes = format!("{SIGNALPROCESSINGMODE_DEFAULT};{{raw}}");
         p.reg
-            .insert(key(CLOUD, SFX_PROCESSING_MODES), driver_modes.clone());
+            .insert(key(CLOUD, EFX_PROCESSING_MODES), driver_modes.clone());
         let before = p.reg.clone();
         install(&mut env.ctx(&mut p), None).unwrap();
         assert_eq!(
-            p.reg.get(&key(CLOUD, SFX_PROCESSING_MODES)),
+            p.reg.get(&key(CLOUD, EFX_PROCESSING_MODES)),
             Some(&driver_modes)
         );
-        assert!(!read_install_state(&env.paths).unwrap().created_sfx_modes);
+        assert!(!read_install_state(&env.paths).unwrap().created_modes);
         uninstall(&mut env.ctx(&mut p)).unwrap();
         assert_eq!(p.reg, before);
     }
@@ -1013,7 +1016,7 @@ mod tests {
         let mut p = platform();
         let clean = p.reg.clone();
         // Pengguna biasa bisa menulis FxProperties: CLSID kita di endpoint render.
-        for slot in [FX_STREAM_EFFECT_CLSID, FX_ENDPOINT_EFFECT_CLSID] {
+        for slot in [OUR_FX_SLOT, FX_STREAM_EFFECT_CLSID] {
             p.reg.insert(
                 key(RENDER, slot),
                 micstudio_apo::clsid::CLSID_RELEASE.to_uppercase(),
@@ -1037,8 +1040,9 @@ mod tests {
         let mut env = Env::new("wrong-slot");
         let mut p = platform();
         let clean = p.reg.clone();
+        // Mis. sisa pemasangan SFX lama (install.json versi 2, hanya di VM uji).
         p.reg.insert(
-            key(CLOUD, FX_ENDPOINT_EFFECT_CLSID),
+            key(CLOUD, FX_STREAM_EFFECT_CLSID),
             micstudio_apo::clsid::CLSID_RELEASE.into(),
         );
         assert!(matches!(
@@ -1126,7 +1130,7 @@ mod tests {
         assert_eq!(reg.platform.reg, before);
         // Sama dengan kondisi sekarang: tidak ada yang perlu diubah.
         reg.platform.reg.insert(
-            key(CLOUD, FX_STREAM_EFFECT_CLSID),
+            key(CLOUD, OUR_FX_SLOT),
             micstudio_apo::clsid::CLSID_RELEASE.into(),
         );
         assert!(reg.import_apo_registration(&ours).is_ok());
@@ -1200,10 +1204,10 @@ mod tests {
         install(&mut env.ctx(&mut p), None).unwrap();
         let r = uninstall_registry_only(&mut p).unwrap();
         assert!(r.registry_restored && r.com_unregistered);
-        // Tanpa install.json, nilai mode SFX dibiarkan (tidak memuat apa pun
+        // Tanpa install.json, nilai mode EFX dibiarkan (tidak memuat apa pun
         // tanpa CLSID); selain itu registry kembali seperti semula.
         let mut after = p.reg.clone();
-        assert!(after.remove(&key(CLOUD, SFX_PROCESSING_MODES)).is_some());
+        assert!(after.remove(&key(CLOUD, EFX_PROCESSING_MODES)).is_some());
         assert_eq!(after, before);
         assert!(env.paths.data_dir.join(INSTALL_STATE_FILE).exists());
     }
@@ -1231,13 +1235,13 @@ mod tests {
         uninstall(&mut env.ctx(&mut p)).unwrap();
         assert_eq!(p.reg, before);
         // Tanpa install.json dan snapshot pun CLSID kita tetap dibersihkan;
-        // hanya nilai mode SFX yang dibiarkan karena asalnya tidak diketahui.
+        // hanya nilai mode EFX yang dibiarkan karena asalnya tidak diketahui.
         install(&mut env.ctx(&mut p), None).unwrap();
         std::fs::remove_file(env.paths.data_dir.join(INSTALL_STATE_FILE)).unwrap();
         std::fs::remove_file(env.paths.backup_dir.join(PRE_INSTALL_FILE)).unwrap();
         uninstall(&mut env.ctx(&mut p)).unwrap();
         let mut after = p.reg.clone();
-        assert!(after.remove(&key(CLOUD, SFX_PROCESSING_MODES)).is_some());
+        assert!(after.remove(&key(CLOUD, EFX_PROCESSING_MODES)).is_some());
         assert_eq!(after, before);
     }
 
