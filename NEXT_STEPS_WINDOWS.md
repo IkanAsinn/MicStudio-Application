@@ -20,7 +20,7 @@ Langkah berurutan yang harus dilakukan sendiri di Windows, karena cloud (Linux) 
    cmake -S windows/apo/shim -B build/shim -A x64
    cmake --build build/shim --config Release
    ```
-   DLL ini sudah terbukti bisa dibangun di CI windows-latest. CLSID DLL mengikuti `RUST_PROFILE` (default `release`); aplikasi (`MicStudio.exe`) harus dibangun dengan profil cargo yang sama, kalau tidak CLSID-nya berbeda dan APO tidak dimuat (DLL menolak dibuat bila profilnya tidak cocok dengan pustaka Rust). Sisa TODO di `windows/apo/shim/MicStudioApo.cpp` dan `dllmain.cpp`: flag APO untuk EFX capture, agregasi COM, `CreateAudioMediaType`, `GetEffectsList`. Rujukan: contoh resmi SwapAPO di Windows-driver-samples (`audio/sysvad/APO`).
+   DLL ini sudah terbukti bisa dibangun di CI windows-latest. CLSID dan nama DLL mengikuti `RUST_PROFILE` (default `release`: `MicStudioApo.dll`; `debug`: `MicStudioApo-debug.dll`). `MicStudio.exe` hanya mau mendaftarkan DLL dengan profil yang sama dengan dirinya (kalau tidak: "DLL APO tidak ada"), dan DLL menolak dibuat bila profilnya tidak cocok dengan pustaka Rust yang ditautkan. Sisa TODO di `windows/apo/shim/MicStudioApo.cpp` dan `dllmain.cpp`: flag APO untuk EFX capture, agregasi COM, `CreateAudioMediaType`, `GetEffectsList`. Rujukan: contoh resmi SwapAPO di Windows-driver-samples (`audio/sysvad/APO`).
 
 ## 1. Fase 4: riset APO (lingkungan terisolasi, bukan laptop harian)
 

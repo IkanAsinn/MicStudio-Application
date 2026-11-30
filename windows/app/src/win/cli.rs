@@ -35,6 +35,9 @@ fn store(p: &Paths) -> Result<BackupStore<DirStorage>, Box<dyn Error>> {
 
 pub fn uninstall() -> R {
     let p = paths()?;
+    // Jangan menghapus berkas di folder yang bisa dikendalikan pengguna biasa.
+    super::secure_dir::check_trusted(&p.data_dir)?;
+    super::secure_dir::check_trusted(&p.backup_dir)?;
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
     let mut state = FolderState::new(&p.data_dir)?;
@@ -58,6 +61,8 @@ pub fn install(endpoint: Option<&str>) -> R {
     if !p.dll.is_file() {
         return Err(format!("DLL APO tidak ada: {}", p.dll.display()).into());
     }
+    // Folder data: tolak bila milik non-admin atau junction, lalu kunci DACL-nya.
+    super::secure_dir::prepare(&p)?;
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
     let mut state = FolderState::new(&p.data_dir)?;
@@ -77,6 +82,8 @@ pub fn install(endpoint: Option<&str>) -> R {
 
 pub fn restore_last_good() -> R {
     let p = paths()?;
+    super::secure_dir::check_trusted(&p.data_dir)?;
+    super::secure_dir::check_trusted(&p.backup_dir)?;
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
     let mut state = FolderState::new(&p.data_dir)?;
@@ -100,6 +107,8 @@ pub fn restore_last_good() -> R {
 
 pub fn repair() -> R {
     let p = paths()?;
+    super::secure_dir::check_trusted(&p.data_dir)?;
+    super::secure_dir::check_trusted(&p.backup_dir)?;
     InitGuard::new(FileMarker {
         path: p.data_dir.join(GUARD_FILE),
     })

@@ -2,10 +2,12 @@
 //!
 //! Windows (BELUM DIUJI DI WINDOWS): `ProgramData\MicStudio` (known folder) untuk data
 //! yang dibaca APO (`audiodg.exe` tidak bisa membaca profil pengguna), dan
-//! DLL APO di `%ProgramFiles%\MicStudio`.
-//! TODO(windows): ACL folder data. APO (LOCAL SERVICE) hanya perlu baca
-//! `active.json` dan tulis `apo-guard.json`; pengguna biasa tidak boleh
-//! menulis DLL. https://learn.microsoft.com/windows/win32/secauthz/access-control-lists
+//! DLL APO di `ProgramFiles\MicStudio` (known folder). ACL folder data diatur
+//! oleh `win::secure_dir` sebelum dipakai.
+//!
+//! Nama DLL berbeda untuk profil debug dan rilis, sama seperti CLSID-nya
+//! (`shim/CMakeLists.txt`). Aplikasi debug hanya mau mendaftarkan DLL debug,
+//! sehingga CLSID yang ditulis ke registry selalu cocok dengan DLL-nya.
 
 use std::path::Path;
 
@@ -13,7 +15,14 @@ use crate::install::Paths;
 
 pub const APP_DIR_NAME: &str = "MicStudio";
 pub const BACKUP_DIR_NAME: &str = "backups";
-pub const DLL_NAME: &str = "MicStudioApo.dll";
+/// Nama DLL APO untuk profil build saat ini.
+pub const DLL_NAME: &str = if cfg!(debug_assertions) {
+    DLL_NAME_DEBUG
+} else {
+    DLL_NAME_RELEASE
+};
+pub const DLL_NAME_RELEASE: &str = "MicStudioApo.dll";
+pub const DLL_NAME_DEBUG: &str = "MicStudioApo-debug.dll";
 
 /// Bangun [`Paths`] dari folder dasar (`ProgramData` dan `ProgramFiles`).
 pub fn paths_from(program_data: &Path, program_files: &Path) -> Paths {
@@ -50,6 +59,16 @@ mod tests {
         let p = paths_from(Path::new("/pd"), Path::new("/pf"));
         assert_eq!(p.data_dir, Path::new("/pd/MicStudio"));
         assert_eq!(p.backup_dir, Path::new("/pd/MicStudio/backups"));
-        assert_eq!(p.dll, Path::new("/pf/MicStudio/MicStudioApo.dll"));
+        assert_eq!(p.dll, Path::new("/pf/MicStudio").join(DLL_NAME));
+    }
+
+    #[test]
+    fn dll_name_follows_profile_like_clsid() {
+        assert_ne!(DLL_NAME_DEBUG, DLL_NAME_RELEASE);
+        let debug = micstudio_apo::clsid::current() == micstudio_apo::clsid::CLSID_DEBUG;
+        assert_eq!(DLL_NAME == DLL_NAME_DEBUG, debug);
+        // CMake memberi nama yang sama per profil.
+        let cmake = include_str!("../../apo/shim/CMakeLists.txt");
+        assert!(cmake.contains("OUTPUT_NAME \"MicStudioApo-debug\""));
     }
 }

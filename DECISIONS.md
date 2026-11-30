@@ -28,6 +28,9 @@ Keputusan yang diambil sendiri selama pengerjaan otonom (PROMPT_CLOUD.md). Tiap 
 | D20 | Titik "terakhir baik" ditandai setelah 7 hari tanpa kegagalan sejak konfigurasi berubah. | Cukup lama untuk melihat crash berulang. | `LastGoodPolicy`. |
 | D21 | MSRV workspace 1.85; lisensi sementara `UNLICENSED` (tidak ada izin pakai bagi pihak lain). | Default paling tertutup. | Lihat P3. |
 | D22 | Semua kode khusus Windows hanya dicek kompilasi (`cargo check/clippy --target x86_64-pc-windows-msvc` di Linux, dan CI windows-latest). Dilabeli BELUM DIUJI DI WINDOWS. | Batas lingkungan cloud. | - |
+| D23 | Folder `ProgramData\MicStudio` diperiksa (bukan junction, pemilik Administrators/SYSTEM) dan diberi DACL terlindung saat `--install`: SYSTEM/Administrators penuh, LOCAL SERVICE ubah (untuk `apo-guard.json`), Users hanya baca; `backups` tanpa LOCAL SERVICE. Akibatnya `active.json` hanya bisa ditulis proses admin sampai jalur tulis UI dirancang. Perintah admin lain menolak berjalan bila folder tidak tepercaya. | Mencegah serangan junction/penanaman berkas di ProgramData terhadap pemasang yang berjalan sebagai admin. | `win/secure_dir.rs`; jalur tulis UI diputuskan bersama P1. |
+| D24 | Nama DLL dibedakan per profil (`MicStudioApo.dll` rilis, `MicStudioApo-debug.dll` debug), mengikuti CLSID. Aplikasi hanya mendaftarkan DLL dengan profil yang sama; DLL juga menolak dibuat bila profilnya tidak cocok dengan pustaka Rust. | CLSID yang ditulis ke registry selalu cocok dengan DLL-nya. | `paths.rs`, `shim/CMakeLists.txt`. |
+| D25 | Pemulihan cadangan (`--restore-last-good`) tidak pernah mengubah registrasi APO; bila berbeda dari snapshot, item itu dilaporkan gagal. Pemasangan setengah jadi diperbaiki oleh `--install`. | Pasang/lepas hanya lewat jalur yang juga mengurus COM dan `install.json`. | `install.rs`. |
 
 ## Butuh keputusan pemilik repo
 

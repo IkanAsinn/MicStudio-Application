@@ -12,8 +12,11 @@ add_library(MicStudioApo SHARED MicStudioApo.cpp dllmain.cpp MicStudioApo.def)
 target_compile_definitions(MicStudioApo PRIVATE UNICODE _UNICODE)
 # CLSID mengikuti profil pustaka Rust (bukan konfigurasi C++), agar sama
 # dengan aplikasi yang dibangun dengan profil cargo yang sama.
+# Nama DLL juga dibedakan (windows/app/src/paths.rs), sehingga aplikasi debug
+# tidak pernah mendaftarkan CLSID debug untuk DLL rilis, atau sebaliknya.
 if(RUST_PROFILE STREQUAL "debug")
   target_compile_definitions(MicStudioApo PRIVATE MICSTUDIO_DEBUG_CLSID)
+  set_target_properties(MicStudioApo PROPERTIES OUTPUT_NAME "MicStudioApo-debug")
 elseif(NOT RUST_PROFILE STREQUAL "release")
   message(FATAL_ERROR "RUST_PROFILE harus release atau debug")
 endif()
