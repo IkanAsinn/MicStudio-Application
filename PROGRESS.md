@@ -41,7 +41,7 @@ Terakhir diperbarui: 2026-11-30.
 
 ### Ditulis, belum diuji di Windows
 
-- `windows/apo/shim/*`: kelas COM APO (IAudioProcessingObject, RT, Configuration, IAudioSystemEffects2), class factory, `.def`, CMake. **`MicStudioApo.dll` terkompilasi dan tertaut di CI windows-latest** (MSVC 19.52, SDK 10.0.26100, `audiobaseprocessingobject.lib`, `audiomediatypecrt.lib`), tetapi belum pernah dimuat atau dijalankan. TODO(windows) ada di kode dengan rujukan dokumentasi.
+- `windows/apo/shim/*`: kelas COM APO (IAudioProcessingObject, RT, Configuration, IAudioSystemEffects2), class factory, `.def`, CMake. **`MicStudioApo.dll` terkompilasi dan tertaut di CI windows-latest** (MSVC 19.52, SDK 10.0.26100, `audiobaseprocessingobject.lib`, `audiomediatypecrt.lib`) **dan di laptop Windows pemilik repo** (VS 2022 / MSBuild 17.14, langkah 0.4, setelah memasang komponen Spectre-mitigated libs dan ATL), tetapi belum pernah dimuat atau dijalankan. TODO(windows) ada di kode dengan rujukan dokumentasi.
 - `windows/app/src/win/*`: pengamanan folder data berbasis handle (`secure_dir.rs`: pembuatan atomik dengan DACL, tolak junction/pemilik non-admin termasuk berkas di dalamnya, handle ditahan), registry HKLM/HKCU, registrasi COM, enumerasi MMDevice, `IAudioEndpointVolume`, `IMMNotificationClient`, autostart `HKCU\...\Run`, perintah `--install/--uninstall/--restore-last-good/--repair/--status/--autostart`. Hanya dicek kompilasi dan clippy (target `x86_64-pc-windows-msvc`).
 
 ### Belum dikerjakan
