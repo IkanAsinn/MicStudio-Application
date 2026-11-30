@@ -40,6 +40,19 @@ Percobaan ini **tidak** dimulai dari snapshot bersih (APO dipasang-lepas beberap
 - Chromium (`media/audio/win/audio_low_latency_input_win.cc`): bila perangkat mendukung RAW, capture dibuka dengan `AUDCLNT_STREAMOPTIONS_RAW` (kategori Communications), kecuali AEC sistem diminta. Nama flag dan versi Chromium belum dipastikan.
 - Akibat: SFX dilewati oleh Edge dan kemungkinan aplikasi berbasis Chromium lain (Discord, Teams). EFX (`,7`) seharusnya tetap berjalan. Belum dijelaskan kenapa Equalizer APO (SFX) dulu berefek di Edge.
 
+### EFX terbukti (2026-11-30)
+
+Uji manual di VM, dengan Mic Studio terpasang (SFX) lalu nilai registry diubah tangan:
+
+1. `reg add` ke `FxProperties` ditolak ("Access is denied") walau admin; `reg.exe` meminta hak lebih luas dari `SetValue` + `ReadKey` (D16). Berhasil lewat .NET `OpenSubKey(..., RegistryRights.SetValue | ReadKey)`.
+2. CLSID kita dipindah dari `{d04e05a6-…},5` ke `{d04e05a6-…},7` (EFX), `,5` dihapus. Hasil: **APO tidak dimuat sama sekali** (tanpa `apo-trace.log`), gain tidak berubah di Voice Recorder.
+3. Ditambah `{d3993a3f-99c2-4402-b5ec-a92a0367664b},7` (REG_MULTI_SZ) = `{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}` (mode Default), lalu Audiosrv direstart. Audio enhancements tetap Device Default Effects. Log: `CreateInstance` → `Initialize` (endpoint benar) → `IsInputFormatSupported float/4b/32v/1ch/48000Hz` → **satu** `LockForProcess S_OK ch=1 rate=48000 rust=aktif` (satu instance per endpoint, bukan per aplikasi).
+4. **`gain_db` berubah di Edge** (halaman WebRTC `getusermedia/audio`) tanpa membuka ulang Edge (live reload D34). Penilaian telinga pemilik repo.
+
+Kesimpulan: untuk mic Cloud III dengan driver kelas USB bawaan, EFX dimuat **asalkan** daftar mode EFX `{d3993a3f-…},7` ada; tanpa nilai itu EFX diabaikan diam-diam. EFX berlaku untuk stream yang dilewati SFX (Edge, kemungkinan RAW), sesuai dokumentasi. Riset Fase 4 sebelumnya menyimpulkan "EFX belum terbukti" karena nilai mode ini tidak ditulis.
+
+Belum: Discord, Teams, Zoom; beberapa aplikasi sekaligus dengan EFX; pemasang/pelepas yang menulis dan menghapus `,7` beserta daftar modenya (sekarang `--uninstall` tidak menghapus `{d3993a3f-…},7`).
+
 ## Catatan
 
 - Suara "kurang jernih" yang sempat dilaporkan ternyata karena mic yang dipilih salah, bukan karena APO (konfirmasi pemilik repo).
