@@ -138,4 +138,6 @@ Jadi pembacaan ACL Windows (`win/dll_acl.rs`) terbukti menolak dan meloloskan de
 
 Uji LOCAL SERVICE diulang setelah perbaikan izin: **12 dari 12 OK**, termasuk "buat berkas di Program Files\MicStudio" kini ditolak.
 
-Belum: uji tulis sebagai pengguna biasa. Percobaan pertama ternyata berjalan dengan token admin penuh (`BUILTIN\Administrators` Enabled, Group owner), jadi semua "boleh" dan hasilnya tidak berlaku.
+Uji tulis sebagai pengguna biasa: percobaan pertama ternyata berjalan dengan token admin penuh (`BUILTIN\Administrators` Enabled, Group owner), jadi semua "boleh" dan hasilnya tidak berlaku. Diulang dengan akun lokal standar sementara (`runas /user:mstest`, grup hanya `BUILTIN\Users`): **12 dari 12 OK**: hanya baca `active.json` yang boleh; semua tulis ditolak, termasuk berkas, folder, junction, dan hardlink di `guard`, DLL, dan `Program Files\MicStudio`. Buka-tulis DLL di sini sah sebagai bukti ACL hanya sebagian (DLL juga sedang dimuat), tetapi `icacls` DLL sudah menunjukkan Users hanya `(RX)`.
+
+Sisa poin Fase 4 nomor 4 yang belum diuji: kebijakan "default owner = object creator", dan hardlink/junction yang ditanam sebelum pemasangan.
