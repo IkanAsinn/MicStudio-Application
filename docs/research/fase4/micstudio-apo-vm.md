@@ -205,4 +205,7 @@ Build 55c69f4, dari snapshot clean. `MicStudio.exe` dan `MicStudioApo.dll` di De
 
 - Menimpa DLL yang tidak dimuat (setelah `--uninstall` + restart Audiosrv; `--status`: `[NotInstalled]`, DLL Program Files 1822208 byte, DLL Desktop 1822209 byte): `--install` menghasilkan `DLL disalin`, DLL Program Files menjadi 1822209 byte, tidak ada `.new`, ACE tetap `SYSTEM/Administrators (I)(F)`, `Users (I)(RX)`, pemilik Administrators, `--status` `Health check: []`, `Izin DLL: aman`.
 
-Kesimpulan: D37 terbukti di VM untuk pemasangan pertama, penimpaan DLL yang tidak dimuat, penolakan penggantian DLL yang dimuat, dan pelepasan. Belum diuji: jalur "dipakai apa adanya" (isi identik, atau exe dijalankan dari `Program Files\MicStudio`).
+- `--install` lagi dengan isi DLL identik: `DLL dipakai apa adanya`, `already_installed: true`.
+- Kembali ke DLL asli: `--uninstall` + restart Audiosrv, DLL asli ke Desktop, `--install`: `DLL disalin`, 1822208 byte; restart Audiosrv, `--status` `Health check: []`, `Izin DLL: aman`. `files_removed` pada pelepasan ini tanpa `guard/apo-guard.json`: wajar, penanda itu ditulis APO saat dimuat (`windows/apo/src/init_guard.rs`), dan di antara pemasangan dan pelepasan itu Audiosrv tidak direstart sehingga APO belum pernah dimuat.
+
+Kesimpulan: semua jalur D37 terbukti di VM: pemasangan pertama, penimpaan DLL yang tidak dimuat, penolakan penggantian DLL yang dimuat, isi identik dipakai apa adanya, dan pelepasan. Belum diuji: exe dijalankan langsung dari `Program Files\MicStudio` (berkas yang sama; jalur kode yang sama dengan isi identik).
