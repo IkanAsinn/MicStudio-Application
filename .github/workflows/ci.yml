@@ -50,7 +50,7 @@ jobs:
       - name: Fuzz singkat (60 detik per target)
         working-directory: fuzz
         run: |
-          for t in preset_parse settings_parse backup_container; do
+          for t in preset_parse settings_parse backup_container snapshot_items; do
             mkdir -p corpus/$t seeds/$t
             cargo +nightly fuzz run $t corpus/$t seeds/$t -- -max_total_time=60
           done

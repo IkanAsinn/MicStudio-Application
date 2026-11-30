@@ -1,0 +1,12 @@
+{
+  "format": "micstudio-settings",
+  "version": 1,
+  "active_preset": "flat",
+  "effects_enabled": false,
+  "profile": "hemat",
+  "autostart": true,
+  "autostart_delay_s": 12,
+  "auto_backup": true,
+  "hotkey": null,
+  "last_mic_gain": null
+}
