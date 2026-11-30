@@ -1,0 +1,216 @@
+// Implementasi CMicStudioApo. BELUM DIUJI DI WINDOWS.
+// Lihat MicStudioApo.h untuk referensi dokumentasi.
+#include "MicStudioApo.h"
+
+#include <shlobj.h>
+
+#include <new>
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+namespace {
+// Folder data `<ProgramData>\\MicStudio` dalam UTF-8. API yang sama dipakai
+// aplikasi (windows/app/src/paths.rs), jadi keduanya selalu sepakat; tidak
+// dari variabel lingkungan. Gagal = false, dan APO menyalin audio apa adanya.
+// https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath
+bool DataDirUtf8(std::string& out) {
+    PWSTR wide = nullptr;
+    HRESULT hr = SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_DEFAULT, nullptr, &wide);
+    bool ok = false;
+    // Pengecualian (bad_alloc) tidak boleh menembus batas COM.
+    try {
+    if (SUCCEEDED(hr) && wide) {
+        std::wstring w(wide);
+        w += L"\\MicStudio";
+        int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w.c_str(), static_cast<int>(w.size()),
+                                    nullptr, 0, nullptr, nullptr);
+        if (n > 0) {
+            out.assign(static_cast<size_t>(n), '\0');
+            ok = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w.c_str(), static_cast<int>(w.size()),
+                                     out.data(), n, nullptr, nullptr) == n;
+        }
+    }
+    } catch (...) {
+        ok = false;
+    }
+    CoTaskMemFree(wide);
+    return ok;
+}
+
+// Format yang didukung: float32, mono, 48 kHz (PLAN.md). Format lain
+// ditolak di IsInputFormatSupported, jadi audiodg tidak memuat efek ini
+// dan audio tetap mengalir tanpa diproses.
+constexpr UINT32 kRate = 48000;
+// Frame diam tambahan (di luar latensi) yang dialirkan lewat rantai sebelum
+// buffer diam diteruskan tanpa proses: 100 ms, cukup untuk flush NS (8 frame
+// RNNoise = 80 ms) dan pelepasan gate/kompresor.
+constexpr UINT32 kSilenceFlushFrames = kRate / 10;
+}  // namespace
+
+const CRegAPOProperties<1> CMicStudioApo::sm_RegProperties(
+    CLSID_MicStudioApo, MICSTUDIO_APO_FRIENDLY_NAME, L"Hak cipta pemilik repo",
+    1, 0, __uuidof(IAudioProcessingObject),
+    // TODO(windows): periksa flag yang tepat untuk EFX capture (contoh SwapAPO memakai
+    // APO_FLAG_DEFAULT). https://learn.microsoft.com/windows/win32/api/audioenginebaseapo/ne-audioenginebaseapo-apo_flag
+    static_cast<APO_FLAG>(APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | APO_FLAG_FRAMESPERSECOND_MUST_MATCH |
+                          APO_FLAG_BITSPERSAMPLE_MUST_MATCH | APO_FLAG_INPLACE));
+
+CMicStudioApo::CMicStudioApo() : CBaseAudioProcessingObject(sm_RegProperties) {
+    // Objek hidup mencegah DLL dibongkar (DllCanUnloadNow).
+    InterlockedIncrement(&g_objects);
+}
+
+CMicStudioApo::~CMicStudioApo() {
+    if (m_rust) {
+        msapo_close(m_rust, 0);
+        m_rust = nullptr;
+    }
+    InterlockedDecrement(&g_objects);
+}
+
+STDMETHODIMP_(ULONG) CMicStudioApo::AddRef() { return static_cast<ULONG>(InterlockedIncrement(&m_refCount)); }
+
+STDMETHODIMP_(ULONG) CMicStudioApo::Release() {
+    LONG r = InterlockedDecrement(&m_refCount);
+    if (r == 0) delete this;
+    return static_cast<ULONG>(r);
+}
+
+STDMETHODIMP CMicStudioApo::QueryInterface(REFIID riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IAudioProcessingObject)) {
+        *ppv = static_cast<IAudioProcessingObject*>(this);
+    } else if (riid == __uuidof(IAudioProcessingObjectRT)) {
+        *ppv = static_cast<IAudioProcessingObjectRT*>(this);
+    } else if (riid == __uuidof(IAudioProcessingObjectConfiguration)) {
+        *ppv = static_cast<IAudioProcessingObjectConfiguration*>(this);
+    } else if (riid == __uuidof(IAudioSystemEffects) || riid == __uuidof(IAudioSystemEffects2)) {
+        *ppv = static_cast<IAudioSystemEffects2*>(this);
+    } else {
+        return E_NOINTERFACE;
+    }
+    AddRef();
+    return S_OK;
+}
+
+STDMETHODIMP CMicStudioApo::Initialize(UINT32 cbDataSize, BYTE* pbyData) {
+    // Tolak DLL Rust dengan ABI lain: lebih aman tidak dimuat sama sekali.
+    if (msapo_abi_version() != MSAPO_ABI_VERSION) return E_FAIL;
+    // TODO(windows): APOInitSystemEffects2 (pbyData) memberi IMMDevice endpoint;
+    // pastikan efek hanya aktif untuk endpoint mic Cloud 3 yang didaftarkan.
+    // https://learn.microsoft.com/windows/win32/api/audioengineextensionapo/ns-audioengineextensionapo-apoinitsystemeffects2
+    return CBaseAudioProcessingObject::Initialize(cbDataSize, pbyData);
+}
+
+STDMETHODIMP CMicStudioApo::IsInputFormatSupported(IAudioMediaType* pOppositeFormat,
+                                                    IAudioMediaType* pRequestedInputFormat,
+                                                    IAudioMediaType** ppSupportedInputFormat) {
+    if (!pRequestedInputFormat || !ppSupportedInputFormat) return E_POINTER;
+    *ppSupportedInputFormat = nullptr;
+    UNCOMPRESSEDAUDIOFORMAT f = {};
+    HRESULT hr = pRequestedInputFormat->GetUncompressedAudioFormat(&f);
+    if (FAILED(hr)) return hr;
+    const bool ok = f.guidFormatType == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT && f.dwBytesPerSampleContainer == 4 &&
+                    f.dwSamplesPerFrame >= 1 && f.dwSamplesPerFrame <= 16 && f.fFramesPerSecond == kRate;
+    if (ok) {
+        // TODO(windows): jika mesin meminta format lain, sarankan float32 48 kHz lewat
+        // CreateAudioMediaType dan kembalikan S_FALSE (lihat SwapAPO).
+        // https://learn.microsoft.com/windows/win32/api/audiomediatype/nf-audiomediatype-createaudiomediatype
+        return CBaseAudioProcessingObject::IsInputFormatSupported(pOppositeFormat, pRequestedInputFormat,
+                                                                  ppSupportedInputFormat);
+    }
+    return APOERR_FORMAT_NOT_SUPPORTED;
+}
+
+STDMETHODIMP CMicStudioApo::LockForProcess(UINT32 nIn, APO_CONNECTION_DESCRIPTOR** ppIn, UINT32 nOut,
+                                           APO_CONNECTION_DESCRIPTOR** ppOut) {
+    HRESULT hr = CBaseAudioProcessingObject::LockForProcess(nIn, ppIn, nOut, ppOut);
+    if (FAILED(hr)) return hr;
+    UNCOMPRESSEDAUDIOFORMAT f = {};
+    if (nIn == 1 && ppIn && ppIn[0] && ppIn[0]->pFormat &&
+        SUCCEEDED(ppIn[0]->pFormat->GetUncompressedAudioFormat(&f))) {
+        m_channels = f.dwSamplesPerFrame;
+        m_sampleRate = static_cast<UINT32>(f.fFramesPerSecond);
+        // Alokasi di sini (bukan di thread audio). Null = salin apa adanya.
+        if (m_rust) {
+            msapo_close(m_rust, 0);
+            m_rust = nullptr;
+        }
+        m_silentFrames = 0;
+        // std::string dialokasikan di sini, bukan di thread audio.
+        std::string dir;
+        if (DataDirUtf8(dir)) {
+            m_rust = msapo_open(m_sampleRate, m_channels, reinterpret_cast<const uint8_t*>(dir.data()),
+                                dir.size());
+        }
+    }
+    return S_OK;
+}
+
+STDMETHODIMP CMicStudioApo::UnlockForProcess() {
+    if (m_rust) {
+        msapo_close(m_rust, 1);  // penutupan bersih: penanda inisialisasi kembali 0
+        m_rust = nullptr;
+    }
+    return CBaseAudioProcessingObject::UnlockForProcess();
+}
+
+STDMETHODIMP_(void) CMicStudioApo::APOProcess(UINT32 nIn, APO_CONNECTION_PROPERTY** ppIn, UINT32 nOut,
+                                              APO_CONNECTION_PROPERTY** ppOut) {
+    if (nIn < 1 || nOut < 1 || !ppIn || !ppOut || !ppIn[0] || !ppOut[0]) return;
+    APO_CONNECTION_PROPERTY* in = ppIn[0];
+    APO_CONNECTION_PROPERTY* out = ppOut[0];
+    const UINT32 frames = in->u32ValidFrameCount;
+    const float* src = reinterpret_cast<const float*>(in->pBuffer);
+    float* dst = reinterpret_cast<float*>(out->pBuffer);
+
+    const size_t bytes = static_cast<size_t>(frames) * m_channels * sizeof(float);
+    APO_BUFFER_FLAGS flags = in->u32BufferFlags;
+    if (in->u32BufferFlags == BUFFER_SILENT) {
+        // Isi buffer diam tidak terdefinisi: anggap nol. Di awal masa diam,
+        // nol dialirkan lewat rantai agar sisa audio sebelumnya (tunda, state
+        // NS dan gate) keluar sebagai ekor yang meluruh, bukan diputar saat
+        // audio kembali. Setelah ekor habis, buffer diam diteruskan apa adanya
+        // tanpa diproses (hemat daya, flag diam tetap terlihat di hilir).
+        std::memset(dst, 0, bytes);
+        const UINT32 flushFrames = (m_rust ? msapo_latency_frames(m_rust) : 0) + kSilenceFlushFrames;
+        if (m_rust != nullptr && m_silentFrames < flushFrames &&
+            msapo_process(m_rust, dst, dst, frames) == MSAPO_OK) {
+            flags = BUFFER_VALID;  // ekor nyata, bukan diam
+        }
+        m_silentFrames = (m_silentFrames > UINT32_MAX - frames) ? UINT32_MAX : m_silentFrames + frames;
+    } else {
+        m_silentFrames = 0;
+        if (m_rust == nullptr || msapo_process(m_rust, src, dst, frames) < 0) {
+            // Fail-open: salin apa adanya.
+            if (dst != src) std::memcpy(dst, src, bytes);
+        }
+    }
+    out->u32ValidFrameCount = frames;
+    out->u32BufferFlags = flags;
+}
+
+STDMETHODIMP CMicStudioApo::Reset() {
+    if (m_rust) msapo_reset(m_rust);
+    m_silentFrames = 0;
+    return CBaseAudioProcessingObject::Reset();
+}
+
+STDMETHODIMP CMicStudioApo::GetLatency(HNSTIME* pTime) {
+    if (!pTime) return E_POINTER;
+    const UINT32 f = m_rust ? msapo_latency_frames(m_rust) : 0;
+    *pTime = (m_sampleRate > 0) ? static_cast<HNSTIME>(f) * 10000000LL / m_sampleRate : 0;
+    return S_OK;
+}
+
+STDMETHODIMP CMicStudioApo::GetEffectsList(LPGUID* ppEffectsIds, UINT* pcEffects, HANDLE /*Event*/) {
+    // TODO(windows): laporkan AUDIO_EFFECT_TYPE_NOISE_SUPPRESSION dkk. hanya bila aktif,
+    // lewat CoTaskMemAlloc. Daftar kosong untuk sementara (paling aman).
+    // https://learn.microsoft.com/windows/win32/api/audioenginebaseapo/nf-audioenginebaseapo-iaudiosystemeffects2-geteffectslist
+    if (!ppEffectsIds || !pcEffects) return E_POINTER;
+    *ppEffectsIds = nullptr;
+    *pcEffects = 0;
+    return S_OK;
+}

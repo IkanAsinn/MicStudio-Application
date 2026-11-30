@@ -1,0 +1,57 @@
+{
+  "format": "micstudio-active",
+  "version": 1,
+  "effects_enabled": true,
+  "profile": "hemat",
+  "preset": {
+    "format": "micstudio-preset",
+    "version": 1,
+    "name": "Ruangan Berisik",
+    "gain_db": 0.0,
+    "high_pass": {
+      "enabled": true,
+      "freq_hz": 120.0
+    },
+    "noise": {
+      "enabled": true,
+      "strength": 1.0
+    },
+    "gate": {
+      "enabled": true,
+      "threshold_db": -42.0,
+      "hysteresis_db": 4.0,
+      "attack_ms": 2.0,
+      "hold_ms": 60.0,
+      "release_ms": 100.0,
+      "range_db": -80.0
+    },
+    "eq": [
+      {
+        "type": "peak",
+        "freq_hz": 300.0,
+        "gain_db": -3.0,
+        "q": 1.0
+      },
+      {
+        "type": "peak",
+        "freq_hz": 2500.0,
+        "gain_db": 2.0,
+        "q": 1.0
+      }
+    ],
+    "compressor": {
+      "enabled": false,
+      "threshold_db": -18.0,
+      "ratio": 2.0,
+      "attack_ms": 10.0,
+      "release_ms": 120.0,
+      "knee_db": 6.0,
+      "makeup_db": 0.0
+    },
+    "limiter": {
+      "enabled": true,
+      "ceiling_db": -1.0,
+      "release_ms": 50.0
+    }
+  }
+}

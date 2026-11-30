@@ -1,0 +1,16 @@
+[package]
+name = "harness-stub"
+description = "Harness L1 tiruan di Linux: menggerakkan C ABI APO seperti audiodg (bukan pengganti harness Windows)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+micstudio-apo.workspace = true
+preset.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

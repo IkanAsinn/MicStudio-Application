@@ -1,0 +1,1051 @@
+//! Pemasangan dan pelepasan APO (logika portabel, diuji di Linux dengan
+//! platform palsu). Implementasi registry/COM sebenarnya ada di
+//! `win::platform` dan **belum diuji di Windows**.
+//!
+//! Aturan (CLAUDE.md, PLAN.md):
+//! - pelepas ditulis dan diuji lebih dulu ([`uninstall`]);
+//! - registrasi hanya ke **satu** endpoint mic;
+//! - snapshot `pre-install` dibuat sebelum registry diubah;
+//! - pemasangan pertama dalam mode bypass (`effects_enabled = false`);
+//! - efek APO pihak lain pada endpoint tidak pernah ditimpa;
+//! - kegagalan di tengah pemasangan langsung dibatalkan (rollback).
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use backup::items::{ApoRegistration, RegistryValue, REGISTRATION_FORMAT};
+use backup::store::{BackupError, SnapshotKind, PRE_INSTALL_FILE};
+use backup::{BackupStore, ItemKind, RegistryStore, Storage, SystemState};
+use serde::{Deserialize, Serialize};
+
+/// Nilai FxProperties yang dikelola Mic Studio.
+///
+/// `PKEY_FX_EndpointEffectClsid` = `{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},7`.
+/// TODO(windows): Windows 8.1+ juga punya `PKEY_CompositeFX_EndpointEffectClsid`
+/// (`...,15`, REG_MULTI_SZ). Tentukan mana yang dibaca audiodg untuk
+/// endpoint USB tanpa APO bawaan, lalu kelola keduanya bila perlu.
+/// https://learn.microsoft.com/windows-hardware/drivers/audio/audio-processing-object-architecture
+pub const FX_ENDPOINT_EFFECT_CLSID: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7";
+pub const FX_COMPOSITE_ENDPOINT_EFFECT_CLSID: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},15";
+pub const MANAGED_FX_VALUES: &[&str] =
+    &[FX_ENDPOINT_EFFECT_CLSID, FX_COMPOSITE_ENDPOINT_EFFECT_CLSID];
+
+/// Petunjuk nama perangkat target. TODO(windows): cocokkan juga hardware id
+/// (VID/PID USB) setelah diperiksa di perangkat asli; nama bisa diubah pengguna.
+pub const TARGET_NAME_HINTS: &[&str] = &["hyperx cloud iii", "hyperx cloud 3"];
+
+pub const INSTALL_STATE_FILE: &str = "install.json";
+const INSTALL_FORMAT: &str = "micstudio-install";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    /// Id endpoint MMDevice, mis. `{0.0.1.00000000}.{guid}`.
+    pub id: String,
+    pub friendly_name: String,
+}
+
+/// Operasi sistem yang dibutuhkan pemasang. Di Windows: MMDevice API,
+/// registry HKLM, dan registrasi COM. Di tes: palsu dalam memori.
+pub trait Platform {
+    /// Endpoint capture yang aktif.
+    fn capture_endpoints(&self) -> io::Result<Vec<Endpoint>>;
+    /// Nilai FxProperties endpoint yang namanya ada di [`MANAGED_FX_VALUES`].
+    fn read_fx(&self, endpoint_id: &str) -> io::Result<Vec<RegistryValue>>;
+    /// Tulis `set` lalu hapus `remove` (hanya nilai yang dikelola).
+    fn write_fx(
+        &mut self,
+        endpoint_id: &str,
+        set: &[RegistryValue],
+        remove: &[&str],
+    ) -> io::Result<()>;
+    fn com_registered(&self, clsid: &str) -> io::Result<bool>;
+    fn register_com(&mut self, clsid: &str, dll: &Path) -> io::Result<()>;
+    fn unregister_com(&mut self, clsid: &str) -> io::Result<()>;
+}
+
+#[derive(Debug)]
+pub enum InstallError {
+    NoTargetEndpoint,
+    /// Lebih dari satu kandidat; pengguna harus memilih (`--endpoint`).
+    AmbiguousEndpoint(Vec<Endpoint>),
+    UnknownEndpoint(String),
+    /// Endpoint sudah memakai APO lain. Tidak ditimpa.
+    ForeignEffect(String),
+    /// CLSID kita sudah terpasang di endpoint lain.
+    AlreadyOnOtherEndpoint(String),
+    NotInstalled,
+    Backup(BackupError),
+    Io(io::Error),
+    /// Langkah gagal; rollback sudah dijalankan (hasilnya disertakan).
+    RolledBack {
+        step: &'static str,
+        cause: String,
+        rollback: Result<UninstallReport, String>,
+    },
+    VerifyFailed(String),
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoTargetEndpoint => write!(f, "mic HyperX Cloud III tidak ditemukan"),
+            Self::AmbiguousEndpoint(v) => write!(f, "{} kandidat endpoint; pilih satu", v.len()),
+            Self::UnknownEndpoint(id) => write!(f, "endpoint {id:?} tidak ada"),
+            Self::ForeignEffect(c) => {
+                write!(f, "endpoint sudah memakai efek lain ({c}); tidak ditimpa")
+            }
+            Self::AlreadyOnOtherEndpoint(id) => {
+                write!(f, "APO sudah terpasang di endpoint lain ({id})")
+            }
+            Self::NotInstalled => write!(f, "Mic Studio APO tidak terpasang"),
+            Self::Backup(e) => write!(f, "cadangan: {e}"),
+            Self::Io(e) => write!(f, "{e}"),
+            Self::RolledBack {
+                step,
+                cause,
+                rollback,
+            } => write!(
+                f,
+                "langkah {step} gagal ({cause}); rollback {}",
+                if rollback.is_ok() {
+                    "berhasil"
+                } else {
+                    "GAGAL"
+                }
+            ),
+            Self::VerifyFailed(s) => write!(f, "verifikasi gagal: {s}"),
+        }
+    }
+}
+
+impl std::error::Error for InstallError {}
+
+impl From<io::Error> for InstallError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl From<BackupError> for InstallError {
+    fn from(e: BackupError) -> Self {
+        Self::Backup(e)
+    }
+}
+
+/// Catatan pemasangan (`ProgramData\MicStudio\install.json`), dibaca pelepas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallState {
+    pub format: String,
+    pub version: u32,
+    pub endpoint_id: String,
+    pub clsid: String,
+}
+
+impl InstallState {
+    /// Parser ketat untuk `install.json`.
+    pub fn parse_bytes(b: &[u8]) -> Option<Self> {
+        Self::parse(b)
+    }
+
+    fn parse(b: &[u8]) -> Option<Self> {
+        let s: Self = serde_json::from_slice(b).ok()?;
+        (s.format == INSTALL_FORMAT
+            && s.version == 1
+            && !s.endpoint_id.is_empty()
+            && s.endpoint_id.len() <= 256
+            && (s.clsid == micstudio_apo::clsid::CLSID_RELEASE
+                || s.clsid == micstudio_apo::clsid::CLSID_DEBUG))
+            .then_some(s)
+    }
+}
+
+/// [`RegistryStore`] untuk satu endpoint: mengekspor/impor nilai FxProperties
+/// yang dikelola. Ekspor selalu `Some` (daftar kosong = "tidak ada efek"),
+/// sehingga snapshot pre-install mencatat kondisi asli dengan lengkap.
+pub struct EndpointRegistry<'a, P: Platform> {
+    pub platform: &'a mut P,
+    pub endpoint_id: String,
+}
+
+impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
+    fn export_apo_registration(&self) -> io::Result<Option<Vec<u8>>> {
+        let values = self.platform.read_fx(&self.endpoint_id)?;
+        let r = ApoRegistration {
+            format: REGISTRATION_FORMAT.into(),
+            version: 1,
+            endpoint_id: self.endpoint_id.clone(),
+            values,
+        };
+        serde_json::to_vec(&r)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    fn import_apo_registration(&mut self, data: &[u8]) -> io::Result<()> {
+        let invalid = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+        backup::items::validate_item(ItemKind::ApoRegistration, data)
+            .map_err(|e| invalid(&e.to_string()))?;
+        let r: ApoRegistration =
+            serde_json::from_slice(data).map_err(|e| invalid(&e.to_string()))?;
+        if r.endpoint_id != self.endpoint_id {
+            return Err(invalid("snapshot untuk endpoint lain"));
+        }
+        // Hanya nilai yang dikelola yang boleh ditulis dari snapshot, dan
+        // isinya hanya boleh CLSID kita: snapshot di ProgramData bisa ditanam
+        // pengguna biasa, sedangkan impor berjalan sebagai admin ke HKLM.
+        // Nilai milik pihak lain (APO vendor, efek komposit) tidak pernah
+        // ditulis maupun dihapus.
+        if r.values.iter().any(|v| {
+            v.name != FX_ENDPOINT_EFFECT_CLSID || v.kind != "string" || !is_our_clsid(&v.data)
+        }) {
+            return Err(invalid(
+                "snapshot memuat nilai registry yang tidak dikelola",
+            ));
+        }
+        // Pemulihan cadangan tidak pernah mengubah registrasi APO: memasang
+        // atau melepas hanya lewat --install/--uninstall (yang juga mengurus
+        // COM dan install.json). Bila snapshot berbeda dari kondisi sekarang,
+        // item ini dilaporkan gagal (RestoreReport::failed), registry tidak
+        // disentuh.
+        let cur = self.platform.read_fx(&self.endpoint_id)?;
+        if effect_clsid(&cur) == effect_clsid(&r.values) {
+            Ok(())
+        } else {
+            Err(invalid(
+                "registrasi APO berbeda dari snapshot; tidak diubah lewat pemulihan \
+                 (pakai --install atau --uninstall)",
+            ))
+        }
+    }
+}
+
+/// Lokasi data aplikasi.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// `C:\ProgramData\MicStudio` (berisi active.json, apo-guard.json, install.json).
+    pub data_dir: PathBuf,
+    /// Folder cadangan (`...\MicStudio\backups`).
+    pub backup_dir: PathBuf,
+    /// DLL APO yang didaftarkan (di Program Files, hanya bisa ditulis admin).
+    pub dll: PathBuf,
+}
+
+pub struct Context<'a, P: Platform, S: Storage, St: SystemState> {
+    pub platform: &'a mut P,
+    pub backups: &'a BackupStore<S>,
+    pub state: &'a mut St,
+    pub paths: &'a Paths,
+    pub clsid: &'static str,
+    pub now_unix: u64,
+}
+
+fn is_target(e: &Endpoint) -> bool {
+    let n = e.friendly_name.to_lowercase();
+    TARGET_NAME_HINTS.iter().any(|h| n.contains(h))
+}
+
+/// Pilih tepat satu endpoint. `explicit` = id dari `--endpoint`.
+pub fn select_endpoint(
+    list: &[Endpoint],
+    explicit: Option<&str>,
+) -> Result<Endpoint, InstallError> {
+    if let Some(id) = explicit {
+        return list
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+            .ok_or_else(|| InstallError::UnknownEndpoint(id.into()));
+    }
+    let c: Vec<Endpoint> = list.iter().filter(|e| is_target(e)).cloned().collect();
+    match c.len() {
+        0 => Err(InstallError::NoTargetEndpoint),
+        1 => Ok(c.into_iter().next().unwrap_or_else(|| unreachable!())),
+        _ => Err(InstallError::AmbiguousEndpoint(c)),
+    }
+}
+
+fn our_value(clsid: &str) -> RegistryValue {
+    RegistryValue {
+        name: FX_ENDPOINT_EFFECT_CLSID.into(),
+        kind: "string".into(),
+        data: clsid.into(),
+    }
+}
+
+fn is_our_clsid(c: &str) -> bool {
+    c == micstudio_apo::clsid::CLSID_RELEASE || c == micstudio_apo::clsid::CLSID_DEBUG
+}
+
+fn effect_clsid(values: &[RegistryValue]) -> Option<&str> {
+    values
+        .iter()
+        .find(|v| v.name == FX_ENDPOINT_EFFECT_CLSID)
+        .map(|v| v.data.as_str())
+}
+
+fn read_install_state(paths: &Paths) -> Option<InstallState> {
+    let b = preset::fsio::read_limited(&paths.data_dir.join(INSTALL_STATE_FILE), 4096).ok()?;
+    InstallState::parse(&b)
+}
+
+// ------------------------------------------------------------ Pelepas ----
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct UninstallReport {
+    pub endpoint_id: Option<String>,
+    pub registry_restored: bool,
+    pub com_unregistered: bool,
+    pub files_removed: Vec<String>,
+}
+
+/// Hapus nilai FxProperties yang menunjuk CLSID kita pada `candidates`, lalu
+/// hapus registrasi COM kedua CLSID.
+fn remove_registration<P: Platform>(
+    platform: &mut P,
+    candidates: Vec<String>,
+    report: &mut UninstallReport,
+) -> Result<(), InstallError> {
+    let mut seen = Vec::new();
+    for ep in candidates {
+        if seen.contains(&ep) {
+            continue;
+        }
+        seen.push(ep.clone());
+        let cur = match platform.read_fx(&ep) {
+            Ok(v) => v,
+            // Id tidak sah (mis. dari snapshot rusak/ditanam): lewati.
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if effect_clsid(&cur).is_some_and(is_our_clsid) {
+            platform.write_fx(&ep, &[], &[FX_ENDPOINT_EFFECT_CLSID])?;
+            report.registry_restored = true;
+            report.endpoint_id.get_or_insert(ep);
+        }
+    }
+    for clsid in [
+        micstudio_apo::clsid::CLSID_RELEASE,
+        micstudio_apo::clsid::CLSID_DEBUG,
+    ] {
+        if platform.com_registered(clsid)? {
+            platform.unregister_com(clsid)?;
+            report.com_unregistered = true;
+        }
+    }
+    Ok(())
+}
+
+/// Pelepasan darurat bila folder data tidak tepercaya (lihat
+/// `win::secure_dir`): hanya registry dan COM, tanpa membaca atau menghapus
+/// berkas apa pun di folder data. Endpoint diambil dari daftar endpoint aktif
+/// saja, karena `install.json` dan snapshot tidak bisa dipercaya.
+pub fn uninstall_registry_only<P: Platform>(
+    platform: &mut P,
+) -> Result<UninstallReport, InstallError> {
+    let mut report = UninstallReport::default();
+    let candidates = platform
+        .capture_endpoints()?
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    remove_registration(platform, candidates, &mut report)?;
+    Ok(report)
+}
+
+/// Lepas APO: hapus nilai FxProperties yang menunjuk CLSID kita, hapus
+/// registrasi COM, hapus berkas kendali. Preset pengguna dan cadangan
+/// **tidak** dihapus. Aman dijalankan berulang dan saat pemasangan setengah jadi.
+///
+/// Pemasang hanya mau memasang pada endpoint tanpa efek apa pun (lihat
+/// [`install`]), jadi kondisi asli selalu "tidak ada nilai yang dikelola".
+/// Karena itu pelepas cukup menghapus nilai milik kita, tanpa pernah menulis
+/// data dari snapshot (yang bisa rusak atau ditanam pengguna biasa). Snapshot
+/// `pre-install` hanya dipakai untuk mengetahui endpoint bila `install.json`
+/// hilang; bila rusak, diabaikan.
+///
+/// Endpoint tidak harus aktif: key MMDevices tetap ada saat perangkat dicabut,
+/// sehingga nilainya tetap bisa dihapus.
+pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
+    ctx: &mut Context<'_, P, S, St>,
+) -> Result<UninstallReport, InstallError> {
+    let mut report = UninstallReport::default();
+    let pre_endpoint = ctx.backups.load(PRE_INSTALL_FILE).ok().and_then(|s| {
+        s.items
+            .iter()
+            .find(|(k, _)| *k == ItemKind::ApoRegistration)
+            .and_then(|(_, d)| serde_json::from_slice::<ApoRegistration>(d).ok())
+            .map(|r| r.endpoint_id)
+    });
+    let state_endpoint = read_install_state(ctx.paths).map(|s| s.endpoint_id);
+
+    // Kandidat: endpoint tercatat, plus semua endpoint capture aktif (agar
+    // nilai kita tidak tertinggal bila install.json dan snapshot hilang).
+    let mut candidates: Vec<String> = state_endpoint
+        .iter()
+        .chain(&pre_endpoint)
+        .cloned()
+        .collect();
+    for e in ctx.platform.capture_endpoints()? {
+        candidates.push(e.id);
+    }
+    remove_registration(&mut *ctx.platform, candidates, &mut report)?;
+    if report.endpoint_id.is_none() {
+        report.endpoint_id = state_endpoint.or(pre_endpoint);
+    }
+
+    let guard = format!(
+        "{}/{}",
+        micstudio_apo::ffi::GUARD_DIR,
+        micstudio_apo::ffi::GUARD_FILE
+    );
+    for (f, path) in [
+        (
+            INSTALL_STATE_FILE.to_string(),
+            ctx.paths.data_dir.join(INSTALL_STATE_FILE),
+        ),
+        (
+            micstudio_apo::ffi::ACTIVE_FILE.to_string(),
+            ctx.paths.data_dir.join(micstudio_apo::ffi::ACTIVE_FILE),
+        ),
+        (guard, micstudio_apo::ffi::guard_path(&ctx.paths.data_dir)),
+    ] {
+        match std::fs::remove_file(path) {
+            Ok(()) => report.files_removed.push(f),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    // Folder penanda (satu-satunya yang ditulisi APO) dihapus beserta sisa
+    // berkas sementara; link tidak diikuti. Folder data dipertahankan (cadangan).
+    let guard_dir = ctx.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
+    match std::fs::read_dir(&guard_dir) {
+        Ok(entries) => {
+            for e in entries {
+                let path = e?.path();
+                if std::fs::symlink_metadata(&path)?.is_file() {
+                    std::fs::remove_file(&path)?;
+                }
+            }
+            std::fs::remove_dir(&guard_dir)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(report)
+}
+
+// ----------------------------------------------------------- Pemasang ----
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct InstallReport {
+    pub endpoint: Endpoint,
+    pub pre_install_snapshot: String,
+    pub already_installed: bool,
+    /// Nilai registry kita sudah ada, tetapi COM atau berkas kendali hilang
+    /// dan sudah dilengkapi lagi.
+    pub repaired: bool,
+}
+
+/// Pasang APO pada satu endpoint, dalam mode bypass.
+pub fn install<P: Platform, S: Storage, St: SystemState>(
+    ctx: &mut Context<'_, P, S, St>,
+    explicit_endpoint: Option<&str>,
+) -> Result<InstallReport, InstallError> {
+    // 1. Pemeriksaan awal (belum mengubah apa pun).
+    let list = ctx.platform.capture_endpoints()?;
+    let ep = select_endpoint(&list, explicit_endpoint)?;
+    for other in list.iter().filter(|e| e.id != ep.id) {
+        let v = ctx.platform.read_fx(&other.id)?;
+        if effect_clsid(&v).is_some_and(|c| {
+            c == micstudio_apo::clsid::CLSID_RELEASE || c == micstudio_apo::clsid::CLSID_DEBUG
+        }) {
+            return Err(InstallError::AlreadyOnOtherEndpoint(other.id.clone()));
+        }
+    }
+    let current = ctx.platform.read_fx(&ep.id)?;
+    let mut repair = false;
+    match effect_clsid(&current) {
+        Some(c) if c == ctx.clsid => {
+            let state_ok = read_install_state(ctx.paths)
+                .is_some_and(|s| s.endpoint_id == ep.id && s.clsid == ctx.clsid);
+            if state_ok && ctx.platform.com_registered(ctx.clsid)? {
+                return Ok(InstallReport {
+                    endpoint: ep,
+                    pre_install_snapshot: PRE_INSTALL_FILE.into(),
+                    already_installed: true,
+                    repaired: false,
+                });
+            }
+            // Setengah terpasang (mis. COM atau install.json hilang): lengkapi.
+            repair = true;
+        }
+        Some(c) => return Err(InstallError::ForeignEffect(c.into())),
+        None => {}
+    }
+    if current
+        .iter()
+        .any(|v| v.name == FX_COMPOSITE_ENDPOINT_EFFECT_CLSID)
+    {
+        return Err(InstallError::ForeignEffect("efek komposit".into()));
+    }
+
+    // 2. Snapshot pre-install (sekali seumur pemasangan; yang lama dipertahankan).
+    //    Saat perbaikan, kondisi sekarang sudah memuat nilai kita: tidak dicatat.
+    if !repair {
+        let reg = EndpointRegistry {
+            platform: &mut *ctx.platform,
+            endpoint_id: ep.id.clone(),
+        };
+        match ctx.backups.create(
+            &*ctx.state,
+            &reg,
+            SnapshotKind::PreInstall,
+            "Sebelum pemasangan APO",
+            ctx.now_unix,
+        ) {
+            Ok(_) | Err(BackupError::AlreadyExists(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+
+    // 3. Langkah yang mengubah sistem; gagal = rollback.
+    let steps = |ctx: &mut Context<'_, P, S, St>| -> Result<(), (&'static str, String)> {
+        std::fs::create_dir_all(&ctx.paths.data_dir).map_err(|e| ("folder data", e.to_string()))?;
+        // Folder penanda inisialisasi (satu-satunya yang ditulisi APO). Di
+        // Windows sudah dibuat dengan DACL-nya oleh `win::secure_dir::prepare`.
+        std::fs::create_dir_all(ctx.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR))
+            .map_err(|e| ("folder penanda", e.to_string()))?;
+        let st = InstallState {
+            format: INSTALL_FORMAT.into(),
+            version: 1,
+            endpoint_id: ep.id.clone(),
+            clsid: ctx.clsid.into(),
+        };
+        let b = serde_json::to_vec_pretty(&st).map_err(|e| ("install.json", e.to_string()))?;
+        preset::fsio::atomic_write(&ctx.paths.data_dir.join(INSTALL_STATE_FILE), &b)
+            .map_err(|e| ("install.json", e.to_string()))?;
+        // Saat perbaikan, konfigurasi pengguna yang sah dipertahankan.
+        let active_path = ctx.paths.data_dir.join(micstudio_apo::ffi::ACTIVE_FILE);
+        let keep_active = repair
+            && preset::fsio::read_limited(&active_path, 1 << 20)
+                .ok()
+                .is_some_and(|b| {
+                    matches!(
+                        preset::decide_active(Some(&b)),
+                        preset::ActiveDecision::Apply { .. }
+                    )
+                });
+        if !keep_active {
+            // Mode bypass: efek mati sampai pengguna menyalakannya.
+            let flat =
+                preset::builtin("flat").ok_or(("active.json", "preset flat hilang".to_string()))?;
+            let active = preset::ActiveConfig::new(flat.preset, false, preset::Profile::Hemat)
+                .to_json()
+                .map_err(|e| ("active.json", e.to_string()))?;
+            preset::fsio::atomic_write(&active_path, &active)
+                .map_err(|e| ("active.json", e.to_string()))?;
+        }
+        ctx.platform
+            .register_com(ctx.clsid, &ctx.paths.dll)
+            .map_err(|e| ("registrasi COM", e.to_string()))?;
+        ctx.platform
+            .write_fx(&ep.id, &[our_value(ctx.clsid)], &[])
+            .map_err(|e| ("FxProperties", e.to_string()))?;
+        let after = ctx
+            .platform
+            .read_fx(&ep.id)
+            .map_err(|e| ("verifikasi", e.to_string()))?;
+        if effect_clsid(&after) != Some(ctx.clsid) {
+            return Err(("verifikasi", "nilai registry tidak sesuai".into()));
+        }
+        Ok(())
+    };
+    if let Err((step, cause)) = steps(ctx) {
+        let rollback = uninstall(ctx).map_err(|e| e.to_string());
+        return Err(InstallError::RolledBack {
+            step,
+            cause,
+            rollback,
+        });
+    }
+    Ok(InstallReport {
+        endpoint: ep,
+        pre_install_snapshot: PRE_INSTALL_FILE.into(),
+        already_installed: false,
+        repaired: repair,
+    })
+}
+
+// ---------------------------------------------------------------- Tes ----
+
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Registry palsu: seluruh "sistem" sebagai peta string, sehingga
+    /// sebelum/sesudah bisa dibandingkan utuh.
+    #[derive(Debug, Default, Clone)]
+    pub struct FakePlatform {
+        pub endpoints: Vec<Endpoint>,
+        pub reg: BTreeMap<String, String>,
+        pub fail_write_fx: bool,
+        pub fail_register: bool,
+    }
+
+    impl FakePlatform {
+        pub fn new(names: &[(&str, &str)]) -> Self {
+            let mut p = Self::default();
+            for (id, name) in names {
+                p.endpoints.push(Endpoint {
+                    id: (*id).into(),
+                    friendly_name: (*name).into(),
+                });
+                // Nilai lain yang tidak dikelola: tidak boleh tersentuh.
+                p.reg
+                    .insert(format!("ep:{id}:{{other}},3"), "driver".into());
+            }
+            p
+        }
+    }
+
+    impl Platform for FakePlatform {
+        fn capture_endpoints(&self) -> io::Result<Vec<Endpoint>> {
+            Ok(self.endpoints.clone())
+        }
+        fn read_fx(&self, ep: &str) -> io::Result<Vec<RegistryValue>> {
+            Ok(MANAGED_FX_VALUES
+                .iter()
+                .filter_map(|n| {
+                    self.reg
+                        .get(&format!("ep:{ep}:{n}"))
+                        .map(|d| RegistryValue {
+                            name: (*n).into(),
+                            kind: "string".into(),
+                            data: d.clone(),
+                        })
+                })
+                .collect())
+        }
+        fn write_fx(&mut self, ep: &str, set: &[RegistryValue], remove: &[&str]) -> io::Result<()> {
+            if self.fail_write_fx {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            for v in set {
+                assert!(MANAGED_FX_VALUES.contains(&v.name.as_str()));
+                self.reg
+                    .insert(format!("ep:{ep}:{}", v.name), v.data.clone());
+            }
+            for n in remove {
+                self.reg.remove(&format!("ep:{ep}:{n}"));
+            }
+            Ok(())
+        }
+        fn com_registered(&self, clsid: &str) -> io::Result<bool> {
+            Ok(self.reg.contains_key(&format!("com:{clsid}")))
+        }
+        fn register_com(&mut self, clsid: &str, dll: &Path) -> io::Result<()> {
+            if self.fail_register {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            self.reg
+                .insert(format!("com:{clsid}"), dll.display().to_string());
+            Ok(())
+        }
+        fn unregister_com(&mut self, clsid: &str) -> io::Result<()> {
+            self.reg.remove(&format!("com:{clsid}"));
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::FakePlatform;
+    use super::*;
+    use backup::{DirStorage, FolderState};
+
+    const CLOUD: &str = "{0.0.1.00000000}.{cloud3}";
+    const OTHER: &str = "{0.0.1.00000000}.{webcam}";
+
+    struct Env {
+        root: PathBuf,
+        paths: Paths,
+        store: BackupStore<DirStorage>,
+        state: FolderState,
+    }
+
+    impl Env {
+        fn new(tag: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("micstudio-install-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let paths = Paths {
+                data_dir: root.join("data"),
+                backup_dir: root.join("data/backups"),
+                dll: root.join("MicStudioApo.dll"),
+            };
+            std::fs::create_dir_all(&paths.data_dir).unwrap();
+            let store = BackupStore::new(DirStorage::open(&paths.backup_dir).unwrap(), "0.1.0");
+            let state = FolderState::new(&paths.data_dir).unwrap();
+            Self {
+                root,
+                paths,
+                store,
+                state,
+            }
+        }
+        fn ctx<'a>(
+            &'a mut self,
+            p: &'a mut FakePlatform,
+        ) -> Context<'a, FakePlatform, DirStorage, FolderState> {
+            Context {
+                platform: p,
+                backups: &self.store,
+                state: &mut self.state,
+                paths: &self.paths,
+                clsid: micstudio_apo::clsid::CLSID_RELEASE,
+                now_unix: 1_700_000_000,
+            }
+        }
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn platform() -> FakePlatform {
+        FakePlatform::new(&[
+            (CLOUD, "Microphone (HyperX Cloud III)"),
+            (OTHER, "Webcam Mic"),
+        ])
+    }
+
+    #[test]
+    fn uninstall_without_install_is_noop() {
+        let mut env = Env::new("noop");
+        let mut p = platform();
+        let before = p.reg.clone();
+        let r = uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(r, UninstallReport::default());
+        assert_eq!(p.reg, before);
+    }
+
+    #[test]
+    fn install_then_uninstall_restores_registry_exactly() {
+        let mut env = Env::new("roundtrip");
+        let mut p = platform();
+        let before = p.reg.clone();
+        let r = install(&mut env.ctx(&mut p), None).unwrap();
+        assert_eq!(r.endpoint.id, CLOUD);
+        assert!(!r.already_installed);
+        // Hanya satu endpoint yang berubah.
+        let changed: Vec<_> = p
+            .reg
+            .keys()
+            .filter(|k| before.get(*k) != p.reg.get(*k))
+            .collect();
+        assert!(
+            changed
+                .iter()
+                .all(|k| k.contains(CLOUD) || k.starts_with("com:")),
+            "{changed:?}"
+        );
+        assert!(changed.iter().any(|k| k.contains(CLOUD)));
+        // Mode bypass.
+        let active = std::fs::read(env.paths.data_dir.join("active.json")).unwrap();
+        assert!(matches!(
+            preset::decide_active(Some(&active)),
+            preset::ActiveDecision::Apply {
+                effects_enabled: false,
+                ..
+            }
+        ));
+        // Idempoten.
+        assert!(
+            install(&mut env.ctx(&mut p), None)
+                .unwrap()
+                .already_installed
+        );
+
+        let u = uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert!(u.registry_restored && u.com_unregistered);
+        assert_eq!(
+            p.reg, before,
+            "registry harus sama persis dengan sebelum pemasangan"
+        );
+        assert!(!env.paths.data_dir.join("active.json").exists());
+        assert!(
+            env.paths.backup_dir.join(PRE_INSTALL_FILE).exists(),
+            "cadangan disimpan"
+        );
+        // Pelepasan kedua tetap aman.
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(p.reg, before);
+    }
+
+    #[test]
+    fn failure_mid_install_rolls_back() {
+        for which in ["fx", "com"] {
+            let mut env = Env::new(&format!("rollback-{which}"));
+            let mut p = platform();
+            p.fail_write_fx = which == "fx";
+            p.fail_register = which == "com";
+            let before = p.reg.clone();
+            let e = install(&mut env.ctx(&mut p), None).unwrap_err();
+            match e {
+                InstallError::RolledBack { rollback, .. } => {
+                    assert!(rollback.is_ok(), "rollback harus berhasil: {rollback:?}");
+                }
+                other => panic!("harus rollback: {other}"),
+            }
+            p.fail_write_fx = false;
+            uninstall(&mut env.ctx(&mut p)).unwrap();
+            assert_eq!(p.reg, before);
+        }
+    }
+
+    #[test]
+    fn foreign_effect_is_never_overwritten() {
+        let mut env = Env::new("foreign");
+        let mut p = platform();
+        p.reg.insert(
+            format!("ep:{CLOUD}:{FX_ENDPOINT_EFFECT_CLSID}"),
+            "{vendor-apo}".into(),
+        );
+        let before = p.reg.clone();
+        assert!(matches!(
+            install(&mut env.ctx(&mut p), None),
+            Err(InstallError::ForeignEffect(_))
+        ));
+        assert_eq!(p.reg, before);
+        assert!(!env.paths.backup_dir.join(PRE_INSTALL_FILE).exists());
+    }
+
+    #[test]
+    fn exactly_one_endpoint() {
+        let two = FakePlatform::new(&[
+            (CLOUD, "HyperX Cloud III"),
+            ("x", "HyperX Cloud III Wireless"),
+        ]);
+        assert!(matches!(
+            select_endpoint(&two.endpoints, None),
+            Err(InstallError::AmbiguousEndpoint(_))
+        ));
+        assert_eq!(
+            select_endpoint(&two.endpoints, Some(CLOUD)).unwrap().id,
+            CLOUD
+        );
+        assert!(matches!(
+            select_endpoint(&two.endpoints, Some("nope")),
+            Err(InstallError::UnknownEndpoint(_))
+        ));
+        let none = FakePlatform::new(&[(OTHER, "Webcam")]);
+        assert!(matches!(
+            select_endpoint(&none.endpoints, None),
+            Err(InstallError::NoTargetEndpoint)
+        ));
+
+        let mut env = Env::new("other");
+        let mut p = platform();
+        p.reg.insert(
+            format!("ep:{OTHER}:{FX_ENDPOINT_EFFECT_CLSID}"),
+            micstudio_apo::clsid::CLSID_RELEASE.into(),
+        );
+        assert!(matches!(
+            install(&mut env.ctx(&mut p), None),
+            Err(InstallError::AlreadyOnOtherEndpoint(_))
+        ));
+    }
+
+    #[test]
+    fn import_rejects_unmanaged_values_and_other_endpoint() {
+        let mut p = platform();
+        let mut reg = EndpointRegistry {
+            platform: &mut p,
+            endpoint_id: CLOUD.into(),
+        };
+        let mk = |ep: &str, name: &str| {
+            serde_json::to_vec(&ApoRegistration {
+                format: REGISTRATION_FORMAT.into(),
+                version: 1,
+                endpoint_id: ep.into(),
+                values: vec![RegistryValue {
+                    name: name.into(),
+                    kind: "string".into(),
+                    data: "x".into(),
+                }],
+            })
+            .unwrap()
+        };
+        assert!(reg.import_apo_registration(&mk(CLOUD, "{evil},1")).is_err());
+        assert!(reg
+            .import_apo_registration(&mk(OTHER, FX_ENDPOINT_EFFECT_CLSID))
+            .is_err());
+        // Data selain CLSID kita ditolak (snapshot bisa ditanam pengguna biasa).
+        assert!(reg
+            .import_apo_registration(&mk(CLOUD, FX_ENDPOINT_EFFECT_CLSID))
+            .is_err());
+        let ours = serde_json::to_vec(&ApoRegistration {
+            format: REGISTRATION_FORMAT.into(),
+            version: 1,
+            endpoint_id: CLOUD.into(),
+            values: vec![our_value(micstudio_apo::clsid::CLSID_RELEASE)],
+        })
+        .unwrap();
+        // Berbeda dari kondisi sekarang (belum terpasang): ditolak, tidak ditulis.
+        let before = reg.platform.reg.clone();
+        assert!(reg.import_apo_registration(&ours).is_err());
+        assert_eq!(reg.platform.reg, before);
+        // Sama dengan kondisi sekarang: tidak ada yang perlu diubah.
+        reg.platform.reg.insert(
+            format!("ep:{CLOUD}:{FX_ENDPOINT_EFFECT_CLSID}"),
+            micstudio_apo::clsid::CLSID_RELEASE.into(),
+        );
+        assert!(reg.import_apo_registration(&ours).is_ok());
+        // Snapshot kosong tidak menghapus registrasi yang ada (bukan "uninstall diam-diam").
+        let empty = serde_json::to_vec(&ApoRegistration {
+            format: REGISTRATION_FORMAT.into(),
+            version: 1,
+            endpoint_id: CLOUD.into(),
+            values: vec![],
+        })
+        .unwrap();
+        let before = reg.platform.reg.clone();
+        assert!(reg.import_apo_registration(&empty).is_err());
+        assert_eq!(reg.platform.reg, before);
+    }
+
+    #[test]
+    fn half_installed_is_repaired_not_reported_as_installed() {
+        let mut env = Env::new("repair");
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        // Konfigurasi pengguna (efek aktif) harus dipertahankan saat perbaikan.
+        let user_cfg = preset::ActiveConfig::new(
+            preset::builtin("voice-boost").unwrap().preset,
+            true,
+            preset::Profile::Hemat,
+        )
+        .to_json()
+        .unwrap();
+        std::fs::write(env.paths.data_dir.join("active.json"), &user_cfg).unwrap();
+        // COM dan install.json hilang, nilai FxProperties masih ada.
+        p.reg
+            .remove(&format!("com:{}", micstudio_apo::clsid::CLSID_RELEASE));
+        std::fs::remove_file(env.paths.data_dir.join(INSTALL_STATE_FILE)).unwrap();
+        let r = install(&mut env.ctx(&mut p), None).unwrap();
+        assert!(!r.already_installed && r.repaired);
+        assert!(p
+            .reg
+            .contains_key(&format!("com:{}", micstudio_apo::clsid::CLSID_RELEASE)));
+        assert!(read_install_state(&env.paths).is_some());
+        assert_eq!(
+            std::fs::read(env.paths.data_dir.join("active.json")).unwrap(),
+            user_cfg
+        );
+        assert!(
+            install(&mut env.ctx(&mut p), None)
+                .unwrap()
+                .already_installed
+        );
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(p.reg, before);
+    }
+
+    #[test]
+    fn uninstall_removes_guard_dir_with_leftover_temp_files() {
+        let mut env = Env::new("guard-left");
+        let mut p = platform();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        let g = env.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
+        std::fs::write(g.join(".apo-guard.json.tmp-123"), b"x").unwrap();
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert!(!g.exists());
+    }
+
+    #[test]
+    fn registry_only_uninstall_touches_no_files() {
+        let mut env = Env::new("reg-only");
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        let r = uninstall_registry_only(&mut p).unwrap();
+        assert!(r.registry_restored && r.com_unregistered);
+        assert_eq!(p.reg, before);
+        assert!(env.paths.data_dir.join(INSTALL_STATE_FILE).exists());
+    }
+
+    #[test]
+    fn uninstall_works_when_endpoint_unplugged() {
+        let mut env = Env::new("unplugged");
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        // Perangkat dicabut: tidak lagi terdaftar aktif, key registry tetap ada.
+        p.endpoints.retain(|e| e.id != CLOUD);
+        let u = uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert!(u.registry_restored);
+        assert_eq!(p.reg, before);
+    }
+
+    #[test]
+    fn uninstall_ignores_corrupt_snapshot() {
+        let mut env = Env::new("corrupt-snap");
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        std::fs::write(env.paths.backup_dir.join(PRE_INSTALL_FILE), b"rusak").unwrap();
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(p.reg, before);
+        // Tanpa install.json dan snapshot pun nilai kita tetap dibersihkan.
+        install(&mut env.ctx(&mut p), None).unwrap();
+        std::fs::remove_file(env.paths.data_dir.join(INSTALL_STATE_FILE)).unwrap();
+        std::fs::remove_file(env.paths.backup_dir.join(PRE_INSTALL_FILE)).unwrap();
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(p.reg, before);
+    }
+
+    #[test]
+    fn planted_snapshot_never_writes_foreign_data() {
+        let mut env = Env::new("planted");
+        // Snapshot "pre-install" ditanam dengan data liar untuk endpoint target.
+        let mut evil = platform();
+        evil.reg.insert(
+            format!("ep:{CLOUD}:{FX_ENDPOINT_EFFECT_CLSID}"),
+            "{evil-dll}".into(),
+        );
+        {
+            let reg = EndpointRegistry {
+                platform: &mut evil,
+                endpoint_id: CLOUD.into(),
+            };
+            env.store
+                .create(&env.state, &reg, SnapshotKind::PreInstall, "tanam", 1)
+                .unwrap();
+        }
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(p.reg, before, "data snapshot tidak boleh ditulis");
+    }
+
+    #[test]
+    fn install_state_parser_is_strict() {
+        assert!(InstallState::parse(b"{}").is_none());
+        let ok = format!(
+            r#"{{"format":"micstudio-install","version":1,"endpoint_id":"a","clsid":"{}"}}"#,
+            micstudio_apo::clsid::CLSID_RELEASE
+        );
+        assert!(InstallState::parse(ok.as_bytes()).is_some());
+        let bad = ok.replace(
+            micstudio_apo::clsid::CLSID_RELEASE,
+            "{00000000-0000-0000-0000-000000000000}",
+        );
+        assert!(InstallState::parse(bad.as_bytes()).is_none());
+    }
+}

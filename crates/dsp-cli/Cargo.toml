@@ -1,0 +1,17 @@
+[package]
+name = "dsp-cli"
+description = "Alat pengembang: proses WAV lewat rantai Mic Studio, buat sinyal uji, evaluasi objektif. Tidak dikirim ke pengguna."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dsp-cli"
+path = "src/main.rs"
+
+[dependencies]
+dsp-core = { workspace = true, features = ["rnnoise"] }
+preset.workspace = true
+hound.workspace = true

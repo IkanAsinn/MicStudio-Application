@@ -1,0 +1,80 @@
+# CI Mic Studio.
+# - ubuntu: gerbang utama (fmt, clippy, tes, miri, fuzz singkat, benchmark tenggat relatif).
+# - windows-latest: tes portabel di Windows + kompilasi modul Windows dan shim C++.
+#   Ini BUKAN pengujian APO di audiodg; lihat NEXT_STEPS_WINDOWS.md.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo test --workspace --release
+      - name: Harness L1 tiruan
+        run: cargo run -p harness-stub --release
+      - name: Benchmark tenggat (relatif, runner bersama)
+        run: cargo bench -p dsp-core --bench deadline
+
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - run: cargo +nightly miri test -p dsp-core --no-default-features --lib exchange
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: Fuzz singkat (60 detik per target)
+        working-directory: fuzz
+        run: |
+          for t in preset_parse settings_parse backup_container snapshot_items; do
+            mkdir -p corpus/$t seeds/$t
+            cargo +nightly fuzz run $t corpus/$t seeds/$t -- -max_total_time=60
+          done
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tes portabel di Windows
+        run: cargo test --workspace
+      - name: Build staticlib APO dan aplikasi
+        run: cargo build --release -p micstudio-apo -p micstudio-app
+      - name: Daftar pustaka audio di Windows SDK (diagnostik)
+        shell: pwsh
+        run: |
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Lib" -Recurse -Filter *.lib |
+            Where-Object { $_.FullName -match 'um\\x64' -and $_.Name -match 'audio|apo' } |
+            ForEach-Object { $_.FullName }
+      - name: Build DLL APO (shim COM C++ + staticlib Rust; dibangun, BELUM DIJALANKAN)
+        run: |
+          cmake -S windows/apo/shim -B build/shim -A x64
+          cmake --build build/shim --config Release

@@ -1,0 +1,72 @@
+# Progres
+
+Status jujur per gerbang pengujian di `docs/PLAN.md` (bagian Testing). Tiga kategori:
+
+- **Terverifikasi**: dijalankan dan lolos, dengan bukti (nama tes/perintah).
+- **Ditulis, belum diuji**: kode ada, belum dijalankan di lingkungan yang dimaksud. Semua kode khusus Windows ada di sini: **belum diuji di Windows**.
+- **Belum dikerjakan**.
+
+Terakhir diperbarui: 2026-11-30.
+
+## Gerbang sebelum menyentuh laptop
+
+| Gerbang (PLAN.md) | Status | Bukti / keterangan |
+| --- | --- | --- |
+| Semua test, fuzz, dan benchmark deadline hijau di cloud dan CI | **Terverifikasi (Lapisan 0)** | `cargo test --workspace` (146 tes) lolos di Linux dan di CI `windows-latest`; `cargo test --workspace --release`; clippy `-D warnings`; `cargo fmt --check`; miri (`cargo +nightly miri test -p dsp-core --no-default-features --lib exchange`); cargo-fuzz `preset_parse` 2,54 jt run, `settings_parse` 1,81 jt, `backup_container` 2,64 jt (dengan segel ulang checksum sehingga parser entri dan validasi isi ikut di-fuzz; versi sebelumnya praktis berhenti di checksum), `snapshot_items` 2,68 jt, tanpa crash; korpus awal `cargo run -p preset --example fuzz_seeds -- fuzz/seeds` dan `cargo run -p backup --example fuzz_seeds -- fuzz/seeds`; `cargo bench -p dsp-core --bench deadline`. CI: job `linux`, `miri`, `fuzz`, `windows` di `.github/workflows/ci.yml`. |
+| Harness lolos di runner Windows untuk semua format dan siklus | **Belum** | Yang ada: harness tiruan `crates/harness-stub` (158 skenario lewat C ABI Rust, lolos di Linux dan di runner Windows lewat `cargo test`). Harness yang memuat **DLL COM sungguhan** belum ditulis; shim C++ belum pernah dijalankan. |
+| Installer dan uninstaller lolos uji registry sebelum-sesudah | **Sebagian: logika terverifikasi dengan registry palsu; registry sungguhan belum** | `install::tests::install_then_uninstall_restores_registry_exactly`, `failure_mid_install_rolls_back`, `uninstall_without_install_is_noop`, `foreign_effect_is_never_overwritten`, `exactly_one_endpoint` (Linux + Windows CI, platform palsu). Implementasi registry/COM nyata (`windows/app/src/win/platform.rs`) belum diuji di Windows. |
+| Soak 8 jam dan uji cabut-colok lolos di lingkungan terisolasi | **Belum** (tidak bisa di cloud) | Butuh Windows asli + Cloud III. `win/notify.rs` (IMMNotificationClient) ditulis, belum diuji di Windows. |
+| Fail-open, penanda inisialisasi, dan saklar Efek Aktif/Mati sudah ada dan teruji | **Logika terverifikasi; di audiodg belum** | Fail-open: `ffi::tests::missing_or_bad_config_is_bypass`, harness `konfigurasi rusak: *` (25 kasus), `chain::tests::nan_and_inf_input_never_leak`. Penanda: `init_guard::tests::*` (4), `ffi::tests::open_uses_dir_and_guard`. Saklar: tes bypass bit-exact di `dsp-core` dan `golden_sweep_bypass_is_identity`, harness "saklar efek + preset berganti". Perilaku di dalam `audiodg.exe` belum diuji. |
+
+## Lapisan pengujian
+
+| Lapisan | Status |
+| --- | --- |
+| 0. Offline | Terverifikasi (lihat atas). |
+| 1. Harness (DLL di aplikasi uji) | Belum: hanya harness tiruan level C ABI. |
+| 2. Terisolasi | Belum (butuh Windows). |
+| 3. PC utama | Belum. |
+
+## Rincian per komponen
+
+### Terverifikasi (Linux; tes portabel juga lolos di CI windows-latest)
+
+- `dsp-core`: rantai lengkap, biquad RBJ dan stabilitas, smoothing, gate/kompresor/limiter (tanpa overshoot), RNNoise (latensi 480 terukur), FIFO frame, crossfade saklar, NaN/Inf/denormal. Tes unit 44, golden WAV 5, properti/proptest 6, tanpa alokasi 3.
+- `preset`: 9 preset bawaan, parser ketat (duplikat field, field tak dikenal, rentang, ukuran, nama), pustaka preset, pengaturan, `decide_active` fail-open. Tes 27 + fuzz proptest 4 + cargo-fuzz.
+- `backup`: kontainer ber-SHA-256, retensi 10, pre-install terkunci, terakhir-baik, pemulihan diverifikasi utuh sebelum menulis (isi tidak sah = tidak ada yang diubah); penulisan berurutan tanpa rollback, kegagalan sebagian dilaporkan dan snapshot "Sebelum pemulihan" dibuat lebih dulu; disk penuh. Tes 8 + 13 + cargo-fuzz.
+- `dsp-cli`: proses WAV, evaluasi objektif (`docs/EVAL_SYNTHETIC.txt`).
+- `windows/apo` (bagian Rust): C ABI dengan `catch_unwind`, poisoned → salin, null/ukuran liar, multikanal passthrough, CLSID debug ≠ rilis dan sama dengan `shim/clsid.h`, fail-open menyalin tanpa tunda. Tes 12.
+- `windows/app` (logika portabel): pemasang/pelepas, health check, autostart, parser argumen; pelepas untuk endpoint dicabut, snapshot rusak, dan snapshot tertanam; perbaikan pemasangan setengah jadi; nama DLL per profil; pelepasan darurat registry-saja; folder penanda dibersihkan. Tes 19.
+- `harness-stub`: 158 skenario lolos.
+
+### Ditulis, belum diuji di Windows
+
+- `windows/apo/shim/*`: kelas COM APO (IAudioProcessingObject, RT, Configuration, IAudioSystemEffects2), class factory, `.def`, CMake. **`MicStudioApo.dll` terkompilasi dan tertaut di CI windows-latest** (MSVC 19.52, SDK 10.0.26100, `audiobaseprocessingobject.lib`, `audiomediatypecrt.lib`), tetapi belum pernah dimuat atau dijalankan. TODO(windows) ada di kode dengan rujukan dokumentasi.
+- `windows/app/src/win/*`: pengamanan folder data berbasis handle (`secure_dir.rs`: pembuatan atomik dengan DACL, tolak junction/pemilik non-admin termasuk berkas di dalamnya, handle ditahan), registry HKLM/HKCU, registrasi COM, enumerasi MMDevice, `IAudioEndpointVolume`, `IMMNotificationClient`, autostart `HKCU\...\Run`, perintah `--install/--uninstall/--restore-last-good/--repair/--status/--autostart`. Hanya dicek kompilasi dan clippy (target `x86_64-pc-windows-msvc`).
+
+### Belum dikerjakan
+
+- UI (tray, jendela EQ, meter) — menunggu keputusan kerangka UI.
+- Harness L1 yang memuat DLL; uji L2/L3.
+- Reload konfigurasi APO saat stream berjalan (IPC); terapkan ulang gain setelah resume.
+- Profil Kualitas dengan model lebih kuat (sekarang fallback ke RNNoise).
+- Hotkey global.
+- Fork `nnnoiseless` untuk menghapus alokasi frame pertama (DECISIONS D8).
+- Tuning preset dengan rekaman asli mic Cloud III.
+
+## Benchmark (RELATIF, Linux, 4 core; bukan angka final)
+
+`cargo bench -p dsp-core --bench deadline`, per frame 10 ms:
+
+| Konfigurasi | Rata-rata | p99 | Maks | Beban rata-rata |
+| --- | --- | --- | --- | --- |
+| Efek mati (bypass) | 4,1 µs | 8,0 µs | 218,9 µs | 0,041% |
+| Rantai default (netral) | 14,8 µs | 29,0 µs | 69,4 µs | 0,148% |
+| Rantai penuh tanpa NS | 41,9 µs | 59,5 µs | 134,3 µs | 0,419% |
+| Rantai penuh + RNNoise | 135,8 µs | 220,6 µs | 2634,5 µs | 1,358% |
+
+Nilai maksimum bervariasi antar-run (run lain: 762 µs untuk RNNoise) karena mesin cloud dibagi; tetap jauh di bawah tenggat 10 ms. Target PLAN (CPU < 2% di profil Hemat) harus diukur di laptop.
+
+## Evaluasi objektif (sinyal sintetis, bukan penilaian telinga)
+
+Dari `docs/EVAL_SYNTHETIC.txt` (`scripts/eval_all.sh`): latensi 1007 sampel = 21,0 ms (target < 30 ms); efek mati identik bit-per-bit; puncak -1 dBFS masuk → -1,00 dBFS keluar; THD 1 kHz -12 dBFS Voice Boost 0,015%; reduksi noise jeda dengan RNNoise 100% sekitar 16-19 dB; Ruangan Berisik 23,3 dB. Catatan: gate -50 dB pada Voice Boost hampir tidak menutup untuk noise -50 dBFS (reduksi 1,0 dB) — perlu tuning dengan rekaman asli.
