@@ -20,3 +20,20 @@ pub(crate) fn com_init() -> windows::core::Result<()> {
     // SAFETY: panggilan Win32 standar; S_FALSE (sudah diinisialisasi) juga sukses.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()
 }
+
+/// Path known folder (mis. `FOLDERID_ProgramData`), atau `None` bila gagal
+/// atau bukan path absolut.
+pub(crate) fn known_folder(id: &windows::core::GUID) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    // SAFETY: `id` menunjuk GUID valid; PWSTR yang dikembalikan dimiliki kita
+    // dan dibebaskan dengan CoTaskMemFree tepat sekali, juga saat kosong.
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.as_wide().to_vec();
+        CoTaskMemFree(Some(p.0 as *const core::ffi::c_void));
+        let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&s));
+        path.is_absolute().then_some(path)
+    }
+}

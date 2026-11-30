@@ -2,14 +2,40 @@
 // Lihat MicStudioApo.h untuk referensi dokumentasi.
 #include "MicStudioApo.h"
 
+#include <shlobj.h>
+
 #include <new>
 #include <cstring>
+#include <string>
 
 namespace {
-// Folder data. TODO(windows): baca dari SHGetKnownFolderPath(FOLDERID_ProgramData)
-// lalu konversi ke UTF-8 dengan WideCharToMultiByte; path tetap ini hanya sementara.
+// Folder data `<ProgramData>\\MicStudio` dalam UTF-8. API yang sama dipakai
+// aplikasi (windows/app/src/paths.rs), jadi keduanya selalu sepakat; tidak
+// dari variabel lingkungan. Gagal = false, dan APO menyalin audio apa adanya.
 // https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath
-const char kDataDir[] = "C:\\ProgramData\\MicStudio";
+bool DataDirUtf8(std::string& out) {
+    PWSTR wide = nullptr;
+    HRESULT hr = SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_DEFAULT, nullptr, &wide);
+    bool ok = false;
+    // Pengecualian (bad_alloc) tidak boleh menembus batas COM.
+    try {
+    if (SUCCEEDED(hr) && wide) {
+        std::wstring w(wide);
+        w += L"\\MicStudio";
+        int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w.c_str(), static_cast<int>(w.size()),
+                                    nullptr, 0, nullptr, nullptr);
+        if (n > 0) {
+            out.assign(static_cast<size_t>(n), '\0');
+            ok = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w.c_str(), static_cast<int>(w.size()),
+                                     out.data(), n, nullptr, nullptr) == n;
+        }
+    }
+    } catch (...) {
+        ok = false;
+    }
+    CoTaskMemFree(wide);
+    return ok;
+}
 
 // Format yang didukung: float32, mono, 48 kHz (PLAN.md). Format lain
 // ditolak di IsInputFormatSupported, jadi audiodg tidak memuat efek ini
@@ -103,8 +129,12 @@ STDMETHODIMP CMicStudioApo::LockForProcess(UINT32 nIn, APO_CONNECTION_DESCRIPTOR
             msapo_close(m_rust, 0);
             m_rust = nullptr;
         }
-        m_rust = msapo_open(m_sampleRate, m_channels, reinterpret_cast<const uint8_t*>(kDataDir),
-                            sizeof(kDataDir) - 1);
+        // std::string dialokasikan di sini, bukan di thread audio.
+        std::string dir;
+        if (DataDirUtf8(dir)) {
+            m_rust = msapo_open(m_sampleRate, m_channels, reinterpret_cast<const uint8_t*>(dir.data()),
+                                dir.size());
+        }
     }
     return S_OK;
 }

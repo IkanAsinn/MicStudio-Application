@@ -1,13 +1,13 @@
 //! Lokasi berkas aplikasi.
 //!
-//! Windows (BELUM DIUJI DI WINDOWS): `%ProgramData%\MicStudio` untuk data
+//! Windows (BELUM DIUJI DI WINDOWS): `ProgramData\MicStudio` (known folder) untuk data
 //! yang dibaca APO (`audiodg.exe` tidak bisa membaca profil pengguna), dan
 //! DLL APO di `%ProgramFiles%\MicStudio`.
 //! TODO(windows): ACL folder data. APO (LOCAL SERVICE) hanya perlu baca
 //! `active.json` dan tulis `apo-guard.json`; pengguna biasa tidak boleh
 //! menulis DLL. https://learn.microsoft.com/windows/win32/secauthz/access-control-lists
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::install::Paths;
 
@@ -25,14 +25,20 @@ pub fn paths_from(program_data: &Path, program_files: &Path) -> Paths {
     }
 }
 
-/// Folder dasar dari variabel lingkungan. Bila tidak ada (atau bukan path
-/// absolut), `None`: aplikasi menolak berjalan daripada menulis ke tempat acak.
+/// Folder dasar dari `SHGetKnownFolderPath` (BELUM DIUJI DI WINDOWS).
+///
+/// Sengaja **tidak** dari variabel lingkungan `%ProgramData%`/`%ProgramFiles%`:
+/// pemasang berjalan sebagai admin, sedangkan variabel lingkungan bisa diatur
+/// pengguna biasa, sehingga path DLL yang ditulis ke HKLM (dan dimuat
+/// audiodg.exe) bisa dibelokkan. Shim APO memakai API yang sama untuk folder
+/// data, jadi keduanya selalu sepakat. Bila gagal, `None`: aplikasi menolak
+/// berjalan daripada menulis ke tempat acak.
+#[cfg(windows)]
 pub fn system_paths() -> Option<Paths> {
-    let get = |k: &str| -> Option<PathBuf> {
-        let p = PathBuf::from(std::env::var_os(k)?);
-        p.is_absolute().then_some(p)
-    };
-    Some(paths_from(&get("ProgramData")?, &get("ProgramFiles")?))
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles};
+    let pd = crate::win::known_folder(&FOLDERID_ProgramData)?;
+    let pf = crate::win::known_folder(&FOLDERID_ProgramFiles)?;
+    Some(paths_from(&pd, &pf))
 }
 
 #[cfg(test)]

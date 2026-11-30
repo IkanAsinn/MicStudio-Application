@@ -17,4 +17,4 @@ target_link_options(MicStudioApo PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT /CETCO
 # audiomediatypecrt.lib). Ditautkan lewat nama; linker MSVC mencari di LIB SDK.
 # synchronization: WaitOnAddress/WakeByAddress* yang dipakai std Rust.
 target_link_libraries(MicStudioApo PRIVATE "${RUST_LIB}" audiobaseprocessingobject audiomediatypecrt
-                      ole32 uuid ws2_32 userenv ntdll bcrypt advapi32 synchronization)
+                      ole32 shell32 uuid ws2_32 userenv ntdll bcrypt advapi32 synchronization)
