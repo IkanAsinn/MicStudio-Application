@@ -160,15 +160,23 @@ STDMETHODIMP_(void) CMicStudioApo::APOProcess(UINT32 nIn, APO_CONNECTION_PROPERT
     const float* src = reinterpret_cast<const float*>(in->pBuffer);
     float* dst = reinterpret_cast<float*>(out->pBuffer);
 
+    const size_t bytes = static_cast<size_t>(frames) * m_channels * sizeof(float);
+    UINT32 flags = in->u32BufferFlags;
     if (in->u32BufferFlags == BUFFER_SILENT) {
-        // Tetap teruskan diam; state Rust tidak diubah.
-        if (dst != src) std::memset(dst, 0, static_cast<size_t>(frames) * m_channels * sizeof(float));
+        // Isi buffer diam tidak terdefinisi: anggap nol. Nol tetap dialirkan
+        // lewat rantai agar sisa audio sebelum diam (tunda ~21 ms, state NS
+        // dan gate) keluar sekarang dan meluruh, bukan diputar saat audio
+        // kembali. Hasilnya buffer sah (bukan diam lagi).
+        std::memset(dst, 0, bytes);
+        if (m_rust != nullptr && msapo_process(m_rust, dst, dst, frames) >= 0) {
+            flags = BUFFER_VALID;
+        }
     } else if (m_rust == nullptr || msapo_process(m_rust, src, dst, frames) < 0) {
         // Fail-open: salin apa adanya.
-        if (dst != src) std::memcpy(dst, src, static_cast<size_t>(frames) * m_channels * sizeof(float));
+        if (dst != src) std::memcpy(dst, src, bytes);
     }
     out->u32ValidFrameCount = frames;
-    out->u32BufferFlags = in->u32BufferFlags;
+    out->u32BufferFlags = flags;
 }
 
 STDMETHODIMP CMicStudioApo::Reset() {

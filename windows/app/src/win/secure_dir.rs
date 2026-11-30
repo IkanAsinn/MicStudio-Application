@@ -347,6 +347,18 @@ fn apply_dacl(h: &Handle, sd: &Sd) -> io::Result<()> {
     Ok(())
 }
 
+/// Pasang DACL tahap pertama lewat handle **tanpa merambat** ke entri lama
+/// (`SetKernelObjectSecurity`, berbeda dengan `SetSecurityInfo`), sehingga
+/// izin berkas target hardlink tanaman tidak tersentuh sebelum ditolak.
+/// Bit "protected" ikut dari descriptor (SDDL `D:P`).
+fn apply_lockdown(h: &Handle, sd: &Sd) -> io::Result<()> {
+    use windows::Win32::Security::SetKernelObjectSecurity;
+    sd.dacl()?;
+    // SAFETY: handle valid dengan WRITE_DAC; `sd` hidup selama panggilan.
+    unsafe { SetKernelObjectSecurity(h.0, DACL_SECURITY_INFORMATION, sd.0) }
+        .map_err(io::Error::other)
+}
+
 /// Periksa semua entri langsung di `dir` (kecuali `skip`).
 fn verify_entries(dir: &Path, skip: &[&str]) -> io::Result<()> {
     for e in std::fs::read_dir(dir)? {
@@ -369,19 +381,19 @@ fn verify_entries(dir: &Path, skip: &[&str]) -> io::Result<()> {
 pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
     // Urutan:
     // 1. Tiap folder dibuka/dibuat dan diverifikasi, lalu dikunci dengan DACL
-    //    tahap pertama (admin saja, tanpa warisan): pengguna biasa tidak bisa
-    //    lagi menambah entri, dan belum ada izin yang dirambatkan ke isi lama.
+    //    tahap pertama (admin saja, tanpa warisan, tanpa perambatan): pengguna
+    //    biasa tidak bisa lagi menambah entri, dan izin isi lama belum diubah.
     // 2. Semua isi yang sudah ada diperiksa (pemilik, link, hardlink); entri
     //    tanaman lama ditolak.
     // 3. Baru DACL akhir (dengan warisan) dipasang.
     let lockdown = Sd::from_sddl(LOCKDOWN_SDDL)?;
     let data = open_dir(&p.data_dir, DATA_SDDL)?;
-    apply_dacl(&data.handle, &lockdown)?;
+    apply_lockdown(&data.handle, &lockdown)?;
     let backups = open_dir(&p.backup_dir, BACKUP_SDDL)?;
-    apply_dacl(&backups.handle, &lockdown)?;
+    apply_lockdown(&backups.handle, &lockdown)?;
     let guard_dir = p.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
     let guard = open_dir(&guard_dir, GUARD_SDDL)?;
-    apply_dacl(&guard.handle, &lockdown)?;
+    apply_lockdown(&guard.handle, &lockdown)?;
 
     let backup_name = p
         .backup_dir
