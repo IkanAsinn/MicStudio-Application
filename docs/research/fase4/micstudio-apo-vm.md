@@ -1,4 +1,4 @@
-# APO Mic Studio di VM (langkah 7, percobaan pertama)
+# APO Mic Studio di VM (langkah 7)
 
 Tanggal: 2026-11-30. VM yang sama dengan `equalizer-apo-vm.md` (VMware Workstation Pro, Windows 11, UEFI + Secure Boot + vTPM, Cloud III lewat USB passthrough). Endpoint Cloud III: `{0.0.1.00000000}.{57fa6f1c-586a-4314-9726-cac1db286f11}`, format "1 channels, 24 bit, 48000 Hz".
 
@@ -51,7 +51,32 @@ Uji manual di VM, dengan Mic Studio terpasang (SFX) lalu nilai registry diubah t
 
 Kesimpulan: untuk mic Cloud III dengan driver kelas USB bawaan, EFX dimuat **asalkan** daftar mode EFX `{d3993a3f-…},7` ada; tanpa nilai itu EFX diabaikan diam-diam. EFX berlaku untuk stream yang dilewati SFX (Edge, kemungkinan RAW), sesuai dokumentasi. Riset Fase 4 sebelumnya menyimpulkan "EFX belum terbukti" karena nilai mode ini tidak ditulis.
 
-Belum: Discord, Teams, Zoom; beberapa aplikasi sekaligus dengan EFX; pemasang/pelepas yang menulis dan menghapus `,7` beserta daftar modenya (sekarang `--uninstall` tidak menghapus `{d3993a3f-…},7`).
+Belum (saat itu): Discord, Teams, Zoom; beberapa aplikasi sekaligus dengan EFX; pemasang/pelepas yang menulis dan menghapus `,7` beserta daftar modenya. Pemasang/pelepas EFX dan beberapa aplikasi sekaligus kini sudah diuji, lihat bagian berikut.
+
+### Langkah 7 resmi dengan pemasang EFX (2026-11-30)
+
+Dari snapshot "clean", memakai build commit 757bdf1 (pemasang EFX, D35). Ekspor registry diambil dengan fungsi `snap` (`MMDevices\Audio\Capture`, `MMDevices\Audio\Render`, `Classes\AudioEngine\AudioProcessingObjects`, `Classes\CLSID\{c064b6b4-…}`) pada tiga titik: before, during, after.
+
+1. `--uninstall` sebelum pemasangan: no-op.
+2. `--install`, `--status`: `{d04e05a6-…},7 = {c064b6b4-…}` dan `{d3993a3f-…},7 = {C18E2F7E-…}` pada endpoint Cloud III saja.
+3. `gain_db` di `active.json` terdengar berubah di Voice Recorder dan di Edge (halaman sampel WebRTC getUserMedia/audio dengan kode console AGC/NS/AEC mati), tanpa membuka ulang aplikasi (D34). Penilaian telinga pemilik repo.
+4. E4: beberapa aplikasi membuka mic bergantian dan bersamaan, Audiosrv direstart, `active.json` diedit dengan Notepad. `--status`: `APO dinonaktifkan otomatis: false`, health check kosong.
+5. `--uninstall`: `registry_restored: true`, `com_unregistered: true`, berkas dihapus `install.json`, `active.json`, `guard/apo-guard.json`. Lalu Audiosrv direstart.
+
+Perbandingan ekspor (dibandingkan byte per byte di Linux):
+
+| Ekspor | before vs during | before vs after |
+|---|---|---|
+| Capture | `,7` EFX + mode `,7` ditambahkan di endpoint Cloud III; cache format milik Windows (`{3d6e1656-…}`, `{33b83365-…}`, `{624f56de-…}`, `{e4870e26-…},0`, `{3f777207-…},0`, `{c876062a-…},3`) berubah karena pemakaian | **identik byte per byte** |
+| AudioProcessingObjects | entri `{c064b6b4-…}` "Mic Studio APO" ditambahkan | **identik** |
+| CLSID | `InprocServer32` = `C:\Program Files\MicStudio\MicStudioApo.dll`, `ThreadingModel` Both | **identik** (key tidak ada) |
+| Render | hanya `{1e94c58f-…},2` di `Properties` dua endpoint render | hanya `{1e94c58f-…},2` di `Properties` satu endpoint render |
+
+Nilai render `{1e94c58f-…},2` ada di `Properties` (bukan `FxProperties`) dan berubah juga tanpa Mic Studio (sudah berbeda antara during dan after, setelah pelepasan). Kemungkinan besar status yang ditulis Windows sendiri; Mic Studio tidak pernah menulis `Properties` atau endpoint render. Nilai mode `,5` milik endpoint HD Audio (bukan Cloud III) tidak disentuh, sesuai rancangan. Cache format di `Properties` capture yang muncul saat during hilang lagi setelah restart Audiosrv; itu bukan hasil pelepas (pelepas hanya menyentuh `FxProperties`).
+
+`apo-trace.log` (copy saat during, 156 baris): semua `CreateInstance agregasi=ya ... hr=0x00000000`, semua `Initialize cb=88 S_OK` dengan endpoint Cloud III saja, semua negosiasi format float32 mono 48 kHz, 11 pasang `LockForProcess S_OK ... rust=aktif` / `UnlockForProcess`, tanpa satu pun kegagalan. Setiap pembukaan stream membuat dua instance sebelum satu yang dikunci (instance sementara, lihat `init_guard.rs`); `UnlockForProcess` kadang dipanggil dari thread lain dibanding `LockForProcess` (normal untuk audiodg, tidak ada state per thread di APO).
+
+Belum dikonfirmasi dari langkah ini: Voice Recorder normal setelah pelepasan dan `Test-Path C:\ProgramData\MicStudio\guard` = False (laporan pelepas menyebut `guard/apo-guard.json` terhapus).
 
 ## Catatan
 
@@ -64,6 +89,6 @@ Belum: Discord, Teams, Zoom; beberapa aplikasi sekaligus dengan EFX; pemasang/pe
 
 ## Belum
 
-- Ulangi langkah 7 dari snapshot bersih dengan ekspor registry before/during/after.
-- E4: beberapa aplikasi sekaligus; `--status` tidak boleh `disabled`.
-- WebRTC (Edge), Discord, Teams, Zoom.
+- ~~Ulangi langkah 7 dari snapshot bersih dengan ekspor registry before/during/after.~~ Selesai (lihat atas).
+- ~~E4: beberapa aplikasi sekaligus; `--status` tidak boleh `disabled`.~~ Selesai.
+- Edge dengan AGC/NS/AEC browser aktif, Discord, Teams, Zoom.
