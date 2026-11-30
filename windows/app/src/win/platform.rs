@@ -4,15 +4,16 @@
 //! - FxProperties endpoint:
 //!   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{Capture|Render}\{guid}\FxProperties`
 //! - Server COM: `HKLM\SOFTWARE\Classes\CLSID\{clsid}\InprocServer32`
+//! - Registrasi APO: `HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{clsid}`.
+//!   Nilainya meniru yang ditulis Equalizer APO 1.4.2 (riset Fase 4,
+//!   `docs/research/fase4/equalizer-apo-vm.md`), kecuali `Flags` yang harus
+//!   sama dengan `sm_RegProperties` di shim C++.
 //!
 //! Izin `FxProperties` (riset Fase 4, `docs/research/fase4/equalizer-apo-vm.md`):
 //! pemiliknya SYSTEM, Administrators hanya punya `SetValue` + `ReadKey`
 //! (tanpa `CreateSubKey`). Karena itu key dibuka dengan
 //! `KEY_QUERY_VALUE | KEY_SET_VALUE` dan **tidak pernah dibuat**; kepemilikan
 //! dan ACL key sistem tidak pernah diubah.
-//! TODO(windows): APO juga perlu terdaftar di
-//! `HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{clsid}` (biasanya
-//! lewat RegisterAPO di DllRegisterServer). Tentukan nilainya dari contoh SwapAPO.
 //! TODO(windows): perubahan FxProperties baru terbaca setelah layanan
 //! Audiosrv memuat ulang endpoint (cabut-pasang perangkat atau restart layanan).
 //! https://learn.microsoft.com/windows-hardware/drivers/audio/implementing-audio-processing-objects
@@ -30,13 +31,48 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 use windows::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_MULTI_SZ, REG_SZ,
+    HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD,
+    REG_MULTI_SZ, REG_SZ,
 };
 
 use super::{com_init, reg};
 use crate::install::{Endpoint, Platform, READ_FX_VALUES, WRITABLE_FX_VALUES};
 
 const MMDEVICES_AUDIO: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio";
+const APO_REGISTRY: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
+
+/// IID `IAudioProcessingObject`; sama dengan `APOInterface0` milik Equalizer
+/// APO dan APO bawaan Windows.
+const IID_AUDIO_PROCESSING_OBJECT: &str = "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}";
+
+/// `APO_FLAG_INPLACE | SAMPLESPERFRAME_MUST_MATCH | FRAMESPERSECOND_MUST_MATCH
+/// | BITSPERSAMPLE_MUST_MATCH` = 0xF. Harus sama dengan `sm_RegProperties` di
+/// `windows/apo/shim/MicStudioApo.cpp`. Equalizer APO memakai 0xD (tanpa
+/// SAMPLESPERFRAME) karena bisa mengubah jumlah kanal; Mic Studio tidak.
+const APO_FLAGS: u32 = 0xF;
+
+/// Nilai DWORD entri `AudioProcessingObjects` (urutan sama dengan Equalizer APO).
+const APO_DWORDS: [(&str, u32); 9] = [
+    ("MajorVersion", 1),
+    ("MinorVersion", 0),
+    ("Flags", APO_FLAGS),
+    ("MinInputConnections", 1),
+    ("MaxInputConnections", 1),
+    ("MinOutputConnections", 1),
+    ("MaxOutputConnections", 1),
+    ("MaxInstances", u32::MAX),
+    ("NumAPOInterfaces", 1),
+];
+
+/// Nama, hak cipta, dan antarmuka untuk entri `AudioProcessingObjects`.
+/// Hak cipta sama dengan teks di shim C++.
+fn apo_strings() -> [(&'static str, &'static str); 3] {
+    [
+        ("FriendlyName", micstudio_apo::clsid::FRIENDLY_NAME),
+        ("Copyright", "Hak cipta pemilik repo"),
+        ("APOInterface0", IID_AUDIO_PROCESSING_OBJECT),
+    ]
+}
 
 fn com_err(e: windows::core::Error) -> io::Error {
     io::Error::other(e.to_string())
@@ -259,12 +295,21 @@ impl Platform for WinPlatform {
         if !is_clsid(clsid) {
             return Ok(false);
         }
-        Ok(reg::open(
+        // Terpasang = server COM *dan* entri AudioProcessingObjects ada.
+        // Bila salah satu hilang, pemasang memperbaikinya.
+        let com = reg::open(
             HKEY_LOCAL_MACHINE,
-            &format!(r"SOFTWARE\Classes\CLSID\{clsid}"),
+            &format!(r"SOFTWARE\Classes\CLSID\{clsid}\InprocServer32"),
             KEY_READ,
         )?
-        .is_some())
+        .is_some();
+        let apo = reg::open(
+            HKEY_LOCAL_MACHINE,
+            &format!(r"{APO_REGISTRY}\{clsid}"),
+            KEY_READ,
+        )?
+        .is_some();
+        Ok(com && apo)
     }
 
     fn register_com(&mut self, clsid: &str, dll: &Path) -> io::Result<()> {
@@ -288,10 +333,21 @@ impl Platform for WinPlatform {
         )?;
         reg::set_sz(&k, "", dll)?;
         reg::set_sz(&k, "ThreadingModel", "Both")?;
+        let k = reg::create(
+            HKEY_LOCAL_MACHINE,
+            &format!(r"{APO_REGISTRY}\{clsid}"),
+            KEY_WRITE,
+        )?;
+        for (n, v) in apo_strings() {
+            reg::set_sz(&k, n, v)?;
+        }
+        for (n, v) in APO_DWORDS {
+            reg::set_raw(&k, n, REG_DWORD, &v.to_le_bytes())?;
+        }
         Ok(())
     }
 
-    fn unregister_com(&mut self, clsid: &str) -> io::Result<()> {
+    fn unregister_com(&mut self, clsid: &str) -> io::Result<bool> {
         // Hanya CLSID milik Mic Studio yang boleh dihapus.
         if !is_clsid(clsid) {
             return Err(io::Error::new(
@@ -299,10 +355,17 @@ impl Platform for WinPlatform {
                 "CLSID bukan milik Mic Studio",
             ));
         }
-        reg::delete_tree(
-            HKEY_LOCAL_MACHINE,
-            &format!(r"SOFTWARE\Classes\CLSID\{clsid}"),
-        )
+        let mut removed = false;
+        for path in [
+            format!(r"{APO_REGISTRY}\{clsid}"),
+            format!(r"SOFTWARE\Classes\CLSID\{clsid}"),
+        ] {
+            if reg::open(HKEY_LOCAL_MACHINE, &path, KEY_READ)?.is_some() {
+                reg::delete_tree(HKEY_LOCAL_MACHINE, &path)?;
+                removed = true;
+            }
+        }
+        Ok(removed)
     }
 }
 
@@ -333,6 +396,27 @@ mod tests {
         );
         assert!(endpoint_guid(&format!("{{0.0.2.00000000}}.{g}")).is_none());
         assert!(endpoint_guid(r"{0.0.1.00000000}.{..\..\..\Run}").is_none());
+    }
+
+    /// Entri `AudioProcessingObjects` harus cocok dengan `sm_RegProperties`
+    /// di shim C++: flag, hak cipta, dan nama.
+    #[test]
+    fn apo_registry_matches_shim() {
+        let cpp = include_str!("../../../apo/shim/MicStudioApo.cpp");
+        let flags = "static_cast<APO_FLAG>(APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | \
+APO_FLAG_FRAMESPERSECOND_MUST_MATCH |";
+        let squashed: String = cpp.split_whitespace().collect::<Vec<_>>().join(" ");
+        let want: String = flags.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(squashed.contains(&want));
+        assert!(squashed.contains("APO_FLAG_BITSPERSAMPLE_MUST_MATCH | APO_FLAG_INPLACE));"));
+        assert_eq!(APO_FLAGS, 0x2 | 0x4 | 0x8 | 0x1);
+        for (n, v) in apo_strings() {
+            if n == "Copyright" {
+                assert!(cpp.contains(&format!("L\"{v}\"")));
+            }
+        }
+        let h = include_str!("../../../apo/shim/clsid.h");
+        assert!(h.contains(&format!("L\"{}\"", micstudio_apo::clsid::FRIENDLY_NAME)));
     }
 
     #[test]

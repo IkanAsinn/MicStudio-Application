@@ -99,7 +99,9 @@ pub trait Platform {
     ) -> io::Result<()>;
     fn com_registered(&self, clsid: &str) -> io::Result<bool>;
     fn register_com(&mut self, clsid: &str, dll: &Path) -> io::Result<()>;
-    fn unregister_com(&mut self, clsid: &str) -> io::Result<()>;
+    /// Hapus registrasi COM dan entri `AudioProcessingObjects` milik kita.
+    /// `Ok(true)` bila ada yang dihapus (sebagian pun dihitung).
+    fn unregister_com(&mut self, clsid: &str) -> io::Result<bool>;
 }
 
 #[derive(Debug)]
@@ -422,8 +424,9 @@ fn remove_registration<P: Platform>(
         micstudio_apo::clsid::CLSID_RELEASE,
         micstudio_apo::clsid::CLSID_DEBUG,
     ] {
-        if platform.com_registered(clsid)? {
-            platform.unregister_com(clsid)?;
+        // Dipanggil tanpa syarat: registrasi setengah jadi (misalnya hanya
+        // entri AudioProcessingObjects) juga harus bersih.
+        if platform.unregister_com(clsid)? {
             report.com_unregistered = true;
         }
     }
@@ -782,9 +785,8 @@ pub(crate) mod fake {
                 .insert(format!("com:{clsid}"), dll.display().to_string());
             Ok(())
         }
-        fn unregister_com(&mut self, clsid: &str) -> io::Result<()> {
-            self.reg.remove(&format!("com:{clsid}"));
-            Ok(())
+        fn unregister_com(&mut self, clsid: &str) -> io::Result<bool> {
+            Ok(self.reg.remove(&format!("com:{clsid}")).is_some())
         }
     }
 }

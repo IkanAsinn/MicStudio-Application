@@ -20,7 +20,7 @@ Terakhir diperbarui: 2026-11-30.
 
 ## Riset Fase 4 (VM)
 
-`docs/research/fase4/equalizer-apo-vm.md`: APO pihak ketiga (Equalizer APO 1.4.2) memproses mic Cloud III di VM dengan Secure Boot aktif dan tanpa test-signing, lewat SFX `,5`; berlaku di Voice Recorder dan WebRTC (Edge). Administrators cukup `SetValue` pada `FxProperties`; Users juga bisa menulis. Discord/Teams/Zoom dan APO Mic Studio sendiri belum diuji.
+`docs/research/fase4/equalizer-apo-vm.md`: APO pihak ketiga (Equalizer APO 1.4.2) memproses mic Cloud III di VM dengan Secure Boot aktif dan tanpa test-signing, lewat SFX `,5`; berlaku di Voice Recorder dan WebRTC (Edge). Administrators cukup `SetValue` pada `FxProperties`; Users juga bisa menulis. Equalizer APO juga mendaftar di `AudioEngine\AudioProcessingObjects`; pemasang Mic Studio kini meniru itu (D29). Discord/Teams/Zoom dan APO Mic Studio sendiri belum diuji.
 
 ## Lapisan pengujian
 

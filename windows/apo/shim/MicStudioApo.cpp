@@ -85,8 +85,11 @@ constexpr UINT32 kSilenceFlushFrames = kRate / 10;
 const CRegAPOProperties<1> CMicStudioApo::sm_RegProperties(
     CLSID_MicStudioApo, MICSTUDIO_APO_FRIENDLY_NAME, L"Hak cipta pemilik repo",
     1, 0, __uuidof(IAudioProcessingObject),
-    // TODO(windows): periksa flag yang tepat untuk EFX capture (contoh SwapAPO memakai
-    // APO_FLAG_DEFAULT). https://learn.microsoft.com/windows/win32/api/audioenginebaseapo/ne-audioenginebaseapo-apo_flag
+    // Flag 0xF: format masuk dan keluar sama, proses di tempat. Nilai ini juga
+    // ditulis pemasang ke AudioEngine\AudioProcessingObjects (APO_FLAGS di
+    // windows/app/src/win/platform.rs; dicek tes apo_registry_matches_shim).
+    // Equalizer APO memakai 0xD karena bisa mengubah jumlah kanal.
+    // https://learn.microsoft.com/windows/win32/api/audioenginebaseapo/ne-audioenginebaseapo-apo_flag
     static_cast<APO_FLAG>(APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | APO_FLAG_FRAMESPERSECOND_MUST_MATCH |
                           APO_FLAG_BITSPERSAMPLE_MUST_MATCH | APO_FLAG_INPLACE));
 
