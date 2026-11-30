@@ -140,4 +140,21 @@ Uji LOCAL SERVICE diulang setelah perbaikan izin: **12 dari 12 OK**, termasuk "b
 
 Uji tulis sebagai pengguna biasa: percobaan pertama ternyata berjalan dengan token admin penuh (`BUILTIN\Administrators` Enabled, Group owner), jadi semua "boleh" dan hasilnya tidak berlaku. Diulang dengan akun lokal standar sementara (`runas /user:mstest`, grup hanya `BUILTIN\Users`): **12 dari 12 OK**: hanya baca `active.json` yang boleh; semua tulis ditolak, termasuk berkas, folder, junction, dan hardlink di `guard`, DLL, dan `Program Files\MicStudio`. Buka-tulis DLL di sini sah sebagai bukti ACL hanya sebagian (DLL juga sedang dimuat), tetapi `icacls` DLL sudah menunjukkan Users hanya `(RX)`.
 
-Sisa poin Fase 4 nomor 4 yang belum diuji: kebijakan "default owner = object creator", dan hardlink/junction yang ditanam sebelum pemasangan.
+Sisa poin Fase 4 nomor 4 yang belum diuji: kebijakan "default owner = object creator".
+
+## Uji serangan: folder data ditanam pengguna biasa (2026-11-30)
+
+Dari snapshot "clean". `MicStudio.exe` dan DLL disalin ke `C:\Program Files\MicStudio` dari PowerShell admin (pemilik Administrators, `Izin DLL: aman`). Target serangan `C:\canary` (hanya admin yang boleh menulis, berisi `rahasia.txt`); ACL-nya disimpan dengan `icacls /save` dan dibandingkan dengan hash setelah tiap langkah. Penyerang: akun lokal standar `mstest`.
+
+| Skenario | Yang ditanam `mstest` | Hasil `--install` | canary |
+|---|---|---|---|
+| 1 | `C:\ProgramData\MicStudio` = junction ke canary | gagal: "adalah link/junction"; registry tidak berubah | SAMA |
+| 2 | folder `MicStudio` milik `mstest` + `active.json` | gagal: "dimiliki pengguna non-admin"; ACL folder itu tidak diubah sama sekali (hanya warisan) | - |
+| 3 | folder milik admin (warisan ProgramData: Users boleh menambah isi), berisi junction `backups` dan `guard` ke canary + `install.json` | gagal: "`backups` adalah link/junction"; folder data tertinggal terkunci SYSTEM/Administrators saja | SAMA |
+| 3b | seperti 3, junction `backups` dihapus | gagal: "`guard` adalah link/junction" | SAMA |
+
+`--uninstall` di skenario 3: tidak ada berkas yang disentuh, registry/COM memang belum terpasang, canary SAMA.
+
+Dua kekurangan kecil yang ditemukan dan diperbaiki (belum diuji ulang di Windows):
+- Pesan `--uninstall` menyebut "registry dan COM dibersihkan" walau tidak ada yang terpasang. Kini "tidak ada pemasangan di registry/COM" bila laporan menunjukkan tidak ada yang dipulihkan.
+- `--status` membaca `install.json` tanaman (melaporkan `InstallStateCorrupt`). Tidak berbahaya (parser ketat, keluaran hanya label), tetapi `--status` kini memanggil `secure_dir::check_readonly` lebih dulu: folder data dan `backups` harus bukan link, milik admin/SYSTEM, dan tidak bisa ditulis non-admin; isinya lolos pemeriksaan yang sama dengan `prepare`. Bila tidak, `--status` mencetak "Folder data TIDAK AMAN, isinya tidak dibaca" dan tidak membaca `install.json` maupun penanda.

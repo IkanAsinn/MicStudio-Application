@@ -381,6 +381,76 @@ fn verify_entries(dir: &Path, skip: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
+/// Isi `guard` boleh milik LOCAL SERVICE (ditulis APO); cukup bukan link,
+/// bukan hardlink, dan bukan folder.
+fn verify_guard_entries(guard_dir: &Path) -> io::Result<()> {
+    for e in std::fs::read_dir(guard_dir)? {
+        let path = e?.path();
+        let h = open_nofollow(&path, 0, false)?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: handle valid; `info` keluaran.
+        unsafe { GetFileInformationByHandle(h.0, &mut info) }.map_err(io::Error::other)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+            || info.nNumberOfLinks != 1
+        {
+            return Err(denied(format!(
+                "{} adalah link, hardlink, atau folder; hapus secara manual lalu ulangi",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Pemeriksaan baca-saja untuk `--status`: folder data dan cadangan bukan
+/// link, dimiliki admin/SYSTEM, dan tidak bisa ditulis non-admin (sehingga
+/// isinya tidak bisa ditukar setelah diperiksa); `guard` bukan link dan
+/// dimiliki admin/SYSTEM; semua isi lolos pemeriksaan yang sama dengan
+/// [`prepare`]. Tidak mengubah apa pun. Folder data yang belum ada: `Ok`.
+pub fn check_readonly(p: &Paths) -> Result<(), String> {
+    use super::dll_acl::read;
+    use crate::dll_acl::check;
+    let err = |path: &Path, e: String| format!("{}: {e}", path.display());
+    match std::fs::symlink_metadata(&p.data_dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(err(&p.data_dir, e.to_string())),
+        Ok(_) => {}
+    }
+    let backups_exist = std::fs::symlink_metadata(&p.backup_dir).is_ok();
+    let dirs: &[&Path] = if backups_exist {
+        &[&p.data_dir, &p.backup_dir]
+    } else {
+        &[&p.data_dir]
+    };
+    for &dir in dirs {
+        let sec = read(dir).map_err(|e| err(dir, e.to_string()))?;
+        check(&sec).map_err(|e| err(dir, e))?;
+    }
+    let guard_dir = p.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
+    if std::fs::symlink_metadata(&guard_dir).is_ok() {
+        let mut sec = read(&guard_dir).map_err(|e| err(&guard_dir, e.to_string()))?;
+        // LOCAL SERVICE memang boleh menambah berkas di `guard`.
+        sec.dacl = Some(Vec::new());
+        check(&sec).map_err(|e| err(&guard_dir, e))?;
+        verify_guard_entries(&guard_dir).map_err(|e| e.to_string())?;
+    }
+    let backup_name = p
+        .backup_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    verify_entries(
+        &p.data_dir,
+        &[backup_name.as_str(), micstudio_apo::ffi::GUARD_DIR],
+    )
+    .map_err(|e| e.to_string())?;
+    if backups_exist {
+        verify_entries(&p.backup_dir, &[]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Amankan folder data, cadangan, dan penanda. Dipanggil oleh setiap perintah
 /// admin sebelum menyentuh berkas di sana. Tahan nilai kembaliannya sampai
 /// perintah selesai.
@@ -411,24 +481,7 @@ pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
         &[backup_name.as_str(), micstudio_apo::ffi::GUARD_DIR],
     )?;
     verify_entries(&p.backup_dir, &[])?;
-    // Isi `guard` boleh milik LOCAL SERVICE (ditulis APO); cukup bukan link
-    // dan bukan hardlink.
-    for e in std::fs::read_dir(&guard_dir)? {
-        let path = e?.path();
-        let h = open_nofollow(&path, 0, false)?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: handle valid; `info` keluaran.
-        unsafe { GetFileInformationByHandle(h.0, &mut info) }.map_err(io::Error::other)?;
-        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-            || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
-            || info.nNumberOfLinks != 1
-        {
-            return Err(denied(format!(
-                "{} adalah link, hardlink, atau folder; hapus secara manual lalu ulangi",
-                path.display()
-            )));
-        }
-    }
+    verify_guard_entries(&guard_dir)?;
 
     apply_dacl(&data.handle, &data.sd)?;
     apply_dacl(&backups.handle, &backups.sd)?;

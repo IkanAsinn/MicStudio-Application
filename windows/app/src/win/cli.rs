@@ -45,8 +45,13 @@ pub fn uninstall() -> R {
             let r = install::uninstall_registry_only(&mut platform)?;
             println!("{r:#?}");
             super::autostart::set_enabled(false)?;
+            let done = if r.registry_restored || r.com_unregistered {
+                "registry dan COM dibersihkan"
+            } else {
+                "tidak ada pemasangan di registry/COM"
+            };
             return Err(format!(
-                "registry dan COM dibersihkan, tetapi berkas di {} tidak disentuh: {e}",
+                "{done}, tetapi berkas di {} tidak disentuh: {e}",
                 p.data_dir.display()
             )
             .into());
@@ -143,12 +148,19 @@ pub fn status() -> R {
         let fx = platform.read_fx(&e.id)?;
         println!("{} | {} | {:?}", e.friendly_name, e.id, fx);
     }
-    let disabled = InitGuard::new(FileMarker {
-        path: guard_path(&p.data_dir),
-    })
-    .is_disabled();
-    println!("APO dinonaktifkan otomatis: {disabled}");
-    println!("Health check: {:?}", crate::health::check(&platform, &p)?);
+    // Isi folder data hanya dibaca bila foldernya tidak bisa dikendalikan
+    // pengguna biasa (status dijalankan tanpa mengunci folder).
+    match super::secure_dir::check_readonly(&p) {
+        Ok(()) => {
+            let disabled = InitGuard::new(FileMarker {
+                path: guard_path(&p.data_dir),
+            })
+            .is_disabled();
+            println!("APO dinonaktifkan otomatis: {disabled}");
+            println!("Health check: {:?}", crate::health::check(&platform, &p)?);
+        }
+        Err(e) => println!("Folder data TIDAK AMAN, isinya tidak dibaca: {e}"),
+    }
     match super::dll_acl::verify_dll(&p.dll) {
         Ok(()) => println!("Izin DLL: aman"),
         Err(e) => println!("Izin DLL: TIDAK AMAN: {e}"),
