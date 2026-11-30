@@ -60,7 +60,7 @@ Terakhir diperbarui: 2026-11-30.
 
 ### Laptop Windows pemilik repo (2026-11-30)
 
-Dijalankan oleh pemilik repo sebagai langkah 0.3 di `NEXT_STEPS_WINDOWS.md` dan hasilnya disalin apa adanya. Hasil `cargo test`, clippy, dan harness pada langkah yang sama belum dicatat di sini. Model CPU dan status daya (listrik/baterai) tidak dicatat. Build sebelum judul benchmark menampilkan OS, sehingga keluarannya masih bertuliskan "Linux".
+Dijalankan oleh pemilik repo sebagai langkah 0.3 di `NEXT_STEPS_WINDOWS.md` dan hasilnya disalin apa adanya. Pada langkah yang sama, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, dan `cargo run -p harness-stub --release` juga lolos menurut laporan pemilik repo (keluaran lengkap tidak disalin). Model CPU dan status daya (listrik/baterai) tidak dicatat. Build sebelum judul benchmark menampilkan OS, sehingga keluarannya masih bertuliskan "Linux".
 
 | Konfigurasi | Rata-rata | p99 | Maks | Beban rata-rata |
 | --- | --- | --- | --- | --- |
