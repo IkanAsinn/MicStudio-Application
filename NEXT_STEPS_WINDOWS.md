@@ -29,7 +29,7 @@ Gunakan VM atau VHDX native boot dengan snapshot.
 1. Build dan pasang contoh SwapAPO dari Microsoft pada endpoint mic. Pastikan **tidak butuh test-signing atau menurunkan Secure Boot**. Bila butuh: **berhenti** dan pakai jalur cadangan PLAN (Equalizer APO).
 2. Pastikan posisi EFX berlaku untuk mic Cloud III di Discord, Teams, Zoom, browser (mode shared dan communications).
 3. Pastikan nilai registry yang benar (`PKEY_FX_EndpointEffectClsid` `,7` vs `PKEY_CompositeFX_EndpointEffectClsid` `,15`) dan apakah Administrators bisa menulis FxProperties tanpa mengubah kepemilikan key. Perbarui `windows/app/src/install.rs` dan `win/platform.rs`.
-4. Pastikan registrasi `AudioEngine\AudioProcessingObjects\{CLSID}` yang dibutuhkan, dan periksa ACL yang dipasang `win/secure_dir.rs` pada `ProgramData\MicStudio` (APO = LOCAL SERVICE: baca saja, kecuali subfolder `guard`): APO harus bisa menulis penanda, pengguna biasa tidak bisa menulis apa pun di sana.
+4. Pastikan registrasi `AudioEngine\AudioProcessingObjects\{CLSID}` yang dibutuhkan, dan periksa ACL yang dipasang `win/secure_dir.rs` pada `ProgramData\MicStudio` (APO = LOCAL SERVICE: baca saja, kecuali subfolder `guard`): APO harus bisa menulis penanda, pengguna biasa tidak bisa menulis apa pun di sana. Periksa juga bahwa token audiodg.exe memuat SID LOCAL SERVICE, dan bahwa pemilik berkas yang ditulis admin adalah grup Administrators (kebijakan default).
 5. Cek interaksi dengan Voice Focus Windows 11.
 
 ## 2. Lapisan 1: harness di Windows

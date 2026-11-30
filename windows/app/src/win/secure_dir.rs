@@ -12,8 +12,11 @@
 //!    izinnya terpasang saat dibuat (atomik).
 //! 2. Bila sudah ada, folder dibuka dengan `FILE_FLAG_OPEN_REPARSE_POINT`
 //!    (link tidak diikuti). Ditolak bila reparse point, bukan folder, atau
-//!    pemiliknya bukan Administrators/SYSTEM. DACL dipasang lewat handle
-//!    (`SetSecurityInfo`), tidak pernah lewat path.
+//!    pemiliknya bukan Administrators/SYSTEM (akun admin yang sama pun tidak
+//!    diterima: proses tanpa elevasi akun itu bisa membuatnya lebih dulu).
+//!    Folder yang baru dibuat diberi pemilik Administrators. DACL dipasang
+//!    lewat handle (`SetSecurityInfo`), tidak pernah lewat path, sebelum isi
+//!    folder diperiksa.
 //! 3. Handle folder data dan cadangan ditahan tanpa `FILE_SHARE_DELETE`
 //!    selama perintah berjalan, sehingga folder tidak bisa dihapus atau
 //!    diganti di tengah jalan.
@@ -47,7 +50,7 @@ use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 
 use super::wide;
@@ -159,48 +162,33 @@ fn open_nofollow(path: &Path, access: u32, hold: bool) -> io::Result<Handle> {
     Ok(Handle(h))
 }
 
-/// Apakah `sid` adalah akun proses ini (perintah admin yang sedang berjalan).
-/// Dibutuhkan bila kebijakan "default owner = object creator" aktif: berkas
-/// yang ditulis admin lalu dimiliki akun admin itu, bukan grup Administrators.
-/// Pada elevasi "over-the-shoulder", akun ini adalah akun admin, bukan
-/// pengguna biasa yang meminta.
-///
-/// # Safety
-/// `sid` harus SID yang valid.
-unsafe fn is_current_user(sid: PSID) -> bool {
-    use windows::Win32::Security::{
-        EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
-    };
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    let mut token = HANDLE::default();
-    // SAFETY: handle proses semu; token dibungkus `Handle` agar ditutup.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
-        return false;
-    }
-    let token = Handle(token);
-    // Buffer selaras u64 untuk TOKEN_USER + SID (maks 68 byte SID).
-    let mut buf = [0u64; 64];
-    let mut len = 0u32;
-    // SAFETY: buffer cukup besar dan selaras; ukuran dalam byte.
-    let ok = unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenUser,
-            Some(buf.as_mut_ptr().cast()),
-            std::mem::size_of_val(&buf) as u32,
-            &mut len,
+/// Jadikan grup Administrators pemilik objek (lewat handle). Hanya dipakai
+/// untuk folder yang baru saja dibuat oleh panggilan ini: bila kebijakan
+/// "default owner = object creator" aktif, pemiliknya akun admin itu sendiri.
+fn set_owner_administrators(h: &Handle) -> io::Result<()> {
+    use windows::Win32::Security::{CreateWellKnownSid, SECURITY_MAX_SID_SIZE};
+    let mut buf = [0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    let sid = PSID(buf.as_mut_ptr().cast());
+    // SAFETY: buffer cukup untuk SID terbesar dan hidup selama pemakaian `sid`.
+    unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, None, Some(sid), &mut size) }
+        .map_err(io::Error::other)?;
+    // SAFETY: handle valid dengan WRITE_OWNER; `sid` valid.
+    let rc = unsafe {
+        SetSecurityInfo(
+            h.0,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(sid),
+            None,
+            None,
+            None,
         )
+    };
+    if rc.is_err() {
+        return Err(io::Error::from_raw_os_error(rc.0 as i32));
     }
-    .is_ok();
-    if !ok {
-        return false;
-    }
-    // SAFETY: GetTokenInformation mengisi TOKEN_USER di awal buffer; SID-nya
-    // menunjuk ke dalam buffer yang masih hidup.
-    unsafe {
-        let user = &*(buf.as_ptr() as *const TOKEN_USER);
-        EqualSid(user.User.Sid, sid).is_ok()
-    }
+    Ok(())
 }
 
 /// Periksa handle: bukan reparse point, jenis sesuai, pemilik tepercaya.
@@ -243,8 +231,7 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
         }
         !owner.is_invalid()
             && (IsWellKnownSid(owner, WinBuiltinAdministratorsSid).as_bool()
-                || IsWellKnownSid(owner, WinLocalSystemSid).as_bool()
-                || is_current_user(owner))
+                || IsWellKnownSid(owner, WinLocalSystemSid).as_bool())
     };
     if !trusted {
         return Err(denied(format!(
@@ -272,12 +259,18 @@ fn open_dir(path: &Path, sddl: &str) -> io::Result<OpenDir> {
     };
     let name = wide(&path.to_string_lossy());
     // SAFETY: nama berakhiran nol; `sa` dan `sd` hidup selama panggilan.
-    match unsafe { CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&sa)) } {
-        Ok(()) => {}
-        Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => {}
+    let created = match unsafe { CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&sa)) } {
+        Ok(()) => true,
+        Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => false,
         Err(e) => return Err(io::Error::other(e)),
+    };
+    let handle = open_nofollow(path, WRITE_DAC.0 | WRITE_OWNER.0, true)?;
+    if created {
+        // Folder ini dibuat oleh kita (izinnya sudah terlindung sejak dibuat):
+        // pastikan pemiliknya grup Administrators. Folder yang sudah ada
+        // TIDAK pernah diambil alih; pemiliknya harus Administrators/SYSTEM.
+        set_owner_administrators(&handle)?;
     }
-    let handle = open_nofollow(path, WRITE_DAC.0, true)?;
     verify(&handle, path, true)?;
     Ok(OpenDir { handle, sd })
 }
@@ -323,13 +316,17 @@ fn verify_entries(dir: &Path, skip: &[&str]) -> io::Result<()> {
 /// admin sebelum menyentuh berkas di sana. Tahan nilai kembaliannya sampai
 /// perintah selesai.
 pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
-    // Urutan: buka/buat dan verifikasi semua folder dan isinya lebih dulu,
-    // baru pasang DACL. Tidak bergantung pada cara Windows mewariskan izin
-    // ke entri lama.
+    // Urutan: tiap folder dibuka/dibuat, diverifikasi, lalu langsung diberi
+    // DACL terlindung lewat handle. Baru setelah tidak ada lagi pengguna biasa
+    // yang bisa menambah entri, semua isi yang sudah ada diperiksa (entri
+    // tanaman lama ditolak, tidak sekadar diberi izin baru).
     let data = open_dir(&p.data_dir, DATA_SDDL)?;
+    apply_dacl(&data)?;
     let backups = open_dir(&p.backup_dir, BACKUP_SDDL)?;
+    apply_dacl(&backups)?;
     let guard_dir = p.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
     let guard = open_dir(&guard_dir, GUARD_SDDL)?;
+    apply_dacl(&guard)?;
 
     let backup_name = p
         .backup_dir
@@ -356,9 +353,6 @@ pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
         }
     }
 
-    apply_dacl(&data)?;
-    apply_dacl(&backups)?;
-    apply_dacl(&guard)?;
     // Handle penanda tidak ditahan: pelepas menghapus folder itu.
     drop(guard);
     Ok(DataDirLock {
