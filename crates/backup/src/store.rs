@@ -371,8 +371,13 @@ impl<S: Storage> BackupStore<S> {
         Ok(())
     }
 
-    /// Pulihkan snapshot. Semua isi diverifikasi lebih dulu; bila satu saja
-    /// tidak sah, tidak ada yang diubah. Pemulihan hanya menulis data.
+    /// Pulihkan snapshot. Semua isi diverifikasi lebih dulu (hash kontainer
+    /// dan validasi tiap item); bila satu saja tidak sah, tidak ada yang
+    /// diubah. Setelah lolos verifikasi, item ditulis berurutan **tanpa
+    /// rollback**: bila satu penulisan gagal (mis. disk penuh), item lain tetap
+    /// dipulihkan dan kegagalan dicatat di [`RestoreReport::failed`]. Dengan
+    /// `snapshot_before`, kondisi sebelum pemulihan disimpan lebih dulu agar
+    /// bisa dikembalikan. Pemulihan hanya menulis data.
     pub fn restore(
         &self,
         name: &str,
