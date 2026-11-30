@@ -59,6 +59,10 @@ use crate::install::Paths;
 /// SYSTEM, Administrators: penuh. LOCAL SERVICE, Users: baca (0x1200a9).
 const DATA_SDDL: &str =
     "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;LS)(A;OICI;0x1200a9;;;BU)";
+/// Tahap pertama: hanya SYSTEM/Administrators, tanpa ACE yang diwariskan,
+/// sehingga tidak ada izin yang dirambatkan ke entri lama sebelum entri itu
+/// diperiksa, dan pengguna biasa tidak bisa menambah entri selama pemeriksaan.
+const LOCKDOWN_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
 /// Cadangan: SYSTEM, Administrators penuh; Users baca. Tanpa LOCAL SERVICE.
 const BACKUP_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 /// Penanda: LOCAL SERVICE pada folder: baca + tambah berkas (0x1200ab, tanpa
@@ -132,7 +136,45 @@ impl Drop for Handle {
 /// Folder data dan cadangan yang sudah diamankan. Selama nilai ini hidup,
 /// kedua folder tidak bisa dihapus atau diganti (handle tanpa share delete).
 pub struct DataDirLock {
-    _handles: Vec<Handle>,
+    handles: Vec<Handle>,
+    dirs: Vec<std::path::PathBuf>,
+}
+
+impl Drop for DataDirLock {
+    /// Setelah perintah selesai: jadikan Administrators pemilik semua berkas di
+    /// folder data dan cadangan. Pada kebijakan non-default "default owner =
+    /// object creator", berkas yang baru ditulis perintah ini dimiliki akun
+    /// admin itu sendiri dan akan ditolak `verify` pada perintah berikutnya.
+    /// Aman: selama kunci ditahan, hanya admin yang bisa membuat berkas di
+    /// sana, dan berkas lama sudah diverifikasi di `prepare`. `guard` (milik
+    /// LOCAL SERVICE) tidak disentuh. Gagal diabaikan (perintah berikutnya
+    /// akan menolak dengan pesan jelas).
+    fn drop(&mut self) {
+        for dir in &self.dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let path = e.path();
+                let Ok(h) = open_nofollow(&path, WRITE_OWNER.0, false) else {
+                    continue;
+                };
+                let mut info = BY_HANDLE_FILE_INFORMATION::default();
+                // SAFETY: handle valid; `info` keluaran.
+                if unsafe { GetFileInformationByHandle(h.0, &mut info) }.is_err() {
+                    continue;
+                }
+                let plain_file = info.dwFileAttributes
+                    & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DIRECTORY.0)
+                    == 0
+                    && info.nNumberOfLinks == 1;
+                if plain_file {
+                    let _ = set_owner_administrators(&h);
+                }
+            }
+        }
+        self.handles.clear();
+    }
 }
 
 /// Buka `path` tanpa mengikuti link. `access` tambahan selain baca atribut.
@@ -203,6 +245,14 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
             path.display()
         )));
     }
+    if !want_dir && info.nNumberOfLinks != 1 {
+        // Hardlink ke berkas di luar folder: izin warisan atau penulisan bisa
+        // mengenai berkas target.
+        return Err(denied(format!(
+            "{} memiliki hardlink lain; hapus secara manual lalu ulangi",
+            path.display()
+        )));
+    }
     if (attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0) != want_dir {
         return Err(denied(format!(
             "{} bukan {}",
@@ -245,6 +295,7 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
 /// Folder yang sudah dibuat/dibuka dan diverifikasi, belum diberi DACL.
 struct OpenDir {
     handle: Handle,
+    /// DACL akhir folder ini.
     sd: Sd,
 }
 
@@ -276,12 +327,12 @@ fn open_dir(path: &Path, sddl: &str) -> io::Result<OpenDir> {
 }
 
 /// Pasang DACL terlindung lewat handle (tidak pernah lewat path).
-fn apply_dacl(d: &OpenDir) -> io::Result<()> {
-    let dacl = d.sd.dacl()?;
-    // SAFETY: handle valid dengan WRITE_DAC; `dacl` hidup selama `d.sd`.
+fn apply_dacl(h: &Handle, sd: &Sd) -> io::Result<()> {
+    let dacl = sd.dacl()?;
+    // SAFETY: handle valid dengan WRITE_DAC; `dacl` hidup selama `sd`.
     let rc = unsafe {
         SetSecurityInfo(
-            d.handle.0,
+            h.0,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             None,
@@ -316,17 +367,21 @@ fn verify_entries(dir: &Path, skip: &[&str]) -> io::Result<()> {
 /// admin sebelum menyentuh berkas di sana. Tahan nilai kembaliannya sampai
 /// perintah selesai.
 pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
-    // Urutan: tiap folder dibuka/dibuat, diverifikasi, lalu langsung diberi
-    // DACL terlindung lewat handle. Baru setelah tidak ada lagi pengguna biasa
-    // yang bisa menambah entri, semua isi yang sudah ada diperiksa (entri
-    // tanaman lama ditolak, tidak sekadar diberi izin baru).
+    // Urutan:
+    // 1. Tiap folder dibuka/dibuat dan diverifikasi, lalu dikunci dengan DACL
+    //    tahap pertama (admin saja, tanpa warisan): pengguna biasa tidak bisa
+    //    lagi menambah entri, dan belum ada izin yang dirambatkan ke isi lama.
+    // 2. Semua isi yang sudah ada diperiksa (pemilik, link, hardlink); entri
+    //    tanaman lama ditolak.
+    // 3. Baru DACL akhir (dengan warisan) dipasang.
+    let lockdown = Sd::from_sddl(LOCKDOWN_SDDL)?;
     let data = open_dir(&p.data_dir, DATA_SDDL)?;
-    apply_dacl(&data)?;
+    apply_dacl(&data.handle, &lockdown)?;
     let backups = open_dir(&p.backup_dir, BACKUP_SDDL)?;
-    apply_dacl(&backups)?;
+    apply_dacl(&backups.handle, &lockdown)?;
     let guard_dir = p.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
     let guard = open_dir(&guard_dir, GUARD_SDDL)?;
-    apply_dacl(&guard)?;
+    apply_dacl(&guard.handle, &lockdown)?;
 
     let backup_name = p
         .backup_dir
@@ -338,24 +393,32 @@ pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
         &[backup_name.as_str(), micstudio_apo::ffi::GUARD_DIR],
     )?;
     verify_entries(&p.backup_dir, &[])?;
-    // Isi `guard` boleh milik LOCAL SERVICE (ditulis APO); cukup bukan link.
+    // Isi `guard` boleh milik LOCAL SERVICE (ditulis APO); cukup bukan link
+    // dan bukan hardlink.
     for e in std::fs::read_dir(&guard_dir)? {
         let path = e?.path();
         let h = open_nofollow(&path, 0, false)?;
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: handle valid; `info` keluaran.
         unsafe { GetFileInformationByHandle(h.0, &mut info) }.map_err(io::Error::other)?;
-        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+            || info.nNumberOfLinks != 1
+        {
             return Err(denied(format!(
-                "{} adalah link/junction; hapus secara manual lalu ulangi",
+                "{} adalah link, hardlink, atau folder; hapus secara manual lalu ulangi",
                 path.display()
             )));
         }
     }
 
+    apply_dacl(&data.handle, &data.sd)?;
+    apply_dacl(&backups.handle, &backups.sd)?;
+    apply_dacl(&guard.handle, &guard.sd)?;
     // Handle penanda tidak ditahan: pelepas menghapus folder itu.
     drop(guard);
     Ok(DataDirLock {
-        _handles: vec![data.handle, backups.handle],
+        handles: vec![data.handle, backups.handle],
+        dirs: vec![p.data_dir.clone(), p.backup_dir.clone()],
     })
 }
