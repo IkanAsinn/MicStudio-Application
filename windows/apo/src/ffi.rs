@@ -96,7 +96,12 @@ impl MsApo {
         let effects = effects && allowed && channels == 1;
         processor.set_effects_enabled(effects);
         processor.reset();
-        let latency_frames = processor.latency() as u32;
+        // Fail-open dan multikanal disalin langsung (tanpa tunda), jadi latensinya 0.
+        let latency_frames = if allowed && channels == 1 {
+            processor.latency() as u32
+        } else {
+            0
+        };
         let (tx, rx) = exchange::channel(compiled);
         Some(Self {
             rt: UnsafeCell::new(Some(RtState { processor, rx })),
@@ -117,7 +122,9 @@ impl MsApo {
     /// `input`/`output` valid untuk `frames * channels` float.
     unsafe fn process_raw(&self, input: *const f32, output: *mut f32, frames: u32) -> i32 {
         let n = frames as usize * self.channels as usize;
-        if self.poisoned.load(Ordering::Relaxed) || self.channels != 1 {
+        // Fail-open (konfigurasi hilang/rusak atau penanda inisialisasi):
+        // salin apa adanya, tanpa tunda dan tanpa melewati rantai.
+        if !self.effects_allowed || self.poisoned.load(Ordering::Relaxed) || self.channels != 1 {
             // SAFETY: kontrak fungsi; `copy` aman untuk wilayah yang tumpang tindih.
             unsafe { std::ptr::copy(input, output, n) };
             return MSAPO_PASSTHROUGH;
@@ -414,9 +421,10 @@ mod tests {
             let input: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
             let mut out = vec![0.0f32; 4800];
             let r = unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 4800) };
-            assert_eq!(r, MSAPO_OK);
-            let d = a.latency_frames as usize;
-            assert_eq!(&out[d..], &input[..4800 - d]);
+            assert_eq!(r, MSAPO_PASSTHROUGH);
+            assert_eq!(a.latency_frames, 0);
+            // Benar-benar apa adanya: tanpa tunda, identik bit-per-bit.
+            assert_eq!(out, input);
         }
     }
 
