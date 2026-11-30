@@ -12,6 +12,8 @@ Sebelum DLL Mic Studio dipasang, pastikan sebuah APO pihak ketiga bisa memproses
 - Tamu: Windows 11 dengan UEFI, Secure Boot, dan vTPM.
 - Cloud III diteruskan lewat USB passthrough (controller USB 3.2).
 - Kartu suara virtual VMware tetap ada (`High Definition Audio Device`) untuk mendengar hasil rekaman.
+- Equalizer APO 1.4.2, dipasang dengan pengaturan default. *Troubleshooting options* tidak dicentang.
+- Menurut Device Selector, APO terpasang di **Microphone (HyperX Cloud III)** dan juga di **Headphones (HyperX Cloud III)**, yaitu endpoint playback. Endpoint playback tidak diekspor, jadi nilai yang ditulis di sana tidak tercatat. Untuk riset ini tidak masalah, karena Mic Studio hanya memakai endpoint capture.
 
 ## Hasil
 
@@ -34,7 +36,6 @@ Perubahan lain di bagian `Properties` (format 48 kHz/16 kHz) kemungkinan besar a
 ## Belum diketahui
 
 - Izin dan pemilik key `FxProperties` sebelum dan sesudah pemasangan. Ekspor `.reg` tidak memuat ACL. Perintah: `Get-Acl … | Format-List Owner, AccessToString`.
-- Pilihan di *Troubleshooting options* pada Configurator, termasuk apakah ada opsi EFX.
 - Apakah SFX tetap berlaku di Discord, Teams, Zoom, dan browser, terutama aplikasi yang membuka mic dalam mode RAW atau Communications.
 - Apakah `,7` (EFX) bisa dipakai di endpoint ini.
 
