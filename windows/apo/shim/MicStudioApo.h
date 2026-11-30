@@ -16,6 +16,9 @@
 #include <audioenginebaseapo.h>
 #include <baseaudioprocessingobject.h>  // Windows SDK; terbukti terkompilasi di CI windows-latest.
 #include <audioengineextensionapo.h>
+#include <mmdeviceapi.h>
+
+#include <string>
 
 #include "clsid.h"
 #include "micstudio_apo.h"
@@ -73,4 +76,7 @@ private:
     UINT32 m_sampleRate = 0;
     // Frame diam berturut-turut yang sudah dialirkan lewat rantai (APOProcess).
     UINT32 m_silentFrames = 0;
+    // Id endpoint (UTF-8) dari APOInitSystemEffects2, diisi di Initialize.
+    // Kosong = tidak diketahui; msapo_open lalu menolak dan audio disalin.
+    std::string m_endpointUtf8;
 };

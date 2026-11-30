@@ -1,0 +1,3 @@
+# Ekspor registry Windows (UTF-16): jangan diubah EOL-nya.
+*.reg binary
+docs/research/fase4/*.txt binary

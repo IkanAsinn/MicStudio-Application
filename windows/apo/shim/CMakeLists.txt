@@ -9,6 +9,10 @@ set(RUST_PROFILE "release" CACHE STRING "Profil cargo (release/debug)")
 set(RUST_LIB "${CMAKE_SOURCE_DIR}/../../../target/${RUST_PROFILE}/micstudio_apo.lib")
 
 add_library(MicStudioApo SHARED MicStudioApo.cpp dllmain.cpp MicStudioApo.def)
+# CRT statis (/MT), sama dengan pustaka Rust (.cargo/config.toml,
+# +crt-static). Rust selalu memakai CRT rilis (libcmt), juga di profil debug,
+# jadi varian Debug (/MTd) tidak dipakai. DLL tidak butuh vcruntime140.dll.
+set_property(TARGET MicStudioApo PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_compile_definitions(MicStudioApo PRIVATE UNICODE _UNICODE)
 # CLSID mengikuti profil pustaka Rust (bukan konfigurasi C++), agar sama
 # dengan aplikasi yang dibangun dengan profil cargo yang sama.

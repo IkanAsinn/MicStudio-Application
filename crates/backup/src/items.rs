@@ -91,7 +91,7 @@ pub struct ApoRegistration {
 pub struct RegistryValue {
     /// Nama nilai di bawah key FxProperties endpoint, mis. "{GUID},N".
     pub name: String,
-    /// "string", "dword", atau "binary_hex".
+    /// "string", "multi_sz" (entri dipisah `;`), "dword", atau "binary_hex".
     pub kind: String,
     pub data: String,
 }
@@ -186,6 +186,11 @@ pub fn validate_item(kind: ItemKind, data: &[u8]) -> Result<(), InvalidItem> {
                 }
                 let ok = match v.kind.as_str() {
                     "string" => v.data.len() <= 1024 && !v.data.chars().any(char::is_control),
+                    "multi_sz" => {
+                        v.data.len() <= 1024
+                            && !v.data.chars().any(char::is_control)
+                            && v.data.split(';').all(|e| !e.is_empty())
+                    }
                     "dword" => v.data.parse::<u32>().is_ok(),
                     "binary_hex" => {
                         v.data.len() <= 8192
@@ -322,6 +327,14 @@ mod tests {
         .is_err());
         let bad_reg = br#"{"format":"micstudio-apo-registration","version":1,"endpoint_id":"x","values":[{"name":"a","kind":"exe","data":"calc"}]}"#;
         assert!(validate_item(ItemKind::ApoRegistration, bad_reg).is_err());
+        let multi = |d: &str| {
+            format!(
+                r#"{{"format":"micstudio-apo-registration","version":1,"endpoint_id":"x","values":[{{"name":"a","kind":"multi_sz","data":"{d}"}}]}}"#
+            )
+        };
+        assert!(validate_item(ItemKind::ApoRegistration, multi("{a};{b}").as_bytes()).is_ok());
+        assert!(validate_item(ItemKind::ApoRegistration, multi("{a};;{b}").as_bytes()).is_err());
+        assert!(validate_item(ItemKind::ApoRegistration, multi("").as_bytes()).is_err());
     }
 
     #[test]

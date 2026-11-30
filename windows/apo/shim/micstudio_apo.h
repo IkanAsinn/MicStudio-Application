@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define MSAPO_ABI_VERSION 1u
+#define MSAPO_ABI_VERSION 2u
 #define MSAPO_OK 0
 #define MSAPO_PASSTHROUGH 1
 #define MSAPO_E_INVALID (-1)
@@ -20,7 +20,10 @@ uint32_t msapo_abi_version(void);
 // 1 = pustaka Rust dibangun dengan profil debug (CLSID debug), 0 = rilis.
 int32_t msapo_is_debug_clsid(void);
 // dir_utf8: folder data (UTF-8), mis. "C:\\ProgramData\\MicStudio".
-MsApo* msapo_open(uint32_t sample_rate, uint32_t channels, const uint8_t* dir_utf8, size_t dir_len);
+// endpoint_utf8: id endpoint dari IMMDevice::GetId (UTF-8). Null bila bukan
+// endpoint yang tercatat di install.json; shim lalu menyalin audio apa adanya.
+MsApo* msapo_open(uint32_t sample_rate, uint32_t channels, const uint8_t* dir_utf8, size_t dir_len,
+                  const uint8_t* endpoint_utf8, size_t endpoint_len);
 MsApo* msapo_create(uint32_t sample_rate, uint32_t channels, const uint8_t* config, size_t len);
 void msapo_close(MsApo* h, int32_t clean);
 // Thread audio: tanpa alokasi, tanpa lock. input == output diizinkan.

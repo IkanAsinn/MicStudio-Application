@@ -6,13 +6,13 @@ Ringkasan teknis. Rencana lengkap, alasan, dan risiko ada di [`docs/PLAN.md`](do
 
 ```
 mic Cloud III -> audiodg.exe
-                 └─ EFX endpoint (capture) : MicStudioApo.dll
+                 └─ SFX (capture, mode Default) : MicStudioApo.dll
                       shim COM C++  ──C ABI──>  micstudio-apo (Rust, staticlib)
                                                   └─ dsp-core::Processor
                  -> Discord / Teams / Zoom / browser
 ```
 
-APO berjalan di `audiodg.exe` mode user (tanpa driver kernel, tanpa virtual cable). APO membaca konfigurasi sendiri dari `%ProgramData%\MicStudio\active.json` saat `LockForProcess`, jadi tidak bergantung pada aplikasi pengendali saat boot.
+APO dipasang sebagai SFX (`{d04e05a6-…},5`) di endpoint mic Cloud III, bukan EFX; alasannya hasil riset Fase 4 (DECISIONS D26). APO hanya memproses audio di endpoint yang tercatat di `install.json`; di endpoint lain audio disalin apa adanya (D27). APO berjalan di `audiodg.exe` mode user (tanpa driver kernel, tanpa virtual cable). APO membaca konfigurasi sendiri dari `%ProgramData%\MicStudio\active.json` saat `LockForProcess`, jadi tidak bergantung pada aplikasi pengendali saat boot.
 
 ## Rantai DSP (`crates/dsp-core`)
 

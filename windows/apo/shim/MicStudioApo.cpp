@@ -7,6 +7,7 @@
 #include <new>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <string>
 
 namespace {
@@ -14,6 +15,39 @@ namespace {
 // aplikasi (windows/app/src/paths.rs), jadi keduanya selalu sepakat; tidak
 // dari variabel lingkungan. Gagal = false, dan APO menyalin audio apa adanya.
 // https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath
+bool WideToUtf8(const wchar_t* w, std::string& out) {
+    if (!w) return false;
+    try {
+        const int len = static_cast<int>(wcslen(w));
+        if (len == 0 || len > 1024) return false;
+        int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, len, nullptr, 0, nullptr, nullptr);
+        if (n <= 0) return false;
+        out.assign(static_cast<size_t>(n), '\0');
+        return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, len, out.data(), n, nullptr, nullptr) == n;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Id endpoint tempat APO dimuat. Menurut dokumentasi APOInitSystemEffects2,
+// item terakhir pDeviceCollection adalah IMMDevice endpoint. Gagal = false.
+// https://learn.microsoft.com/windows/win32/api/audioenginebaseapo/ns-audioenginebaseapo-apoinitsystemeffects2
+bool EndpointIdUtf8(UINT32 cbDataSize, const BYTE* pbyData, std::string& out) {
+    if (!pbyData || cbDataSize != sizeof(APOInitSystemEffects2)) return false;
+    const auto* init = reinterpret_cast<const APOInitSystemEffects2*>(pbyData);
+    if (init->APOInit.cbSize != sizeof(APOInitSystemEffects2) || !init->pDeviceCollection) return false;
+    UINT count = 0;
+    if (FAILED(init->pDeviceCollection->GetCount(&count)) || count == 0) return false;
+    IMMDevice* dev = nullptr;
+    if (FAILED(init->pDeviceCollection->Item(count - 1, &dev)) || !dev) return false;
+    LPWSTR id = nullptr;
+    const HRESULT hr = dev->GetId(&id);
+    dev->Release();
+    bool ok = SUCCEEDED(hr) && WideToUtf8(id, out);
+    CoTaskMemFree(id);
+    return ok;
+}
+
 bool DataDirUtf8(std::string& out) {
     PWSTR wide = nullptr;
     HRESULT hr = SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_DEFAULT, nullptr, &wide);
@@ -51,8 +85,11 @@ constexpr UINT32 kSilenceFlushFrames = kRate / 10;
 const CRegAPOProperties<1> CMicStudioApo::sm_RegProperties(
     CLSID_MicStudioApo, MICSTUDIO_APO_FRIENDLY_NAME, L"Hak cipta pemilik repo",
     1, 0, __uuidof(IAudioProcessingObject),
-    // TODO(windows): periksa flag yang tepat untuk EFX capture (contoh SwapAPO memakai
-    // APO_FLAG_DEFAULT). https://learn.microsoft.com/windows/win32/api/audioenginebaseapo/ne-audioenginebaseapo-apo_flag
+    // Flag 0xF: format masuk dan keluar sama, proses di tempat. Nilai ini juga
+    // ditulis pemasang ke AudioEngine\AudioProcessingObjects (APO_FLAGS di
+    // windows/app/src/win/platform.rs; dicek tes apo_registry_matches_shim).
+    // Equalizer APO memakai 0xD karena bisa mengubah jumlah kanal.
+    // https://learn.microsoft.com/windows/win32/api/audioenginebaseapo/ne-audioenginebaseapo-apo_flag
     static_cast<APO_FLAG>(APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | APO_FLAG_FRAMESPERSECOND_MUST_MATCH |
                           APO_FLAG_BITSPERSAMPLE_MUST_MATCH | APO_FLAG_INPLACE));
 
@@ -98,9 +135,12 @@ STDMETHODIMP CMicStudioApo::QueryInterface(REFIID riid, void** ppv) {
 STDMETHODIMP CMicStudioApo::Initialize(UINT32 cbDataSize, BYTE* pbyData) {
     // Tolak DLL Rust dengan ABI lain: lebih aman tidak dimuat sama sekali.
     if (msapo_abi_version() != MSAPO_ABI_VERSION) return E_FAIL;
-    // TODO(windows): APOInitSystemEffects2 (pbyData) memberi IMMDevice endpoint;
-    // pastikan efek hanya aktif untuk endpoint mic Cloud 3 yang didaftarkan.
-    // https://learn.microsoft.com/windows/win32/api/audioengineextensionapo/ns-audioengineextensionapo-apoinitsystemeffects2
+    // Catat endpoint tempat APO dimuat. Pengguna biasa bisa menulis CLSID kita
+    // ke FxProperties endpoint lain (riset Fase 4); msapo_open membandingkan
+    // id ini dengan install.json dan menolak endpoint lain (audio disalin).
+    // Gagal membaca id = tetap lanjut tanpa efek (fail-open), bukan E_FAIL.
+    m_endpointUtf8.clear();
+    if (!EndpointIdUtf8(cbDataSize, pbyData, m_endpointUtf8)) m_endpointUtf8.clear();
     return CBaseAudioProcessingObject::Initialize(cbDataSize, pbyData);
 }
 
@@ -141,9 +181,10 @@ STDMETHODIMP CMicStudioApo::LockForProcess(UINT32 nIn, APO_CONNECTION_DESCRIPTOR
         m_silentFrames = 0;
         // std::string dialokasikan di sini, bukan di thread audio.
         std::string dir;
-        if (DataDirUtf8(dir)) {
+        if (!m_endpointUtf8.empty() && DataDirUtf8(dir)) {
             m_rust = msapo_open(m_sampleRate, m_channels, reinterpret_cast<const uint8_t*>(dir.data()),
-                                dir.size());
+                                dir.size(), reinterpret_cast<const uint8_t*>(m_endpointUtf8.data()),
+                                m_endpointUtf8.size());
         }
     }
     return S_OK;
