@@ -5,7 +5,7 @@
 
 use std::io;
 
-use micstudio_apo::ffi::{ACTIVE_FILE, GUARD_FILE};
+use micstudio_apo::ffi::{guard_path, ACTIVE_FILE, GUARD_DIR};
 use micstudio_apo::init_guard::{FileMarker, InitGuard};
 
 use crate::install::{InstallState, Paths, Platform, FX_ENDPOINT_EFFECT_CLSID, INSTALL_STATE_FILE};
@@ -23,6 +23,9 @@ pub enum Issue {
     ComServerMissing,
     /// Penanda inisialisasi mematikan APO setelah kegagalan berulang.
     ApoDisabledByGuard,
+    /// Folder penanda (`guard`) tidak ada: APO tidak bisa menulis penanda
+    /// dan selalu bypass. Perbaiki dengan `--install`.
+    GuardDirMissing,
     /// `active.json` tidak ada atau rusak: APO berjalan bypass.
     ActiveConfigInvalid(String),
 }
@@ -56,9 +59,11 @@ pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>>
         issues.push(Issue::ComServerMissing);
     }
     let guard = InitGuard::new(FileMarker {
-        path: paths.data_dir.join(GUARD_FILE),
+        path: guard_path(&paths.data_dir),
     });
-    if guard.is_disabled() {
+    if !paths.data_dir.join(GUARD_DIR).is_dir() {
+        issues.push(Issue::GuardDirMissing);
+    } else if guard.is_disabled() {
         issues.push(Issue::ApoDisabledByGuard);
     }
     let active = preset::fsio::read_limited(
@@ -110,10 +115,14 @@ mod tests {
 
         // Update driver menghapus nilai FxProperties.
         p.reg.retain(|k, _| !k.contains(FX_ENDPOINT_EFFECT_CLSID));
-        std::fs::write(paths.data_dir.join(GUARD_FILE), b"{rusak").unwrap();
+        std::fs::write(guard_path(&paths.data_dir), b"{rusak").unwrap();
         let issues = check(&p, &paths).unwrap();
         assert!(issues.contains(&Issue::RegistrationMissing("ep1".into())));
         assert!(issues.contains(&Issue::ApoDisabledByGuard));
+
+        std::fs::remove_file(guard_path(&paths.data_dir)).unwrap();
+        std::fs::remove_dir(paths.data_dir.join(GUARD_DIR)).unwrap();
+        assert!(check(&p, &paths).unwrap().contains(&Issue::GuardDirMissing));
 
         p.endpoints.clear();
         assert!(check(&p, &paths)

@@ -130,9 +130,9 @@ impl<M: MarkerStore> InitGuard<M> {
     }
 }
 
-/// Penanda di berkas (Windows: `ProgramData\MicStudio\apo-guard.json`).
-/// TODO(windows): `audiodg.exe` berjalan sebagai LOCAL SERVICE; installer
-/// harus memberi hak tulis hanya ke berkas ini (bukan seluruh folder).
+/// Penanda di berkas (Windows: `ProgramData\MicStudio\guard\apo-guard.json`).
+/// `audiodg.exe` berjalan sebagai LOCAL SERVICE; hanya folder `guard` yang
+/// boleh ditulisinya (izin dipasang pemasang, `windows/app/src/win/secure_dir.rs`).
 /// Lihat https://learn.microsoft.com/windows-hardware/drivers/audio/audio-processing-object-architecture
 pub struct FileMarker {
     pub path: std::path::PathBuf,

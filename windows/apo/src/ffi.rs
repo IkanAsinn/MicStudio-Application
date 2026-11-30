@@ -37,6 +37,16 @@ pub const MSAPO_E_PANIC: i32 = -2;
 
 pub const ACTIVE_FILE: &str = "active.json";
 pub const GUARD_FILE: &str = "apo-guard.json";
+/// Subfolder penanda inisialisasi. Hanya folder ini yang boleh ditulisi
+/// `audiodg.exe` (LOCAL SERVICE); sisanya hanya-baca baginya. Dibuat oleh
+/// pemasang; APO tidak pernah membuat folder. Bila tidak ada, penanda tidak
+/// bisa ditulis dan APO bypass (fail-open).
+pub const GUARD_DIR: &str = "guard";
+
+/// Lokasi penanda inisialisasi di folder data.
+pub fn guard_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(GUARD_DIR).join(GUARD_FILE)
+}
 
 /// State milik thread audio.
 struct RtState {
@@ -234,7 +244,7 @@ pub unsafe extern "C" fn msapo_open(
         };
         let (config, guard, guard_path) = match &dir {
             Some(d) => {
-                let gp = d.join(GUARD_FILE);
+                let gp = guard_path(d);
                 let g = InitGuard::new(FileMarker { path: gp.clone() }).begin();
                 (
                     read_opt(&d.join(ACTIVE_FILE), preset::settings::MAX_ACTIVE_BYTES),
@@ -497,6 +507,13 @@ mod tests {
         std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
         let ds = d.to_str().unwrap();
         unsafe {
+            // Folder penanda belum ada (pemasang belum membuatnya): penanda tidak
+            // bisa ditulis, jadi bypass. APO tidak membuat folder sendiri.
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len());
+            assert!(!(*h).effects_allowed);
+            msapo_close(h, 1);
+            assert!(!d.join(GUARD_DIR).exists());
+            std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
             // Tiga sesi crash (tanpa close bersih) lalu APO bypass.
             for _ in 0..crate::init_guard::MAX_PENDING {
                 let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len());
@@ -508,7 +525,7 @@ mod tests {
             msapo_close(h, 1);
             // Pengguna menekan Perbaiki.
             InitGuard::new(FileMarker {
-                path: d.join(GUARD_FILE),
+                path: guard_path(&d),
             })
             .reset_by_user()
             .unwrap();

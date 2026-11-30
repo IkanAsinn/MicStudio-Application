@@ -47,7 +47,7 @@ Mono, 48 kHz, frame 10 ms (480 sampel):
 
 ## Data di disk
 
-`%ProgramData%\MicStudio\`: `active.json` (dibaca APO), `apo-guard.json` (penanda inisialisasi), `install.json` (catatan pemasang), `settings.json`, `backups\*.mss`. Tidak ada audio yang ditulis ke disk atau dikirim ke jaringan; tanpa telemetri.
+`%ProgramData%\MicStudio\`: `active.json` (dibaca APO), `guard\apo-guard.json` (penanda inisialisasi; satu-satunya folder yang ditulisi APO), `install.json` (catatan pemasang), `settings.json`, `backups\*.mss`. Tidak ada audio yang ditulis ke disk atau dikirim ke jaringan; tanpa telemetri.
 
 ## Pemasangan
 

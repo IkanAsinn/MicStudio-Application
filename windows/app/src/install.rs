@@ -367,17 +367,30 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
         }
     }
 
-    for f in [
-        INSTALL_STATE_FILE,
-        micstudio_apo::ffi::ACTIVE_FILE,
-        micstudio_apo::ffi::GUARD_FILE,
+    let guard = format!(
+        "{}/{}",
+        micstudio_apo::ffi::GUARD_DIR,
+        micstudio_apo::ffi::GUARD_FILE
+    );
+    for (f, path) in [
+        (
+            INSTALL_STATE_FILE.to_string(),
+            ctx.paths.data_dir.join(INSTALL_STATE_FILE),
+        ),
+        (
+            micstudio_apo::ffi::ACTIVE_FILE.to_string(),
+            ctx.paths.data_dir.join(micstudio_apo::ffi::ACTIVE_FILE),
+        ),
+        (guard, micstudio_apo::ffi::guard_path(&ctx.paths.data_dir)),
     ] {
-        match std::fs::remove_file(ctx.paths.data_dir.join(f)) {
-            Ok(()) => report.files_removed.push(f.into()),
+        match std::fs::remove_file(path) {
+            Ok(()) => report.files_removed.push(f),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
     }
+    // Folder penanda dihapus bila kosong; folder data dipertahankan (cadangan).
+    let _ = std::fs::remove_dir(ctx.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR));
     Ok(report)
 }
 
@@ -458,6 +471,10 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
     // 3. Langkah yang mengubah sistem; gagal = rollback.
     let steps = |ctx: &mut Context<'_, P, S, St>| -> Result<(), (&'static str, String)> {
         std::fs::create_dir_all(&ctx.paths.data_dir).map_err(|e| ("folder data", e.to_string()))?;
+        // Folder penanda inisialisasi (satu-satunya yang ditulisi APO). Di
+        // Windows sudah dibuat dengan DACL-nya oleh `win::secure_dir::prepare`.
+        std::fs::create_dir_all(ctx.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR))
+            .map_err(|e| ("folder penanda", e.to_string()))?;
         let st = InstallState {
             format: INSTALL_FORMAT.into(),
             version: 1,

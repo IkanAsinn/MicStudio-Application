@@ -4,7 +4,7 @@ use std::error::Error;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use backup::{BackupStore, DirStorage, FolderState};
-use micstudio_apo::ffi::GUARD_FILE;
+use micstudio_apo::ffi::guard_path;
 use micstudio_apo::init_guard::{FileMarker, InitGuard};
 
 use super::platform::WinPlatform;
@@ -36,8 +36,7 @@ fn store(p: &Paths) -> Result<BackupStore<DirStorage>, Box<dyn Error>> {
 pub fn uninstall() -> R {
     let p = paths()?;
     // Jangan menghapus berkas di folder yang bisa dikendalikan pengguna biasa.
-    super::secure_dir::check_trusted(&p.data_dir)?;
-    super::secure_dir::check_trusted(&p.backup_dir)?;
+    let _lock = super::secure_dir::prepare(&p)?;
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
     let mut state = FolderState::new(&p.data_dir)?;
@@ -62,7 +61,7 @@ pub fn install(endpoint: Option<&str>) -> R {
         return Err(format!("DLL APO tidak ada: {}", p.dll.display()).into());
     }
     // Folder data: tolak bila milik non-admin atau junction, lalu kunci DACL-nya.
-    super::secure_dir::prepare(&p)?;
+    let _lock = super::secure_dir::prepare(&p)?;
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
     let mut state = FolderState::new(&p.data_dir)?;
@@ -82,8 +81,7 @@ pub fn install(endpoint: Option<&str>) -> R {
 
 pub fn restore_last_good() -> R {
     let p = paths()?;
-    super::secure_dir::check_trusted(&p.data_dir)?;
-    super::secure_dir::check_trusted(&p.backup_dir)?;
+    let _lock = super::secure_dir::prepare(&p)?;
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
     let mut state = FolderState::new(&p.data_dir)?;
@@ -107,10 +105,9 @@ pub fn restore_last_good() -> R {
 
 pub fn repair() -> R {
     let p = paths()?;
-    super::secure_dir::check_trusted(&p.data_dir)?;
-    super::secure_dir::check_trusted(&p.backup_dir)?;
+    let _lock = super::secure_dir::prepare(&p)?;
     InitGuard::new(FileMarker {
-        path: p.data_dir.join(GUARD_FILE),
+        path: guard_path(&p.data_dir),
     })
     .reset_by_user()?;
     println!("Penanda inisialisasi direset. Cabut-pasang headset untuk memuat ulang APO.");
@@ -125,7 +122,7 @@ pub fn status() -> R {
         println!("{} | {} | {:?}", e.friendly_name, e.id, fx);
     }
     let disabled = InitGuard::new(FileMarker {
-        path: p.data_dir.join(GUARD_FILE),
+        path: guard_path(&p.data_dir),
     })
     .is_disabled();
     println!("APO dinonaktifkan otomatis: {disabled}");
