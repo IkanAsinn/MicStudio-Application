@@ -123,7 +123,11 @@ void ApoTrace(const char* fmt, ...) {
     CoTaskMemFree(base);
     if (pn <= 0) return;
     // Folder `guard` dibuat pemasang; tidak dibuat di sini. Link tidak diikuti.
-    HANDLE f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+    // Build rilis hanya menulis bila berkas log sudah ada (diaktifkan admin
+    // dengan membuat berkas kosong; pelepas menghapusnya bersama folder
+    // `guard`). Build debug selalu menulis.
+    constexpr DWORD kDisposition = MICSTUDIO_SHIM_DEBUG_CLSID ? OPEN_ALWAYS : OPEN_EXISTING;
+    HANDLE f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, kDisposition,
                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     LARGE_INTEGER size = {};

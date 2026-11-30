@@ -60,6 +60,17 @@ Hasil sejauh ini ada di `docs/research/fase4/equalizer-apo-vm.md`. VM: VMware Wo
 4. Aktifkan blok **satu per satu**, masing-masing beberapa hari: EQ, lalu gate, lalu noise suppression (lalu kompresor/limiter).
 5. Matikan noise suppression/AGC di Discord dan Teams agar tidak diproses dua kali.
 
+## Log diagnosis APO
+
+Build rilis tidak menulis `apo-trace.log` kecuali diaktifkan (D39). Dari PowerShell admin, setelah `--install`:
+
+```powershell
+New-Item -ItemType File "C:\ProgramData\MicStudio\guard\apo-trace.log"    # aktifkan
+Remove-Item "C:\ProgramData\MicStudio\guard\apo-trace.log"                # matikan
+```
+
+Log mulai terisi saat APO berikutnya dibuat (aplikasi membuka mic atau setelah restart Audiosrv). `--uninstall` menghapusnya. Build debug selalu menulis log.
+
 ## Jika audio mati
 
 Ikuti "Risiko dan pemulihan" di `docs/PLAN.md`: saklar Efek Mati, `Restart-Service audiosrv -Force`, `MicStudio.exe --uninstall`, impor cadangan registry, System Restore.

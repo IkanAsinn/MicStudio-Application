@@ -29,7 +29,8 @@ extern LONG g_locks;
 
 // Log diagnosis `<ProgramData>\MicStudio\guard\apo-trace.log` (DECISIONS D32):
 // satu baris per panggilan Windows ke APO (bukan thread audio), tanpa data
-// audio, maksimal 64 KiB. Gagal menulis diabaikan. BELUM DIUJI DI WINDOWS.
+// audio, maksimal 64 KiB. Gagal menulis diabaikan. Build rilis hanya menulis
+// bila berkas sudah ada (D39); build debug selalu. BELUM DIUJI DI WINDOWS.
 void ApoTrace(const char* fmt, ...);
 
 class CMicStudioApo
