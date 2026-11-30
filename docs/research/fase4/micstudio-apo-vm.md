@@ -188,3 +188,19 @@ Nilai-nilai ini ditulis Windows sendiri, bukan pemasang. Arti GUID dan propertin
 Percobaan ulang (tanpa revert snapshot): `--uninstall` + restart Audiosrv mengembalikan pilihan ke **Voice Clarity** (pelepasan memulihkan pilihan pengguna). Lalu `--install` + restart Audiosrv: suara **langsung terdeteksi** di Voice Recorder dan meter `mmsys.cpl`, log menunjukkan siklus normal sampai `LockForProcess S_OK … rust=aktif`. Mic diam **tidak terulang**. Penyebab kejadian pertama belum diketahui: mungkin transisi pertama dari Voice Clarity ke efek perangkat pada endpoint yang belum pernah punya efek perangkat (`{c876062a-…},3` = `{00D5B26C-…}`), mungkin urutan langkah. Perlu diulang dari snapshot clean (pemasangan pertama) sebelum menyimpulkan; bila terulang, installer perlu menangani transisi ini (mis. restart Audiosrv kedua atau mengikuti cara Settings menulis pilihan).
 
 Percobaan ketiga dari snapshot **clean** (pemasangan pertama, salin exe/DLL dari PowerShell admin, `--install`, restart Audiosrv): Audio enhancements otomatis menjadi Device Default Effects dan suara **langsung masuk** (pemilik repo: "aman"). Mic diam tidak terulang dalam dua percobaan, termasuk pemasangan pertama dari snapshot clean. Kejadian pertama dianggap belum terjelaskan dan tidak bisa direproduksi; kemungkinan terkait urutan langkah saat itu (mis. aplikasi perekam sudah terbuka sebelum restart Audiosrv). Dicatat sebagai risiko untuk soak test Lapisan 2; tidak ada perubahan kode.
+
+## Pemasang menyalin DLL sendiri (D37, 2026-11-30)
+
+Build 55c69f4, dari snapshot clean. `MicStudio.exe` dan `MicStudioApo.dll` di Desktop; tidak ada salinan manual ke Program Files.
+
+- `--install` (PowerShell admin): `DLL disalin: …\Desktop\MicStudioApo.dll -> C:\Program Files\MicStudio\MicStudioApo.dll`, lalu pemasangan normal dalam mode bypass.
+  - `icacls` folder: `SYSTEM:(OI)(CI)(F)`, `Administrators:(OI)(CI)(F)`, `Users:(OI)(CI)(RX)`, tanpa `(I)`: DACL terlindung, persis `PROGRAM_SDDL`.
+  - `icacls` DLL: tiga ACE yang sama, diwarisi `(I)` dari folder.
+  - Pemilik DLL: `BUILTIN\Administrators`.
+  - Isi folder hanya `MicStudioApo.dll`; tidak ada berkas `.new`.
+  - `--status`: `Health check: []`, `Izin DLL: aman`.
+- Restart Audiosrv lalu rekam: suara normal.
+- Mengganti DLL yang sedang dimuat (DLL di Desktop ditambah satu byte, Voice Recorder merekam, `--install` lagi): gagal dengan `… tidak bisa diganti (Access is denied. (0x80070005)); kemungkinan masih dimuat audiodg: …`. DLL lama tetap (ukuran dan waktu sama), tidak ada `.new` tertinggal. Catatan: Windows melaporkan akses ditolak, bukan sharing violation, saat mengganti image yang sedang dimuat; pesan kita tetap menyebut kemungkinan penyebab dan langkahnya.
+- `--uninstall` + restart Audiosrv: registry dipulihkan, COM dicabut, berkas data dihapus; `Test-Path` DLL `True` (sengaja, D37).
+
+Kesimpulan: D37 terbukti di VM untuk pemasangan pertama, penolakan penggantian DLL yang dimuat, dan pelepasan. Belum diuji: pembaruan DLL saat tidak dimuat (jalur `MoveFileExW` berhasil menimpa) dan menjalankan exe langsung dari `Program Files\MicStudio` (jalur "dipakai apa adanya").
