@@ -17,6 +17,8 @@ extern "C" {
 typedef struct MsApo MsApo;
 
 uint32_t msapo_abi_version(void);
+// 1 = pustaka Rust dibangun dengan profil debug (CLSID debug), 0 = rilis.
+int32_t msapo_is_debug_clsid(void);
 // dir_utf8: folder data (UTF-8), mis. "C:\\ProgramData\\MicStudio".
 MsApo* msapo_open(uint32_t sample_rate, uint32_t channels, const uint8_t* dir_utf8, size_t dir_len);
 MsApo* msapo_create(uint32_t sample_rate, uint32_t channels, const uint8_t* config, size_t len);

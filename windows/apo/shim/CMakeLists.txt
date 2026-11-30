@@ -10,6 +10,13 @@ set(RUST_LIB "${CMAKE_SOURCE_DIR}/../../../target/${RUST_PROFILE}/micstudio_apo.
 
 add_library(MicStudioApo SHARED MicStudioApo.cpp dllmain.cpp MicStudioApo.def)
 target_compile_definitions(MicStudioApo PRIVATE UNICODE _UNICODE)
+# CLSID mengikuti profil pustaka Rust (bukan konfigurasi C++), agar sama
+# dengan aplikasi yang dibangun dengan profil cargo yang sama.
+if(RUST_PROFILE STREQUAL "debug")
+  target_compile_definitions(MicStudioApo PRIVATE MICSTUDIO_DEBUG_CLSID)
+elseif(NOT RUST_PROFILE STREQUAL "release")
+  message(FATAL_ERROR "RUST_PROFILE harus release atau debug")
+endif()
 target_compile_options(MicStudioApo PRIVATE /W4 /permissive- /guard:cf /Qspectre /sdl)
 target_link_options(MicStudioApo PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT /CETCOMPAT)
 # Pustaka basis APO dari Windows SDK (nama dipastikan dari daftar pustaka SDK

@@ -35,6 +35,15 @@ mod tests {
     }
 
     #[test]
+    fn cpp_header_follows_rust_profile_not_cpp_config() {
+        let h = include_str!("../shim/clsid.h");
+        assert!(h.contains("#ifdef MICSTUDIO_DEBUG_CLSID"));
+        assert!(!h.contains("#ifdef _DEBUG"));
+        let cmake = include_str!("../shim/CMakeLists.txt");
+        assert!(cmake.contains("MICSTUDIO_DEBUG_CLSID"));
+    }
+
+    #[test]
     fn clsid_matches_cpp_header() {
         let h = include_str!("../shim/clsid.h").to_lowercase();
         for c in [CLSID_RELEASE, CLSID_DEBUG] {

@@ -193,6 +193,14 @@ pub extern "C" fn msapo_abi_version() -> u32 {
     MSAPO_ABI_VERSION
 }
 
+/// 1 bila pustaka ini dibangun dengan profil debug (CLSID debug), 0 untuk
+/// rilis. Shim membandingkannya dengan CLSID yang dikompilasi ke DLL dan
+/// menolak dibuat bila berbeda (lihat `shim/dllmain.cpp`).
+#[no_mangle]
+pub extern "C" fn msapo_is_debug_clsid() -> i32 {
+    i32::from(crate::clsid::current() == crate::clsid::CLSID_DEBUG)
+}
+
 /// Buka APO: baca `active.json` dan penanda inisialisasi di `dir` (UTF-8,
 /// biasanya `C:\ProgramData\MicStudio`). Dipanggil dari LockForProcess.
 /// Mengembalikan null bila format tidak didukung; shim lalu melewatkan audio.

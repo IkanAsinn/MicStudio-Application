@@ -51,6 +51,9 @@ STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
     if (!ppv) return E_POINTER;
     *ppv = nullptr;
     if (clsid != CLSID_MicStudioApo) return CLASS_E_CLASSNOTAVAILABLE;
+    // DLL dan pustaka Rust harus dari profil yang sama; bila tidak, tolak
+    // (audiodg tidak memuat efek, audio tetap mengalir apa adanya).
+    if ((msapo_is_debug_clsid() != 0) != (MICSTUDIO_SHIM_DEBUG_CLSID != 0)) return CLASS_E_CLASSNOTAVAILABLE;
     return g_factory.QueryInterface(riid, ppv);
 }
 
