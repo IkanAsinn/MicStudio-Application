@@ -46,8 +46,8 @@ use windows::Win32::Security::{
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
 
 use super::wide;
@@ -133,14 +133,22 @@ pub struct DataDirLock {
 }
 
 /// Buka `path` tanpa mengikuti link. `access` tambahan selain baca atribut.
-fn open_nofollow(path: &Path, access: u32) -> io::Result<Handle> {
+/// `hold`: handle ditahan (tanpa `FILE_SHARE_DELETE`, sehingga entri tidak
+/// bisa dihapus/diganti selama ditahan). Tanpa `hold`, entri hanya diperiksa
+/// dan penulisan atomik yang sedang berjalan (APO) tidak terganggu.
+fn open_nofollow(path: &Path, access: u32, hold: bool) -> io::Result<Handle> {
+    let share = if hold {
+        FILE_SHARE_READ | FILE_SHARE_WRITE
+    } else {
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    };
     let name = wide(&path.to_string_lossy());
     // SAFETY: nama berakhiran nol; handle dibungkus `Handle`.
     let h = unsafe {
         CreateFileW(
             PCWSTR(name.as_ptr()),
             FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | access,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            share,
             None,
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -149,6 +157,50 @@ fn open_nofollow(path: &Path, access: u32) -> io::Result<Handle> {
     }
     .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))?;
     Ok(Handle(h))
+}
+
+/// Apakah `sid` adalah akun proses ini (perintah admin yang sedang berjalan).
+/// Dibutuhkan bila kebijakan "default owner = object creator" aktif: berkas
+/// yang ditulis admin lalu dimiliki akun admin itu, bukan grup Administrators.
+/// Pada elevasi "over-the-shoulder", akun ini adalah akun admin, bukan
+/// pengguna biasa yang meminta.
+///
+/// # Safety
+/// `sid` harus SID yang valid.
+unsafe fn is_current_user(sid: PSID) -> bool {
+    use windows::Win32::Security::{
+        EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = HANDLE::default();
+    // SAFETY: handle proses semu; token dibungkus `Handle` agar ditutup.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let token = Handle(token);
+    // Buffer selaras u64 untuk TOKEN_USER + SID (maks 68 byte SID).
+    let mut buf = [0u64; 64];
+    let mut len = 0u32;
+    // SAFETY: buffer cukup besar dan selaras; ukuran dalam byte.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            std::mem::size_of_val(&buf) as u32,
+            &mut len,
+        )
+    }
+    .is_ok();
+    if !ok {
+        return false;
+    }
+    // SAFETY: GetTokenInformation mengisi TOKEN_USER di awal buffer; SID-nya
+    // menunjuk ke dalam buffer yang masih hidup.
+    unsafe {
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        EqualSid(user.User.Sid, sid).is_ok()
+    }
 }
 
 /// Periksa handle: bukan reparse point, jenis sesuai, pemilik tepercaya.
@@ -191,7 +243,8 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
         }
         !owner.is_invalid()
             && (IsWellKnownSid(owner, WinBuiltinAdministratorsSid).as_bool()
-                || IsWellKnownSid(owner, WinLocalSystemSid).as_bool())
+                || IsWellKnownSid(owner, WinLocalSystemSid).as_bool()
+                || is_current_user(owner))
     };
     if !trusted {
         return Err(denied(format!(
@@ -202,9 +255,15 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Buat folder dengan izin `sddl` secara atomik, atau verifikasi folder yang
-/// sudah ada dan pasang izinnya lewat handle. Mengembalikan handle folder.
-fn secure_dir(path: &Path, sddl: &str) -> io::Result<Handle> {
+/// Folder yang sudah dibuat/dibuka dan diverifikasi, belum diberi DACL.
+struct OpenDir {
+    handle: Handle,
+    sd: Sd,
+}
+
+/// Buat folder dengan izin `sddl` secara atomik, atau buka folder yang sudah
+/// ada tanpa mengikuti link, lalu verifikasi lewat handle.
+fn open_dir(path: &Path, sddl: &str) -> io::Result<OpenDir> {
     let sd = Sd::from_sddl(sddl)?;
     let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -218,13 +277,18 @@ fn secure_dir(path: &Path, sddl: &str) -> io::Result<Handle> {
         Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => {}
         Err(e) => return Err(io::Error::other(e)),
     }
-    let h = open_nofollow(path, WRITE_DAC.0)?;
-    verify(&h, path, true)?;
-    let dacl = sd.dacl()?;
-    // SAFETY: handle valid dengan WRITE_DAC; `dacl` hidup selama `sd`.
+    let handle = open_nofollow(path, WRITE_DAC.0, true)?;
+    verify(&handle, path, true)?;
+    Ok(OpenDir { handle, sd })
+}
+
+/// Pasang DACL terlindung lewat handle (tidak pernah lewat path).
+fn apply_dacl(d: &OpenDir) -> io::Result<()> {
+    let dacl = d.sd.dacl()?;
+    // SAFETY: handle valid dengan WRITE_DAC; `dacl` hidup selama `d.sd`.
     let rc = unsafe {
         SetSecurityInfo(
-            h.0,
+            d.handle.0,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             None,
@@ -236,7 +300,7 @@ fn secure_dir(path: &Path, sddl: &str) -> io::Result<Handle> {
     if rc.is_err() {
         return Err(io::Error::from_raw_os_error(rc.0 as i32));
     }
-    Ok(h)
+    Ok(())
 }
 
 /// Periksa semua entri langsung di `dir` (kecuali `skip`).
@@ -248,7 +312,7 @@ fn verify_entries(dir: &Path, skip: &[&str]) -> io::Result<()> {
             continue;
         }
         let path = e.path();
-        let h = open_nofollow(&path, 0)?;
+        let h = open_nofollow(&path, 0, false)?;
         let is_dir = std::fs::symlink_metadata(&path)?.is_dir();
         verify(&h, &path, is_dir)?;
     }
@@ -259,11 +323,13 @@ fn verify_entries(dir: &Path, skip: &[&str]) -> io::Result<()> {
 /// admin sebelum menyentuh berkas di sana. Tahan nilai kembaliannya sampai
 /// perintah selesai.
 pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
-    let data = secure_dir(&p.data_dir, DATA_SDDL)?;
-    let backups = secure_dir(&p.backup_dir, BACKUP_SDDL)?;
+    // Urutan: buka/buat dan verifikasi semua folder dan isinya lebih dulu,
+    // baru pasang DACL. Tidak bergantung pada cara Windows mewariskan izin
+    // ke entri lama.
+    let data = open_dir(&p.data_dir, DATA_SDDL)?;
+    let backups = open_dir(&p.backup_dir, BACKUP_SDDL)?;
     let guard_dir = p.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
-    // Handle penanda tidak ditahan: pelepas menghapus folder itu.
-    drop(secure_dir(&guard_dir, GUARD_SDDL)?);
+    let guard = open_dir(&guard_dir, GUARD_SDDL)?;
 
     let backup_name = p
         .backup_dir
@@ -278,7 +344,7 @@ pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
     // Isi `guard` boleh milik LOCAL SERVICE (ditulis APO); cukup bukan link.
     for e in std::fs::read_dir(&guard_dir)? {
         let path = e?.path();
-        let h = open_nofollow(&path, 0)?;
+        let h = open_nofollow(&path, 0, false)?;
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: handle valid; `info` keluaran.
         unsafe { GetFileInformationByHandle(h.0, &mut info) }.map_err(io::Error::other)?;
@@ -289,7 +355,13 @@ pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
             )));
         }
     }
+
+    apply_dacl(&data)?;
+    apply_dacl(&backups)?;
+    apply_dacl(&guard)?;
+    // Handle penanda tidak ditahan: pelepas menghapus folder itu.
+    drop(guard);
     Ok(DataDirLock {
-        _handles: vec![data, backups],
+        _handles: vec![data.handle, backups.handle],
     })
 }

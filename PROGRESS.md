@@ -12,7 +12,7 @@ Terakhir diperbarui: 2026-11-30.
 
 | Gerbang (PLAN.md) | Status | Bukti / keterangan |
 | --- | --- | --- |
-| Semua test, fuzz, dan benchmark deadline hijau di cloud dan CI | **Terverifikasi (Lapisan 0)** | `cargo test --workspace` (144 tes) lolos di Linux dan di CI `windows-latest`; `cargo test --workspace --release`; clippy `-D warnings`; `cargo fmt --check`; miri (`cargo +nightly miri test -p dsp-core --no-default-features --lib exchange`); cargo-fuzz `preset_parse` 2,54 jt run, `settings_parse` 1,81 jt, `backup_container` 5,28 jt, tanpa crash; `cargo bench -p dsp-core --bench deadline`. CI: job `linux`, `miri`, `fuzz`, `windows` di `.github/workflows/ci.yml`. |
+| Semua test, fuzz, dan benchmark deadline hijau di cloud dan CI | **Terverifikasi (Lapisan 0)** | `cargo test --workspace` (146 tes) lolos di Linux dan di CI `windows-latest`; `cargo test --workspace --release`; clippy `-D warnings`; `cargo fmt --check`; miri (`cargo +nightly miri test -p dsp-core --no-default-features --lib exchange`); cargo-fuzz `preset_parse` 2,54 jt run, `settings_parse` 1,81 jt, `backup_container` 5,28 jt, tanpa crash; `cargo bench -p dsp-core --bench deadline`. CI: job `linux`, `miri`, `fuzz`, `windows` di `.github/workflows/ci.yml`. |
 | Harness lolos di runner Windows untuk semua format dan siklus | **Belum** | Yang ada: harness tiruan `crates/harness-stub` (158 skenario lewat C ABI Rust, lolos di Linux dan di runner Windows lewat `cargo test`). Harness yang memuat **DLL COM sungguhan** belum ditulis; shim C++ belum pernah dijalankan. |
 | Installer dan uninstaller lolos uji registry sebelum-sesudah | **Sebagian: logika terverifikasi dengan registry palsu; registry sungguhan belum** | `install::tests::install_then_uninstall_restores_registry_exactly`, `failure_mid_install_rolls_back`, `uninstall_without_install_is_noop`, `foreign_effect_is_never_overwritten`, `exactly_one_endpoint` (Linux + Windows CI, platform palsu). Implementasi registry/COM nyata (`windows/app/src/win/platform.rs`) belum diuji di Windows. |
 | Soak 8 jam dan uji cabut-colok lolos di lingkungan terisolasi | **Belum** (tidak bisa di cloud) | Butuh Windows asli + Cloud III. `win/notify.rs` (IMMNotificationClient) ditulis, belum diuji di Windows. |
@@ -36,7 +36,7 @@ Terakhir diperbarui: 2026-11-30.
 - `backup`: kontainer ber-SHA-256, retensi 10, pre-install terkunci, terakhir-baik, pemulihan diverifikasi utuh sebelum menulis (isi tidak sah = tidak ada yang diubah); penulisan berurutan tanpa rollback, kegagalan sebagian dilaporkan dan snapshot "Sebelum pemulihan" dibuat lebih dulu; disk penuh. Tes 8 + 13 + cargo-fuzz.
 - `dsp-cli`: proses WAV, evaluasi objektif (`docs/EVAL_SYNTHETIC.txt`).
 - `windows/apo` (bagian Rust): C ABI dengan `catch_unwind`, poisoned → salin, null/ukuran liar, multikanal passthrough, CLSID debug ≠ rilis dan sama dengan `shim/clsid.h`, fail-open menyalin tanpa tunda. Tes 12.
-- `windows/app` (logika portabel): pemasang/pelepas, health check, autostart, parser argumen; pelepas untuk endpoint dicabut, snapshot rusak, dan snapshot tertanam; perbaikan pemasangan setengah jadi; nama DLL per profil. Tes 17.
+- `windows/app` (logika portabel): pemasang/pelepas, health check, autostart, parser argumen; pelepas untuk endpoint dicabut, snapshot rusak, dan snapshot tertanam; perbaikan pemasangan setengah jadi; nama DLL per profil; pelepasan darurat registry-saja; folder penanda dibersihkan. Tes 19.
 - `harness-stub`: 158 skenario lolos.
 
 ### Ditulis, belum diuji di Windows

@@ -35,9 +35,23 @@ fn store(p: &Paths) -> Result<BackupStore<DirStorage>, Box<dyn Error>> {
 
 pub fn uninstall() -> R {
     let p = paths()?;
-    // Jangan menghapus berkas di folder yang bisa dikendalikan pengguna biasa.
-    let _lock = super::secure_dir::prepare(&p)?;
     let mut platform = WinPlatform::new()?;
+    // Jangan membaca atau menghapus berkas di folder yang bisa dikendalikan
+    // pengguna biasa. Pelepas tetap membersihkan registry dan COM agar jalur
+    // pemulihan utama tidak bisa diblokir oleh isi folder.
+    let _lock = match super::secure_dir::prepare(&p) {
+        Ok(l) => l,
+        Err(e) => {
+            let r = install::uninstall_registry_only(&mut platform)?;
+            println!("{r:#?}");
+            super::autostart::set_enabled(false)?;
+            return Err(format!(
+                "registry dan COM dibersihkan, tetapi berkas di {} tidak disentuh: {e}",
+                p.data_dir.display()
+            )
+            .into());
+        }
+    };
     let backups = store(&p)?;
     let mut state = FolderState::new(&p.data_dir)?;
     let mut ctx = Context {

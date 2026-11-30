@@ -298,6 +298,60 @@ pub struct UninstallReport {
     pub files_removed: Vec<String>,
 }
 
+/// Hapus nilai FxProperties yang menunjuk CLSID kita pada `candidates`, lalu
+/// hapus registrasi COM kedua CLSID.
+fn remove_registration<P: Platform>(
+    platform: &mut P,
+    candidates: Vec<String>,
+    report: &mut UninstallReport,
+) -> Result<(), InstallError> {
+    let mut seen = Vec::new();
+    for ep in candidates {
+        if seen.contains(&ep) {
+            continue;
+        }
+        seen.push(ep.clone());
+        let cur = match platform.read_fx(&ep) {
+            Ok(v) => v,
+            // Id tidak sah (mis. dari snapshot rusak/ditanam): lewati.
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if effect_clsid(&cur).is_some_and(is_our_clsid) {
+            platform.write_fx(&ep, &[], &[FX_ENDPOINT_EFFECT_CLSID])?;
+            report.registry_restored = true;
+            report.endpoint_id.get_or_insert(ep);
+        }
+    }
+    for clsid in [
+        micstudio_apo::clsid::CLSID_RELEASE,
+        micstudio_apo::clsid::CLSID_DEBUG,
+    ] {
+        if platform.com_registered(clsid)? {
+            platform.unregister_com(clsid)?;
+            report.com_unregistered = true;
+        }
+    }
+    Ok(())
+}
+
+/// Pelepasan darurat bila folder data tidak tepercaya (lihat
+/// `win::secure_dir`): hanya registry dan COM, tanpa membaca atau menghapus
+/// berkas apa pun di folder data. Endpoint diambil dari daftar endpoint aktif
+/// saja, karena `install.json` dan snapshot tidak bisa dipercaya.
+pub fn uninstall_registry_only<P: Platform>(
+    platform: &mut P,
+) -> Result<UninstallReport, InstallError> {
+    let mut report = UninstallReport::default();
+    let candidates = platform
+        .capture_endpoints()?
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    remove_registration(platform, candidates, &mut report)?;
+    Ok(report)
+}
+
 /// Lepas APO: hapus nilai FxProperties yang menunjuk CLSID kita, hapus
 /// registrasi COM, hapus berkas kendali. Preset pengguna dan cadangan
 /// **tidak** dihapus. Aman dijalankan berulang dan saat pemasangan setengah jadi.
@@ -334,37 +388,9 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
     for e in ctx.platform.capture_endpoints()? {
         candidates.push(e.id);
     }
-    let mut seen = Vec::new();
-    for ep in candidates {
-        if seen.contains(&ep) {
-            continue;
-        }
-        seen.push(ep.clone());
-        let cur = match ctx.platform.read_fx(&ep) {
-            Ok(v) => v,
-            // Id tidak sah (mis. dari snapshot rusak/ditanam): lewati.
-            Err(e) if e.kind() == io::ErrorKind::InvalidInput => continue,
-            Err(e) => return Err(e.into()),
-        };
-        if effect_clsid(&cur).is_some_and(is_our_clsid) {
-            ctx.platform
-                .write_fx(&ep, &[], &[FX_ENDPOINT_EFFECT_CLSID])?;
-            report.registry_restored = true;
-            report.endpoint_id.get_or_insert(ep);
-        }
-    }
+    remove_registration(&mut *ctx.platform, candidates, &mut report)?;
     if report.endpoint_id.is_none() {
         report.endpoint_id = state_endpoint.or(pre_endpoint);
-    }
-
-    for clsid in [
-        micstudio_apo::clsid::CLSID_RELEASE,
-        micstudio_apo::clsid::CLSID_DEBUG,
-    ] {
-        if ctx.platform.com_registered(clsid)? {
-            ctx.platform.unregister_com(clsid)?;
-            report.com_unregistered = true;
-        }
     }
 
     let guard = format!(
@@ -389,8 +415,22 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
             Err(e) => return Err(e.into()),
         }
     }
-    // Folder penanda dihapus bila kosong; folder data dipertahankan (cadangan).
-    let _ = std::fs::remove_dir(ctx.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR));
+    // Folder penanda (satu-satunya yang ditulisi APO) dihapus beserta sisa
+    // berkas sementara; link tidak diikuti. Folder data dipertahankan (cadangan).
+    let guard_dir = ctx.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
+    match std::fs::read_dir(&guard_dir) {
+        Ok(entries) => {
+            for e in entries {
+                let path = e?.path();
+                if std::fs::symlink_metadata(&path)?.is_file() {
+                    std::fs::remove_file(&path)?;
+                }
+            }
+            std::fs::remove_dir(&guard_dir)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     Ok(report)
 }
 
@@ -914,6 +954,29 @@ mod tests {
         );
         uninstall(&mut env.ctx(&mut p)).unwrap();
         assert_eq!(p.reg, before);
+    }
+
+    #[test]
+    fn uninstall_removes_guard_dir_with_leftover_temp_files() {
+        let mut env = Env::new("guard-left");
+        let mut p = platform();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        let g = env.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
+        std::fs::write(g.join(".apo-guard.json.tmp-123"), b"x").unwrap();
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert!(!g.exists());
+    }
+
+    #[test]
+    fn registry_only_uninstall_touches_no_files() {
+        let mut env = Env::new("reg-only");
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        let r = uninstall_registry_only(&mut p).unwrap();
+        assert!(r.registry_restored && r.com_unregistered);
+        assert_eq!(p.reg, before);
+        assert!(env.paths.data_dir.join(INSTALL_STATE_FILE).exists());
     }
 
     #[test]
