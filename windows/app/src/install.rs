@@ -202,20 +202,20 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
                 "snapshot memuat nilai registry yang tidak dikelola",
             ));
         }
+        // Pemulihan cadangan tidak pernah mengubah registrasi APO: memasang
+        // atau melepas hanya lewat --install/--uninstall (yang juga mengurus
+        // COM dan install.json). Bila snapshot berbeda dari kondisi sekarang,
+        // item ini dilaporkan gagal (RestoreReport::failed), registry tidak
+        // disentuh.
         let cur = self.platform.read_fx(&self.endpoint_id)?;
-        let remove: &[&str] = if r.values.is_empty() && effect_clsid(&cur).is_some_and(is_our_clsid)
-        {
-            &[FX_ENDPOINT_EFFECT_CLSID]
+        if effect_clsid(&cur) == effect_clsid(&r.values) {
+            Ok(())
         } else {
-            &[]
-        };
-        if !r.values.is_empty() && effect_clsid(&cur).is_some_and(|c| !is_our_clsid(c)) {
-            return Err(invalid("endpoint memakai APO lain; tidak ditimpa"));
+            Err(invalid(
+                "registrasi APO berbeda dari snapshot; tidak diubah lewat pemulihan \
+                 (pakai --install atau --uninstall)",
+            ))
         }
-        if r.values.is_empty() && remove.is_empty() {
-            return Ok(());
-        }
-        self.platform.write_fx(&self.endpoint_id, &r.values, remove)
     }
 }
 
@@ -388,6 +388,9 @@ pub struct InstallReport {
     pub endpoint: Endpoint,
     pub pre_install_snapshot: String,
     pub already_installed: bool,
+    /// Nilai registry kita sudah ada, tetapi COM atau berkas kendali hilang
+    /// dan sudah dilengkapi lagi.
+    pub repaired: bool,
 }
 
 /// Pasang APO pada satu endpoint, dalam mode bypass.
@@ -407,13 +410,21 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
         }
     }
     let current = ctx.platform.read_fx(&ep.id)?;
+    let mut repair = false;
     match effect_clsid(&current) {
         Some(c) if c == ctx.clsid => {
-            return Ok(InstallReport {
-                endpoint: ep,
-                pre_install_snapshot: PRE_INSTALL_FILE.into(),
-                already_installed: true,
-            })
+            let state_ok = read_install_state(ctx.paths)
+                .is_some_and(|s| s.endpoint_id == ep.id && s.clsid == ctx.clsid);
+            if state_ok && ctx.platform.com_registered(ctx.clsid)? {
+                return Ok(InstallReport {
+                    endpoint: ep,
+                    pre_install_snapshot: PRE_INSTALL_FILE.into(),
+                    already_installed: true,
+                    repaired: false,
+                });
+            }
+            // Setengah terpasang (mis. COM atau install.json hilang): lengkapi.
+            repair = true;
         }
         Some(c) => return Err(InstallError::ForeignEffect(c.into())),
         None => {}
@@ -426,7 +437,8 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
     }
 
     // 2. Snapshot pre-install (sekali seumur pemasangan; yang lama dipertahankan).
-    {
+    //    Saat perbaikan, kondisi sekarang sudah memuat nilai kita: tidak dicatat.
+    if !repair {
         let reg = EndpointRegistry {
             platform: &mut *ctx.platform,
             endpoint_id: ep.id.clone(),
@@ -455,17 +467,27 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
         let b = serde_json::to_vec_pretty(&st).map_err(|e| ("install.json", e.to_string()))?;
         preset::fsio::atomic_write(&ctx.paths.data_dir.join(INSTALL_STATE_FILE), &b)
             .map_err(|e| ("install.json", e.to_string()))?;
-        // Mode bypass: efek mati sampai pengguna menyalakannya.
-        let flat =
-            preset::builtin("flat").ok_or(("active.json", "preset flat hilang".to_string()))?;
-        let active = preset::ActiveConfig::new(flat.preset, false, preset::Profile::Hemat)
-            .to_json()
-            .map_err(|e| ("active.json", e.to_string()))?;
-        preset::fsio::atomic_write(
-            &ctx.paths.data_dir.join(micstudio_apo::ffi::ACTIVE_FILE),
-            &active,
-        )
-        .map_err(|e| ("active.json", e.to_string()))?;
+        // Saat perbaikan, konfigurasi pengguna yang sah dipertahankan.
+        let active_path = ctx.paths.data_dir.join(micstudio_apo::ffi::ACTIVE_FILE);
+        let keep_active = repair
+            && preset::fsio::read_limited(&active_path, 1 << 20)
+                .ok()
+                .is_some_and(|b| {
+                    matches!(
+                        preset::decide_active(Some(&b)),
+                        preset::ActiveDecision::Apply { .. }
+                    )
+                });
+        if !keep_active {
+            // Mode bypass: efek mati sampai pengguna menyalakannya.
+            let flat =
+                preset::builtin("flat").ok_or(("active.json", "preset flat hilang".to_string()))?;
+            let active = preset::ActiveConfig::new(flat.preset, false, preset::Profile::Hemat)
+                .to_json()
+                .map_err(|e| ("active.json", e.to_string()))?;
+            preset::fsio::atomic_write(&active_path, &active)
+                .map_err(|e| ("active.json", e.to_string()))?;
+        }
         ctx.platform
             .register_com(ctx.clsid, &ctx.paths.dll)
             .map_err(|e| ("registrasi COM", e.to_string()))?;
@@ -493,6 +515,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
         endpoint: ep,
         pre_install_snapshot: PRE_INSTALL_FILE.into(),
         already_installed: false,
+        repaired: repair,
     })
 }
 
@@ -815,7 +838,65 @@ mod tests {
             values: vec![our_value(micstudio_apo::clsid::CLSID_RELEASE)],
         })
         .unwrap();
+        // Berbeda dari kondisi sekarang (belum terpasang): ditolak, tidak ditulis.
+        let before = reg.platform.reg.clone();
+        assert!(reg.import_apo_registration(&ours).is_err());
+        assert_eq!(reg.platform.reg, before);
+        // Sama dengan kondisi sekarang: tidak ada yang perlu diubah.
+        reg.platform.reg.insert(
+            format!("ep:{CLOUD}:{FX_ENDPOINT_EFFECT_CLSID}"),
+            micstudio_apo::clsid::CLSID_RELEASE.into(),
+        );
         assert!(reg.import_apo_registration(&ours).is_ok());
+        // Snapshot kosong tidak menghapus registrasi yang ada (bukan "uninstall diam-diam").
+        let empty = serde_json::to_vec(&ApoRegistration {
+            format: REGISTRATION_FORMAT.into(),
+            version: 1,
+            endpoint_id: CLOUD.into(),
+            values: vec![],
+        })
+        .unwrap();
+        let before = reg.platform.reg.clone();
+        assert!(reg.import_apo_registration(&empty).is_err());
+        assert_eq!(reg.platform.reg, before);
+    }
+
+    #[test]
+    fn half_installed_is_repaired_not_reported_as_installed() {
+        let mut env = Env::new("repair");
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        // Konfigurasi pengguna (efek aktif) harus dipertahankan saat perbaikan.
+        let user_cfg = preset::ActiveConfig::new(
+            preset::builtin("voice-boost").unwrap().preset,
+            true,
+            preset::Profile::Hemat,
+        )
+        .to_json()
+        .unwrap();
+        std::fs::write(env.paths.data_dir.join("active.json"), &user_cfg).unwrap();
+        // COM dan install.json hilang, nilai FxProperties masih ada.
+        p.reg
+            .remove(&format!("com:{}", micstudio_apo::clsid::CLSID_RELEASE));
+        std::fs::remove_file(env.paths.data_dir.join(INSTALL_STATE_FILE)).unwrap();
+        let r = install(&mut env.ctx(&mut p), None).unwrap();
+        assert!(!r.already_installed && r.repaired);
+        assert!(p
+            .reg
+            .contains_key(&format!("com:{}", micstudio_apo::clsid::CLSID_RELEASE)));
+        assert!(read_install_state(&env.paths).is_some());
+        assert_eq!(
+            std::fs::read(env.paths.data_dir.join("active.json")).unwrap(),
+            user_cfg
+        );
+        assert!(
+            install(&mut env.ctx(&mut p), None)
+                .unwrap()
+                .already_installed
+        );
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(p.reg, before);
     }
 
     #[test]
