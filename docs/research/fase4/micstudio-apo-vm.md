@@ -136,4 +136,6 @@ Pemeriksaan D36 di VM (build `MicStudio.exe` dengan f1af664):
 
 Jadi pembacaan ACL Windows (`win/dll_acl.rs`) terbukti menolak dan meloloskan dengan benar pada kasus ini. `--install` yang menolak belum dijalankan langsung (memakai fungsi yang sama).
 
-Belum: uji tulis sebagai pengguna biasa (tanpa elevasi), dan ulang uji LOCAL SERVICE untuk `Program Files\MicStudio` setelah perbaikan.
+Uji LOCAL SERVICE diulang setelah perbaikan izin: **12 dari 12 OK**, termasuk "buat berkas di Program Files\MicStudio" kini ditolak.
+
+Belum: uji tulis sebagai pengguna biasa. Percobaan pertama ternyata berjalan dengan token admin penuh (`BUILTIN\Administrators` Enabled, Group owner), jadi semua "boleh" dan hasilnya tidak berlaku.
