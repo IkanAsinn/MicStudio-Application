@@ -162,9 +162,10 @@ pub mod rnnoise {
         fn reset(&mut self) {
             // Membuat ulang state butuh alokasi; reset dilakukan dengan
             // menyalurkan keheningan beberapa frame agar memori internal
-            // meluruh tanpa alokasi.
+            // meluruh tanpa alokasi. 8 frame (80 ms): 4 masih menyisakan
+            // sekitar -57 dBFS (tes `reset_flushes_previous_session_audio`).
             let zero = [0.0f32; RNNOISE_FRAME];
-            for _ in 0..4 {
+            for _ in 0..8 {
                 self.state.process_frame(&mut self.outbuf, &zero);
             }
         }

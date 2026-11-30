@@ -280,6 +280,12 @@ impl Processor {
         self.out_fifo.iter_mut().for_each(|v| *v = 0.0);
         self.fifo_pos = 0;
         self.bypass_dry.reset();
+        // Hanya di reset penuh (awal stream), bukan saat parameter berubah:
+        // tanpa ini sisa audio sesi sebelumnya ikut keluar dari NS.
+        if let Some(ns) = self.ns.as_mut() {
+            ns.reset();
+        }
+        self.ns_out.iter_mut().for_each(|v| *v = 0.0);
         self.reset_effect_state();
         self.wet_mix = if self.effects_enabled { 1.0 } else { 0.0 };
     }
@@ -598,6 +604,23 @@ mod tests {
             p.process(&mut b);
             assert!(b.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
         }
+    }
+
+    #[test]
+    fn reset_flushes_previous_session_audio() {
+        let mut p = Processor::new(SR, NsProfile::Hemat).unwrap();
+        let mut params = ChainParams::default();
+        params.noise.enabled = true;
+        p.set_params(&params);
+        p.set_effects_enabled(true);
+        let mut loud = sine(500.0, 0.8, 4800);
+        p.process(&mut loud);
+        // Stream baru: hanya keheningan yang masuk; tidak boleh ada sisa sesi lama.
+        p.reset();
+        let mut silent = vec![0.0f32; 4800];
+        p.process(&mut silent);
+        let peak = silent.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak < 1.0e-3, "sisa audio sesi sebelumnya: {peak}");
     }
 
     #[test]
