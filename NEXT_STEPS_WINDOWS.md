@@ -1,6 +1,23 @@
 # Langkah berikutnya di Windows
 
-Langkah berurutan yang harus dilakukan sendiri di Windows, karena cloud (Linux) tidak bisa menguji COM/APO, registry, perangkat audio, installer, dan UI. **Jangan lompat lapisan**: lanjut ke langkah berikut hanya bila langkah sebelumnya lolos. Semua kode Windows saat ini **belum diuji di Windows**.
+Langkah berurutan yang harus dilakukan sendiri di Windows, karena cloud (Linux) tidak bisa menguji COM/APO, registry, perangkat audio, installer, dan UI. **Jangan lompat lapisan**: lanjut ke langkah berikut hanya bila langkah sebelumnya lolos. Kode Windows yang belum tercatat terbukti di VM (`docs/research/fase4/micstudio-apo-vm.md`, `PROGRESS.md`) tetap dianggap **belum diuji di Windows**.
+
+## Serah terima (status 2026-11-30, untuk sesi berikutnya)
+
+Sesi sebelumnya berjalan di cloud; uji Windows dijalankan pemilik repo di VM. Sesi berikutnya bisa berjalan lokal di host (Claude Desktop).
+
+**Lingkungan uji.** VMware Workstation di host (laptop pemilik repo). VM Windows 11, Secure Boot aktif, headset HyperX Cloud III diteruskan lewat USB, snapshot **"clean"** (belum ada Mic Studio). Endpoint mic Cloud III di VM: `{0.0.1.00000000}.{57fa6f1c-586a-4314-9726-cac1db286f11}`. CLSID rilis `{c064b6b4-c9ee-4cd9-8158-1fe81d17868a}`. Build di **host** (bagian 0), lalu `MicStudio.exe` + `MicStudioApo.dll` disalin ke Desktop VM; `--install` dari PowerShell admin menyalin DLL ke Program Files sendiri (D37).
+
+**Aturan untuk sesi lokal.** Jangan pernah menjalankan `MicStudio.exe --install` (atau apa pun yang mengubah audio/registry) di **host**; host baru disentuh di Lapisan 3. Semua uji di VM, mulai dari snapshot. Rencana otomasi: `vmrun` (VMware Tools di VM wajib) untuk revert snapshot, salin berkas, jalankan PowerShell di VM, ambil hasil. Kredensial VM tidak boleh ditulis di chat atau repo (simpan di variabel environment host). Periksa dulu apakah perintah `vmrun runProgramInGuest` berjalan elevated (UAC); `--install` butuh admin.
+
+**Sudah terbukti di VM.** Fase 4 nomor 1–4 dan 6–7; nomor 5 sebagian (Voice Clarity digantikan Device Default Effects; teks UI belum). D35 (EFX), D36 (izin DLL), D37 (pemasang menyalin DLL: pasang pertama, timpa, tolak saat dimuat, isi identik, pelepasan), D38 (`--restart-audio`), D39 (log trace opsional). Edge dan Discord bekerja; Teams/Zoom tidak diuji atas keputusan pemilik repo.
+
+**Langkah berikutnya, berurutan:**
+1. Lapisan 2 nomor 3 (gagal di tengah): dari snapshot clean. Skenario: A tanpa admin; B DLL tidak ada; C key `HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{CLSID}` dibuat lebih dulu dengan ACE tolak `SetValue` untuk Administrators, sehingga `register_com` gagal setelah `install.json`/`active.json`/key CLSID ditulis. Harapan: rollback, FxProperties identik, `CLSID` dan berkas data hilang; catat apakah key yang ditolak itu bisa dihapus rollback. Setelahnya hapus ACE tolak dan key, `--uninstall`, `--status`. Bandingkan ekspor `FxProperties` endpoint dan daftar berkas `C:\ProgramData\MicStudio` sebelum/sesudah.
+2. Lapisan 2 nomor 6 (`--restore-last-good`): **hanya kasus negatif** yang bisa diuji (tanpa `last-good.mss` harus gagal tanpa mengubah apa pun). `BackupStore::mark_last_good` belum dipanggil aplikasi mana pun; penandaan otomatis (`LastGoodPolicy`) menunggu aplikasi tray.
+3. Lapisan 2 nomor 5 (penanda inisialisasi): butuh DLL build debug yang sengaja crash; belum dibuat.
+4. Lapisan 2 nomor 4 (soak 8 jam) terakhir; pantau juga mic diam setelah pemasangan (terjadi sekali, tidak terulang).
+5. Lapisan 1 (harness Windows di CI) dan pekerjaan di bagian "Yang juga masih harus dikerjakan".
 
 ## 0. Persiapan (laptop, tanpa menyentuh audio)
 
