@@ -26,11 +26,15 @@ Langkah berurutan yang harus dilakukan sendiri di Windows, karena cloud (Linux) 
 
 Gunakan VM atau VHDX native boot dengan snapshot.
 
-1. Build dan pasang contoh SwapAPO dari Microsoft pada endpoint mic. Pastikan **tidak butuh test-signing atau menurunkan Secure Boot**. Bila butuh: **berhenti** dan pakai jalur cadangan PLAN (Equalizer APO).
-2. Pastikan posisi EFX berlaku untuk mic Cloud III di Discord, Teams, Zoom, browser (mode shared dan communications).
-3. Pastikan nilai registry yang benar (`PKEY_FX_EndpointEffectClsid` `,7` vs `PKEY_CompositeFX_EndpointEffectClsid` `,15`) dan apakah Administrators bisa menulis FxProperties tanpa mengubah kepemilikan key. Perbarui `windows/app/src/install.rs` dan `win/platform.rs`.
+Hasil sejauh ini ada di `docs/research/fase4/equalizer-apo-vm.md`. VM: VMware Workstation Pro, UEFI + Secure Boot + vTPM, Cloud III lewat USB passthrough.
+
+1. ~~Pasang APO pembanding tanpa test-signing~~ **Selesai**: Equalizer APO 1.4.2 dipakai sebagai pengganti SwapAPO (SwapAPO dipasang lewat driver sysvad yang butuh test-signing). APO pihak ketiga memproses mic Cloud III dengan Secure Boot aktif.
+2. Efek berlaku di aplikasi: **browser (WebRTC, Edge) terbukti**. Discord, Teams, dan Zoom belum diuji. Perhatikan aplikasi yang membuka mic dalam mode RAW (SFX bisa dilewati).
+3. ~~Nilai registry dan izin~~ **Selesai**: SFX `,5` + mode pemrosesan `{d3993a3f-…},5`; Administrators cukup `SetValue`; Users juga bisa menulis (D26, D27). Kode sudah disesuaikan (belum diuji di Windows).
 4. Pastikan registrasi `AudioEngine\AudioProcessingObjects\{CLSID}` yang dibutuhkan, dan periksa ACL yang dipasang `win/secure_dir.rs` pada `ProgramData\MicStudio` (APO = LOCAL SERVICE: baca saja, kecuali subfolder `guard`): APO harus bisa menulis penanda, pengguna biasa tidak bisa menulis apa pun di sana. Periksa juga bahwa token audiodg.exe memuat SID LOCAL SERVICE, bahwa pemilik berkas yang ditulis admin menjadi grup Administrators (juga dengan kebijakan "Object creator"), dan bahwa hardlink/junction yang ditanam di folder lemah ditolak tanpa mengubah ACL target.
-5. Cek interaksi dengan Voice Focus Windows 11.
+5. Cek interaksi dengan efek suara bawaan Windows 11. Di VM, endpoint Cloud III sudah punya `VocaEffectPack` ("Reduces background noise … using AI", kemungkinan Voice Clarity). Pastikan apakah efek itu aktif bersamaan dengan Mic Studio dan bagaimana mematikannya per perangkat.
+6. Sisa TODO di `win/platform.rs`: apakah APO juga butuh `HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{clsid}`. Bandingkan dengan yang ditulis Equalizer APO: ekspor key itu dan `HKLM\SOFTWARE\Classes\CLSID\{EACD2258-FCAC-4FF4-B36D-419E924A6D79}` sebelum dan sesudah memasangnya.
+7. Lalu pasang Mic Studio sendiri di VM (dari snapshot bersih): `--uninstall` (harus no-op), `--install`, `--status`, uji `Preamp`-setara lewat `active.json`, `--uninstall`, dan bandingkan ekspor registry sebelum-sesudah.
 
 ## 2. Lapisan 1: harness di Windows
 
