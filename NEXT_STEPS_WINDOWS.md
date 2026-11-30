@@ -35,7 +35,7 @@ Hasil sejauh ini ada di `docs/research/fase4/equalizer-apo-vm.md`. VM: VMware Wo
 5. Cek interaksi dengan efek suara bawaan Windows 11. Di VM, endpoint Cloud III sudah punya `VocaEffectPack` ("Reduces background noise … using AI", kemungkinan Voice Clarity). Pastikan apakah efek itu aktif bersamaan dengan Mic Studio dan bagaimana mematikannya per perangkat.
 6. ~~Registrasi `AudioEngine\AudioProcessingObjects`~~ **Selesai**: Equalizer APO menulis entri di sana untuk CLSID-nya; pemasang Mic Studio kini juga menulisnya (D29, belum diuji di Windows).
 7. Lalu pasang Mic Studio sendiri di VM (dari snapshot bersih): `--uninstall` (harus no-op), `--install`, `--status`, uji `Preamp`-setara lewat `active.json`, `--uninstall`, dan bandingkan ekspor registry sebelum-sesudah.
-   **Selesai** (2026-11-30, `docs/research/fase4/micstudio-apo-vm.md`): dari snapshot bersih dengan pemasang EFX, `gain_db` terdengar di Voice Recorder dan Edge (WebRTC, AGC mati), E4 lolos (`disabled` false), dan ekspor registry capture, AudioProcessingObjects, dan CLSID sesudah pelepasan **identik byte per byte** dengan sebelum pemasangan. Sisa kecil: konfirmasi Voice Recorder normal dan folder `guard` hilang setelah pelepasan.
+   **Selesai** (2026-11-30, `docs/research/fase4/micstudio-apo-vm.md`): dari snapshot bersih dengan pemasang EFX, `gain_db` terdengar di Voice Recorder dan Edge (WebRTC, AGC mati), E4 lolos (`disabled` false), dan ekspor registry capture, AudioProcessingObjects, dan CLSID sesudah pelepasan **identik byte per byte** dengan sebelum pemasangan. Setelah pelepasan, Voice Recorder normal dan folder `guard` hilang.
 
 ## 2. Lapisan 1: harness di Windows
 

@@ -76,7 +76,7 @@ Nilai render `{1e94c58f-…},2` ada di `Properties` (bukan `FxProperties`) dan b
 
 `apo-trace.log` (copy saat during, 156 baris): semua `CreateInstance agregasi=ya ... hr=0x00000000`, semua `Initialize cb=88 S_OK` dengan endpoint Cloud III saja, semua negosiasi format float32 mono 48 kHz, 11 pasang `LockForProcess S_OK ... rust=aktif` / `UnlockForProcess`, tanpa satu pun kegagalan. Setiap pembukaan stream membuat dua instance sebelum satu yang dikunci (instance sementara, lihat `init_guard.rs`); `UnlockForProcess` kadang dipanggil dari thread lain dibanding `LockForProcess` (normal untuk audiodg, tidak ada state per thread di APO).
 
-Belum dikonfirmasi dari langkah ini: Voice Recorder normal setelah pelepasan dan `Test-Path C:\ProgramData\MicStudio\guard` = False (laporan pelepas menyebut `guard/apo-guard.json` terhapus).
+Setelah pelepasan (konfirmasi pemilik repo): suara di Voice Recorder normal, dan `Test-Path C:\ProgramData\MicStudio\guard` = False.
 
 ## Catatan
 
