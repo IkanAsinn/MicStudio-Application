@@ -37,6 +37,23 @@ Hasil `Get-Acl` setelah Equalizer APO terpasang, untuk key Cloud III (`{57fa6f1c
 - `BUILTIN\Administrators`: `SetValue, ReadKey`. Hak ini cukup untuk menulis dan menghapus nilai (`RegSetValueEx` dan `RegDeleteValue` sama-sama butuh `KEY_SET_VALUE`), jadi pemasang Mic Studio **tidak perlu mengambil alih kepemilikan**.
 - ACE lain: `Audiosrv` dan `AudioEndpointBuilder` (ubah), `TrustedInstaller` (penuh), `ALL APPLICATION PACKAGES` dan dua SID capability (`S-1-15-3-1024-…`) (baca atau `QueryValues, SetValue`), serta `BUILTIN\Users` (`CreateLink, ReadKey`, dan satu ACE `QueryValues, SetValue`).
 
+### `BUILTIN\Users` dapat menulis nilai efek
+
+Detail ACE `BUILTIN\Users` pada `FxProperties` Cloud III:
+
+| Hak | Diwariskan | InheritanceFlags | PropagationFlags | Berlaku untuk key ini |
+| --- | --- | --- | --- | --- |
+| `CreateLink, ReadKey` | Ya | None | None | Ya |
+| `-1610612736` (generik) | Ya | ContainerInherit | InheritOnly | Tidak (subkey saja) |
+| `QueryValues, SetValue` | Ya | ContainerInherit | None | **Ya** |
+
+Artinya **pengguna biasa, tanpa admin, bisa menulis dan menghapus nilai di `FxProperties`**. Ini bawaan Windows: ACE-nya diwariskan dari key induk, bukan dibuat oleh Equalizer APO. Konsekuensinya bagi Mic Studio:
+
+- Nilai SFX kita bisa dihapus atau diganti tanpa admin. Health check harus mendeteksinya.
+- CLSID Mic Studio yang terdaftar di HKLM bisa ditulis pengguna biasa ke endpoint **lain**, termasuk endpoint playback, sehingga APO kita dimuat di sana. Aturan "registrasi hanya ke satu endpoint" tidak bisa dijamin oleh registry. APO sendiri harus memeriksa endpoint di `Initialize` (`APOInitSystemEffects2` → `IMMDevice`) dan menolak dimuat bila endpoint tidak sama dengan `install.json`.
+- Pelepas harus mencari CLSID kita di semua endpoint (capture **dan** render), bukan hanya endpoint yang tercatat.
+- Pengguna biasa juga bisa menunjuk CLSID COM lain yang terdaftar. Itu permukaan serangan Windows sendiri dan di luar kendali Mic Studio.
+
 ## Dampak ke kode
 
 - `windows/app/src/install.rs` saat ini menulis `,7` (EFX), sesuai PLAN. Yang **terbukti** bekerja di Cloud III adalah `,5` (SFX) ditambah daftar mode pemrosesan di `{d3993a3f-…},5`. Belum ada bukti bahwa `,7` bekerja pada mic USB dengan driver kelas bawaan Windows.
@@ -45,7 +62,6 @@ Hasil `Get-Acl` setelah Equalizer APO terpasang, untuk key Cloud III (`{57fa6f1c
 
 ## Belum diketahui
 
-- Flag pewarisan ACE `BUILTIN\Users: QueryValues, SetValue` di `FxProperties`. Belum diketahui apakah ACE itu berlaku untuk key itu sendiri atau hanya untuk subkey. Kalau berlaku untuk key itu sendiri, pengguna biasa bisa mengubah nilai efek endpoint tanpa admin.
 - Apakah SFX tetap berlaku di Discord, Teams, dan Zoom, terutama aplikasi yang membuka mic dalam mode RAW atau Communications. Browser (Edge, WebRTC) sudah terbukti; lihat tabel hasil.
 - Apakah `,7` (EFX) bisa dipakai di endpoint ini.
 
