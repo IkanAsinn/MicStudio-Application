@@ -51,13 +51,17 @@ const CRegAPOProperties<1> CMicStudioApo::sm_RegProperties(
     static_cast<APO_FLAG>(APO_FLAG_SAMPLESPERFRAME_MUST_MATCH | APO_FLAG_FRAMESPERSECOND_MUST_MATCH |
                           APO_FLAG_BITSPERSAMPLE_MUST_MATCH | APO_FLAG_INPLACE));
 
-CMicStudioApo::CMicStudioApo() : CBaseAudioProcessingObject(sm_RegProperties) {}
+CMicStudioApo::CMicStudioApo() : CBaseAudioProcessingObject(sm_RegProperties) {
+    // Objek hidup mencegah DLL dibongkar (DllCanUnloadNow).
+    InterlockedIncrement(&g_objects);
+}
 
 CMicStudioApo::~CMicStudioApo() {
     if (m_rust) {
         msapo_close(m_rust, 0);
         m_rust = nullptr;
     }
+    InterlockedDecrement(&g_objects);
 }
 
 STDMETHODIMP_(ULONG) CMicStudioApo::AddRef() { return static_cast<ULONG>(InterlockedIncrement(&m_refCount)); }

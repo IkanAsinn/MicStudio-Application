@@ -6,8 +6,8 @@
 #include <new>
 #include "MicStudioApo.h"
 
-static LONG g_locks = 0;
-static LONG g_objects = 0;
+LONG g_locks = 0;
+LONG g_objects = 0;
 
 class CClassFactory : public IClassFactory {
 public:
@@ -55,6 +55,9 @@ STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
 }
 
 STDAPI DllCanUnloadNow() {
-    // TODO(windows): hitung objek hidup (g_objects) di konstruktor/destruktor.
-    return (g_locks == 0 && g_objects == 0) ? S_OK : S_FALSE;
+    // g_objects dinaikkan/diturunkan di konstruktor/destruktor CMicStudioApo.
+    return (InterlockedCompareExchange(&g_locks, 0, 0) == 0 &&
+            InterlockedCompareExchange(&g_objects, 0, 0) == 0)
+               ? S_OK
+               : S_FALSE;
 }

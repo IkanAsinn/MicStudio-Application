@@ -20,6 +20,10 @@
 #include "clsid.h"
 #include "micstudio_apo.h"
 
+// Jumlah objek CMicStudioApo yang hidup dan kunci server (dllmain.cpp).
+extern LONG g_objects;
+extern LONG g_locks;
+
 class CMicStudioApo
     : public CBaseAudioProcessingObject,
       public IAudioSystemEffects2 {
