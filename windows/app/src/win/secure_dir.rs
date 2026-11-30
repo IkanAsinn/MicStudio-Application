@@ -70,6 +70,10 @@ const BACKUP_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;
 /// saja): ubah (0x1301bf), agar penulisan atomik (rename) bisa berjalan.
 const GUARD_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;LS)(A;OICIIO;0x1301bf;;;LS)(A;OICI;0x1200a9;;;BU)";
 
+/// Folder program (`Program Files\MicStudio`): SYSTEM, Administrators penuh;
+/// Users baca dan jalankan. DLL APO di dalamnya mewarisi izin ini (D37).
+const PROGRAM_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
 fn denied(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, msg)
 }
@@ -208,6 +212,12 @@ fn open_nofollow(path: &Path, access: u32, hold: bool) -> io::Result<Handle> {
 /// untuk folder yang baru saja dibuat oleh panggilan ini: bila kebijakan
 /// "default owner = object creator" aktif, pemiliknya akun admin itu sendiri.
 fn set_owner_administrators(h: &Handle) -> io::Result<()> {
+    set_owner_administrators_raw(h.0)
+}
+
+/// Seperti [`set_owner_administrators`], untuk handle milik pemanggil
+/// (mis. dari `std::fs::File`), yang harus dibuka dengan `WRITE_OWNER`.
+pub(crate) fn set_owner_administrators_raw(h: HANDLE) -> io::Result<()> {
     use windows::Win32::Security::{CreateWellKnownSid, SECURITY_MAX_SID_SIZE};
     let mut buf = [0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
     let mut size = std::mem::size_of_val(&buf) as u32;
@@ -218,7 +228,7 @@ fn set_owner_administrators(h: &Handle) -> io::Result<()> {
     // SAFETY: handle valid dengan WRITE_OWNER; `sid` valid.
     let rc = unsafe {
         SetSecurityInfo(
-            h.0,
+            h,
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
             Some(sid),
@@ -290,6 +300,39 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Buat folder program dengan DACL aman secara atomik (pemilik
+/// Administrators), atau periksa folder yang sudah ada: bukan link, pemilik
+/// admin/SYSTEM/TrustedInstaller, dan tidak bisa ditulis non-admin (D36).
+/// Izin folder yang sudah ada **tidak pernah diubah**: folder yang terlalu
+/// longgar mungkin sudah berisi berkas tanaman, jadi ditolak dengan pesan.
+pub(crate) fn ensure_program_dir(path: &Path) -> Result<(), String> {
+    let name = wide(&path.to_string_lossy());
+    let sd = Sd::from_sddl(PROGRAM_SDDL).map_err(|e| e.to_string())?;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0 .0,
+        bInheritHandle: false.into(),
+    };
+    // SAFETY: nama berakhiran nol; `sa` dan `sd` hidup selama panggilan.
+    let created = match unsafe { CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&sa)) } {
+        Ok(()) => true,
+        Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => false,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if created {
+        let h = open_nofollow(path, WRITE_OWNER.0, false)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        set_owner_administrators(&h).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    let sec = super::dll_acl::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::dll_acl::check(&sec).map_err(|e| {
+        format!(
+            "{}: {e}; perbaiki sebagai admin: icacls \"{0}\" /setowner *S-1-5-32-544 /T, lalu icacls \"{0}\" /reset /T",
+            path.display()
+        )
+    })
 }
 
 /// Folder yang sudah dibuat/dibuka dan diverifikasi, belum diberi DACL.

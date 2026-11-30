@@ -76,9 +76,8 @@ pub fn uninstall() -> R {
 
 pub fn install(endpoint: Option<&str>) -> R {
     let p = paths()?;
-    if !p.dll.is_file() {
-        return Err(format!("DLL APO tidak ada: {}", p.dll.display()).into());
-    }
+    // Salin DLL dari samping MicStudio.exe ke Program Files dengan izin aman (D37).
+    println!("{}", super::deploy::deploy_dll(&p.dll)?);
     // DLL dimuat ke audiodg.exe: tolak bila pengguna non-admin bisa menulisnya.
     super::dll_acl::verify_dll(&p.dll).map_err(|e| {
         format!(
