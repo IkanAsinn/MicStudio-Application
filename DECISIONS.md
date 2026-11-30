@@ -47,4 +47,4 @@ Lihat juga laporan akhir. Ringkas:
 - **P4. Hotkey global** untuk saklar Efek (ada validasi di pengaturan, belum ada implementasi).
 - **P5. Autostart**: HKCU Run (default) vs Task Scheduler.
 - ~~**P6. Bila Windows menolak tulis FxProperties**~~: terjawab di riset Fase 4; Administrators bisa menulis tanpa mengubah kepemilikan (D16).
-- **P7. SFX vs EFX** (D26): PLAN.md dan CLAUDE.md masih menyebut efek endpoint (EFX). Perbarui keduanya, atau minta riset EFX lebih lanjut.
+- ~~**P7. SFX vs EFX** (D26)~~: pemilik repo setuju; PLAN.md dan CLAUDE.md diperbarui ke SFX.
