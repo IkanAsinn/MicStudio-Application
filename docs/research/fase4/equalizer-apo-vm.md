@@ -21,6 +21,7 @@ Sebelum DLL Mic Studio dipasang, pastikan sebuah APO pihak ketiga bisa memproses
 | --- | --- | --- |
 | Cloud III terlihat sebagai perangkat asli di VM | Ya | Endpoint `{0.0.1.00000000}.{57fa6f1c-586a-4314-9726-cac1db286f11}`, deskripsi `HyperX Cloud III` |
 | APO pihak ketiga memproses mic Cloud III tanpa test-signing, dengan Secure Boot aktif | **Ya** | `Preamp: -20 dB` di `config.txt` membuat rekaman Voice Recorder jauh lebih pelan (laporan pemilik repo) |
+| SFX berlaku di browser (Edge, WebRTC `getUserMedia` + MediaRecorder, halaman contoh `webrtc.github.io/samples/.../record/`) | **Ya** | `Preamp -20 dB` membuat suara pelan dan `+20 dB` membuatnya keras (laporan pemilik repo) |
 | Nilai yang ditulis Equalizer APO | `{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5` (SFX) = `{EACD2258-FCAC-4FF4-B36D-419E924A6D79}`, dan `{d3993a3f-99c2-4402-b5ec-a92a0367664b},5` (REG_MULTI_SZ) = `{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}` (mode pemrosesan Default) | Selisih antara `vm-before-…reg` dan `vm-after-…reg` |
 | Efek Windows yang sudah ada sebelumnya | `VocaEffectPack` (`{9e6136e0-57ab-4949-b57a-3627be142855},100`), dengan efek berketerangan "Reduces background noise … using AI". Kemungkinan Voice Clarity Windows 11. Tetap ada setelah Equalizer APO dipasang. | Kedua berkas `.reg` |
 | Endpoint lain (mic HD Audio virtual) | Tidak diberi APO | Selisih `.reg` hanya mengubah cache format di bagian `Properties` |
@@ -45,7 +46,7 @@ Hasil `Get-Acl` setelah Equalizer APO terpasang, untuk key Cloud III (`{57fa6f1c
 ## Belum diketahui
 
 - Flag pewarisan ACE `BUILTIN\Users: QueryValues, SetValue` di `FxProperties`. Belum diketahui apakah ACE itu berlaku untuk key itu sendiri atau hanya untuk subkey. Kalau berlaku untuk key itu sendiri, pengguna biasa bisa mengubah nilai efek endpoint tanpa admin.
-- Apakah SFX tetap berlaku di Discord, Teams, Zoom, dan browser, terutama aplikasi yang membuka mic dalam mode RAW atau Communications.
+- Apakah SFX tetap berlaku di Discord, Teams, dan Zoom, terutama aplikasi yang membuka mic dalam mode RAW atau Communications. Browser (Edge, WebRTC) sudah terbukti; lihat tabel hasil.
 - Apakah `,7` (EFX) bisa dipakai di endpoint ini.
 
 ## Berkas
