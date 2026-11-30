@@ -78,3 +78,14 @@ jobs:
         run: |
           cmake -S windows/apo/shim -B build/shim -A x64
           cmake --build build/shim --config Release
+      - name: DLL dan exe tidak bergantung pada VC++ Redistributable
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          foreach ($f in 'build\shim\Release\MicStudioApo.dll', 'target\release\MicStudio.exe') {
+            $deps = & $dumpbin.FullName /nologo /dependents $f
+            $deps
+            if ($deps -match '(?i)vcruntime|msvcp|api-ms-win-crt|ucrtbase') { throw "$f masih bergantung pada CRT dinamis" }
+          }

@@ -1,0 +1,7 @@
+# CRT (C runtime) MSVC ditautkan statis (/MT) untuk aplikasi dan pustaka APO,
+# sehingga tidak butuh Microsoft Visual C++ Redistributable (vcruntime140.dll)
+# di mesin pengguna, dan DLL APO di audiodg.exe tidak bergantung pada versi
+# vcruntime yang dimuat APO lain. Shim C++ memakai CRT yang sama
+# (windows/apo/shim/CMakeLists.txt, MSVC_RUNTIME_LIBRARY). Lihat DECISIONS D31.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
