@@ -92,7 +92,7 @@ Setelah pelepasan (konfirmasi pemilik repo): suara di Voice Recorder normal, dan
 - ~~Ulangi langkah 7 dari snapshot bersih dengan ekspor registry before/during/after.~~ Selesai (lihat atas).
 - ~~E4: beberapa aplikasi sekaligus; `--status` tidak boleh `disabled`.~~ Selesai.
 - ~~Edge dengan AGC/NS/AEC browser aktif~~ Selesai (lihat bawah).
-- Discord, Teams, Zoom.
+- ~~Discord~~ Selesai (lihat bawah). Teams, Zoom.
 
 ## Edge dengan pemrosesan WebRTC bawaan (2026-11-30)
 
@@ -101,3 +101,7 @@ Setelah pemasangan ulang (EFX, `--status` bersih), halaman sampel WebRTC getUser
 - Sebelum `Restart-Service Audiosrv`, perubahan `gain_db` tidak terdengar di Edge. Sesudah restart, suara Edge berubah, dan perubahan `gain_db` berikutnya (-20, +20, 0) **langsung terdengar** tanpa restart lagi (live reload D34). Penilaian telinga pemilik repo.
 - Penjelasan paling mungkin: stream mic Edge sudah ada sebelum `--install`; Windows hanya memasang efek saat graf stream dibangun ulang. Ini perilaku Windows, bukan kegagalan APO. Akibatnya untuk pemasang final: setelah memasang (dan melepas), aplikasi yang sedang memakai mic harus membuka ulang stream, atau Audiosrv direstart. Dicatat di NEXT_STEPS.
 - AGC browser tidak menghapus efek gain secara nyata dalam uji singkat ini. Input volume Cloud III di `mmsys.cpl` tidak berubah selama uji (AGC Edge tidak menggeser volume mic Windows kali ini, berbeda dengan kejadian volume 0 sebelumnya). Belum diukur apakah AGC menormalkan gain dalam sesi panjang.
+
+## Discord (2026-11-30)
+
+Mic Studio terpasang (EFX), Discord desktop dengan pengaturan suara default (noise suppression bawaan Discord tidak diubah). Perubahan `gain_db` di `active.json` terdengar lewat Mic Test Discord: "aman" menurut pemilik repo (penilaian telinga). Detail versi Discord dan mode suara tidak dicatat.
