@@ -5,7 +5,7 @@ Langkah berurutan yang harus dilakukan sendiri di Windows, karena cloud (Linux) 
 ## 0. Persiapan (laptop, tanpa menyentuh audio)
 
 1. Pasang Rust x64 (`rustup`, toolchain `stable-x86_64-pc-windows-msvc`).
-2. Pasang Visual Studio 2022 Build Tools: workload "Desktop development with C++", Windows 11 SDK, CMake. Di tab **Individual components**, pasang juga **"MSVC v143 - VS 2022 C++ x64/x86 Spectre-mitigated libs (Latest)"**. Komponen ini wajib karena DLL dibangun dengan `/Qspectre`; tanpa komponen ini build berhenti dengan `error MSB8040`. Flag `/Qspectre` sengaja tidak dilepas, karena DLL berjalan di `audiodg.exe`, proses sistem.
+2. Pasang Visual Studio 2022 Build Tools: workload "Desktop development with C++", Windows 11 SDK, CMake. Di tab **Individual components**, pasang juga **"MSVC v143 - VS 2022 C++ x64/x86 Spectre-mitigated libs (Latest)"**. Komponen ini wajib karena DLL dibangun dengan `/Qspectre`; tanpa komponen ini build berhenti dengan `error MSB8040`. Flag `/Qspectre` sengaja tidak dilepas, karena DLL berjalan di `audiodg.exe`, proses sistem. Pasang juga **"C++ ATL for latest v143 build tools (x86 & x64)"** dan **"C++ ATL for latest v143 build tools with Spectre Mitigations (x86 & x64)"**. Kode shim tidak memakai ATL, tetapi `audiobaseprocessingobject.lib` dari Windows SDK meminta `atls.lib`; tanpa komponen ini link berhenti dengan `LNK1104: cannot open file 'atls.lib'`.
 3. Clone repo, lalu jalankan:
    ```
    cargo test --workspace
