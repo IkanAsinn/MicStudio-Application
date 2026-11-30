@@ -1,7 +1,8 @@
 //! Benchmark tenggat 10 ms per frame.
 //!
-//! HASIL HANYA RELATIF (Linux, mesin cloud/CI). Angka final diukur di laptop
-//! Windows dengan Cloud 3. Jalankan: `cargo bench -p dsp-core --bench deadline`.
+//! Hanya mengukur rantai DSP pada satu core, tanpa overhead `audiodg.exe` dan
+//! mesin audio Windows. Angka final diukur setelah APO berjalan (Lapisan 2).
+//! Jalankan: `cargo bench -p dsp-core --bench deadline`.
 
 #![allow(clippy::field_reassign_with_default)]
 
@@ -88,7 +89,11 @@ fn run(name: &str, effects: bool, params: ChainParams) {
 
 fn main() {
     // `cargo test --benches` memanggil dengan --bench; selalu jalankan.
-    println!("Benchmark tenggat 10 ms (RELATIF, Linux; bukan angka final)");
+    println!(
+        "Benchmark tenggat 10 ms (OS: {}, {}; hanya rantai DSP, bukan angka final APO)",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
     run("efek mati (bypass)", false, full_params(true));
     run("rantai default (netral)", true, ChainParams::default());
     run("rantai penuh tanpa NS", true, full_params(false));

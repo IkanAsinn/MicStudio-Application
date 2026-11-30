@@ -54,9 +54,24 @@ Terakhir diperbarui: 2026-11-30.
 - Fork `nnnoiseless` untuk menghapus alokasi frame pertama (DECISIONS D8).
 - Tuning preset dengan rekaman asli mic Cloud III.
 
-## Benchmark (RELATIF, Linux, 4 core; bukan angka final)
+## Benchmark rantai DSP
 
-`cargo bench -p dsp-core --bench deadline`, per frame 10 ms:
+`cargo bench -p dsp-core --bench deadline`, per frame 10 ms. Kedua tabel hanya mengukur rantai DSP pada satu core, tanpa overhead `audiodg.exe` dan mesin audio Windows.
+
+### Laptop Windows pemilik repo (2026-11-30)
+
+Dijalankan oleh pemilik repo sebagai langkah 0.3 di `NEXT_STEPS_WINDOWS.md` dan hasilnya disalin apa adanya. Hasil `cargo test`, clippy, dan harness pada langkah yang sama belum dicatat di sini. Model CPU dan status daya (listrik/baterai) tidak dicatat. Build sebelum judul benchmark menampilkan OS, sehingga keluarannya masih bertuliskan "Linux".
+
+| Konfigurasi | Rata-rata | p99 | Maks | Beban rata-rata |
+| --- | --- | --- | --- | --- |
+| Efek mati (bypass) | 2,0 µs | 3,2 µs | 20,4 µs | 0,020% |
+| Rantai default (netral) | 11,7 µs | 14,9 µs | 43,6 µs | 0,117% |
+| Rantai penuh tanpa NS | 36,3 µs | 45,5 µs | 177,6 µs | 0,363% |
+| Rantai penuh + RNNoise | 83,6 µs | 114,7 µs | 235,6 µs | 0,836% |
+
+Profil Hemat (rantai penuh + RNNoise) memakai rata-rata 0,84% dari tenggat pada satu core. Ini indikasi kuat target PLAN (CPU < 2% di profil Hemat) tercapai, tetapi **belum** membuktikannya: angka final diukur setelah APO berjalan di `audiodg.exe` (Lapisan 2).
+
+### Mesin cloud Linux (RELATIF, 4 core)
 
 | Konfigurasi | Rata-rata | p99 | Maks | Beban rata-rata |
 | --- | --- | --- | --- | --- |
@@ -65,7 +80,7 @@ Terakhir diperbarui: 2026-11-30.
 | Rantai penuh tanpa NS | 41,9 µs | 59,5 µs | 134,3 µs | 0,419% |
 | Rantai penuh + RNNoise | 135,8 µs | 220,6 µs | 2634,5 µs | 1,358% |
 
-Nilai maksimum bervariasi antar-run (run lain: 762 µs untuk RNNoise) karena mesin cloud dibagi; tetap jauh di bawah tenggat 10 ms. Target PLAN (CPU < 2% di profil Hemat) harus diukur di laptop.
+Nilai maksimum bervariasi antar-run (run lain: 762 µs untuk RNNoise) karena mesin cloud dibagi; tetap jauh di bawah tenggat 10 ms.
 
 ## Evaluasi objektif (sinyal sintetis, bukan penilaian telinga)
 
