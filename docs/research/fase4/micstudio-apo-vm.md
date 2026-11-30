@@ -92,7 +92,7 @@ Setelah pelepasan (konfirmasi pemilik repo): suara di Voice Recorder normal, dan
 - ~~Ulangi langkah 7 dari snapshot bersih dengan ekspor registry before/during/after.~~ Selesai (lihat atas).
 - ~~E4: beberapa aplikasi sekaligus; `--status` tidak boleh `disabled`.~~ Selesai.
 - ~~Edge dengan AGC/NS/AEC browser aktif~~ Selesai (lihat bawah).
-- ~~Discord~~ Selesai (lihat bawah). Teams, Zoom.
+- ~~Discord~~ Selesai (lihat bawah). Teams dan Zoom tidak diuji atas keputusan pemilik repo (2026-11-30).
 
 ## Edge dengan pemrosesan WebRTC bawaan (2026-11-30)
 
