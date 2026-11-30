@@ -35,6 +35,7 @@ Hasil sejauh ini ada di `docs/research/fase4/equalizer-apo-vm.md`. VM: VMware Wo
 5. Cek interaksi dengan efek suara bawaan Windows 11. Di VM, endpoint Cloud III sudah punya `VocaEffectPack` ("Reduces background noise … using AI", kemungkinan Voice Clarity). Pastikan apakah efek itu aktif bersamaan dengan Mic Studio dan bagaimana mematikannya per perangkat.
 6. ~~Registrasi `AudioEngine\AudioProcessingObjects`~~ **Selesai**: Equalizer APO menulis entri di sana untuk CLSID-nya; pemasang Mic Studio kini juga menulisnya (D29, belum diuji di Windows).
 7. Lalu pasang Mic Studio sendiri di VM (dari snapshot bersih): `--uninstall` (harus no-op), `--install`, `--status`, uji `Preamp`-setara lewat `active.json`, `--uninstall`, dan bandingkan ekspor registry sebelum-sesudah.
+   **Sebagian selesai** (`docs/research/fase4/micstudio-apo-vm.md`): APO termuat dan `gain_db` terdengar setelah perbaikan agregasi COM (D33). Masih: ulangi dari snapshot bersih dengan snap before/during/after, uji E4 (beberapa aplikasi sekaligus, `--status` tidak boleh `disabled`), WebRTC di Edge, dan bandingkan ekspor registry.
 
 ## 2. Lapisan 1: harness di Windows
 

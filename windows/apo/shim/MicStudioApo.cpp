@@ -195,7 +195,8 @@ STDMETHODIMP CMicStudioApo::InnerUnknown::QueryInterface(REFIID riid, void** ppv
     } else if (riid == __uuidof(IAudioSystemEffects) || riid == __uuidof(IAudioSystemEffects2)) {
         *ppv = static_cast<IAudioSystemEffects2*>(self);
     } else {
-        ApoTrace("QueryInterface E_NOINTERFACE {%08lX-...}", riid.Data1);
+        // Tidak dicatat: audiodg menanyakan puluhan antarmuka opsional untuk
+        // setiap instance (IMarshal dll.; uji VM), dan log cepat penuh.
         return E_NOINTERFACE;
     }
     // Antarmuka APO mendelegasi: AddRef sampai ke objek luar bila diagregasi.
