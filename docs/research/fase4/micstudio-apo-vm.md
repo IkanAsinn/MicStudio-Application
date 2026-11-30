@@ -128,4 +128,12 @@ Uji tulis sebagai LOCAL SERVICE (tugas terjadwal, `whoami` = `nt authority\local
 | buka-tulis DLL | ditolak, tetapi kemungkinan karena DLL sedang dimuat audiodg (sharing violation), **bukan** karena ACL; bukan bukti |
 | buat berkas di `Program Files\MicStudio` | **boleh (salah)**, akibat izin manual di atas |
 
-Belum: uji yang sama sebagai pengguna biasa (tanpa elevasi), dan ulang setelah izin Program Files direset (`icacls ... /reset /T`) dengan build yang memuat D36.
+Pemeriksaan D36 di VM (build `MicStudio.exe` dengan f1af664):
+
+1. Dengan izin manual: `--status` → `Izin DLL: TIDAK AMAN: ...MicStudioApo.dll: pemiliknya S-1-5-21-…-1001 (bukan admin/SYSTEM)`. Pemilik DLL adalah akun pengguna karena DLL disalin dari proses tanpa elevasi.
+2. `icacls /reset /T` saja tidak cukup: ACE `CREATOR OWNER:(OI)(CI)(IO)(F)` warisan Program Files menjadi ACE penuh untuk pemilik (akun pengguna), dan `--status` tetap `TIDAK AMAN`.
+3. `icacls "C:\Program Files\MicStudio" /setowner *S-1-5-32-544 /T` lalu `/reset /T`: DLL hanya SYSTEM/Administrators `(F)`, Users dan paket aplikasi `(RX)`; `--status` → `Izin DLL: aman`.
+
+Jadi pembacaan ACL Windows (`win/dll_acl.rs`) terbukti menolak dan meloloskan dengan benar pada kasus ini. `--install` yang menolak belum dijalankan langsung (memakai fungsi yang sama).
+
+Belum: uji tulis sebagai pengguna biasa (tanpa elevasi), dan ulang uji LOCAL SERVICE untuk `Program Files\MicStudio` setelah perbaikan.
