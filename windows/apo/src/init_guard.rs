@@ -1,15 +1,26 @@
 //! Penanda inisialisasi: mematikan efek APO sendiri setelah kegagalan
 //! berulang (PLAN.md, "Fail-open").
 //!
+//! Yang dihitung adalah **proses** `audiodg.exe`, bukan instance APO. Sebagai
+//! SFX, satu instance dibuat per aplikasi yang membuka mic, jadi beberapa
+//! instance bisa hidup bersamaan di satu proses; semuanya mati bersama bila
+//! proses crash.
+//!
 //! Cara kerja (tanpa I/O di thread audio):
-//! - `LockForProcess` -> [`InitGuard::begin`]: penghitung `pending` dinaikkan
-//!   dan disimpan *sebelum* pemrosesan dimulai.
-//! - `UnlockForProcess` (berhenti normal) -> [`InitGuard::end_clean`]:
-//!   penghitung dikembalikan ke 0.
-//! - Bila `audiodg.exe` crash di tengah, `end_clean` tidak pernah terjadi,
-//!   jadi penghitung tetap naik. Setelah [`MAX_PENDING`] sesi berturut-turut
-//!   tanpa penutupan bersih, APO melewatkan audio apa adanya sampai pengguna
-//!   menekan "Perbaiki" di aplikasi ([`InitGuard::reset_by_user`]).
+//! - `LockForProcess` -> [`InitGuard::begin`]: instance pertama di proses ini
+//!   menaikkan `pending` dan menyimpannya *sebelum* pemrosesan dimulai.
+//!   Instance berikutnya di proses yang sama hanya memeriksa status nonaktif.
+//! - `UnlockForProcess` (berhenti normal) -> [`InitGuard::end`] dengan
+//!   `clean = true`: proses ini terbukti berjalan, `pending` kembali ke 0.
+//! - Bila `audiodg.exe` crash sebelum ada penutupan bersih, `pending` tetap
+//!   naik. Setelah [`MAX_PENDING`] proses berturut-turut seperti itu, APO
+//!   melewatkan audio apa adanya sampai pengguna menekan "Perbaiki" di
+//!   aplikasi ([`InitGuard::reset_by_user`]).
+//!
+//! Status per proses ([`ProcessState`]) dijaga satu `Mutex` di `ffi.rs`, jadi
+//! baca-ubah-tulis berkas penanda tidak berbalapan antar-thread. Lock ini
+//! hanya dipakai di `LockForProcess`/`UnlockForProcess`, tidak di jalur
+//! pemrosesan audio. Berkas ditulis atomik (berkas sementara lalu ganti nama).
 //!
 //! Penanda rusak atau tidak bisa ditulis juga berarti bypass: tanpa
 //! penanda, crash berulang tidak bisa dideteksi.
@@ -63,6 +74,24 @@ pub enum GuardDecision {
     Bypass(&'static str),
 }
 
+/// Status penanda milik satu proses `audiodg.exe`.
+#[derive(Debug, Default)]
+pub struct ProcessState {
+    /// Instance yang sedang berjalan setelah `begin` memberi `Proceed`.
+    active: u32,
+    /// Proses ini sudah menaikkan `pending` dan belum ditutup bersih.
+    counted: bool,
+}
+
+impl ProcessState {
+    pub const fn new() -> Self {
+        Self {
+            active: 0,
+            counted: false,
+        }
+    }
+}
+
 pub struct InitGuard<M: MarkerStore> {
     store: M,
 }
@@ -77,7 +106,9 @@ impl<M: MarkerStore> InitGuard<M> {
         self.store.save(&b)
     }
 
-    pub fn begin(&self) -> GuardDecision {
+    /// Dipanggil dari `LockForProcess`. Bila hasilnya `Proceed`, pemanggil
+    /// wajib memanggil [`InitGuard::end`] tepat sekali untuk instance itu.
+    pub fn begin(&self, proc_state: &mut ProcessState) -> GuardDecision {
         let mut state = match self.store.load() {
             Ok(None) => State::fresh(),
             Ok(Some(b)) => match State::parse(&b) {
@@ -96,28 +127,44 @@ impl<M: MarkerStore> InitGuard<M> {
         if state.disabled {
             return GuardDecision::Bypass("APO dinonaktifkan setelah kegagalan berulang");
         }
-        if state.pending >= MAX_PENDING {
-            state.disabled = true;
-            let _ = self.save(&state);
-            return GuardDecision::Bypass("APO dinonaktifkan setelah kegagalan berulang");
+        if !proc_state.counted {
+            if state.pending >= MAX_PENDING {
+                state.disabled = true;
+                let _ = self.save(&state);
+                return GuardDecision::Bypass("APO dinonaktifkan setelah kegagalan berulang");
+            }
+            state.pending += 1;
+            if self.save(&state).is_err() {
+                return GuardDecision::Bypass("penanda inisialisasi tidak bisa ditulis");
+            }
+            proc_state.counted = true;
         }
-        state.pending += 1;
-        match self.save(&state) {
-            Ok(()) => GuardDecision::Proceed,
-            Err(_) => GuardDecision::Bypass("penanda inisialisasi tidak bisa ditulis"),
-        }
+        proc_state.active = proc_state.active.saturating_add(1);
+        GuardDecision::Proceed
     }
 
-    /// Penutupan bersih: sesi ini tidak crash.
-    pub fn end_clean(&self) -> io::Result<()> {
+    /// Akhir satu instance yang mendapat `Proceed`. `clean = true` berarti
+    /// penutupan normal (`UnlockForProcess`): proses ini berjalan, jadi
+    /// `pending` dikembalikan ke 0. `clean = false` (instance gagal atau
+    /// dibongkar tanpa Unlock) tidak mengubah berkas.
+    pub fn end(&self, proc_state: &mut ProcessState, clean: bool) -> io::Result<()> {
+        proc_state.active = proc_state.active.saturating_sub(1);
+        if !clean || !proc_state.counted {
+            return Ok(());
+        }
         let mut state = match self.store.load()? {
             Some(b) => State::parse(&b).unwrap_or_else(State::fresh),
             None => State::fresh(),
         };
-        if !state.disabled {
-            state.pending = 0;
+        if state.disabled {
+            return Ok(());
         }
-        self.save(&state)
+        state.pending = 0;
+        self.save(&state)?;
+        // Instance berikutnya di proses ini dihitung lagi, sehingga crash
+        // setelah titik ini tetap tercatat.
+        proc_state.counted = false;
+        Ok(())
     }
 
     /// Tombol "Perbaiki" di aplikasi: aktifkan kembali.
@@ -175,42 +222,99 @@ mod tests {
         }
     }
 
+    fn pending(m: &Mem) -> u32 {
+        State::parse(m.data.borrow().as_deref().unwrap())
+            .unwrap()
+            .pending
+    }
+
     #[test]
     fn clean_sessions_never_disable() {
         let m = Mem::default();
         let g = InitGuard::new(&m);
+        let mut p = ProcessState::new();
         for _ in 0..20 {
-            assert_eq!(g.begin(), GuardDecision::Proceed);
-            g.end_clean().unwrap();
+            assert_eq!(g.begin(&mut p), GuardDecision::Proceed);
+            g.end(&mut p, true).unwrap();
         }
         assert!(!g.is_disabled());
     }
 
+    /// Satu proses crash = satu kegagalan; proses baru = `ProcessState` baru.
     #[test]
     fn repeated_crashes_disable_until_user_reset() {
         let m = Mem::default();
         let g = InitGuard::new(&m);
         for _ in 0..MAX_PENDING {
-            assert_eq!(g.begin(), GuardDecision::Proceed); // crash: tanpa end_clean
+            let mut p = ProcessState::new();
+            assert_eq!(g.begin(&mut p), GuardDecision::Proceed); // crash: tanpa end
         }
-        assert!(matches!(g.begin(), GuardDecision::Bypass(_)));
+        let mut p = ProcessState::new();
+        assert!(matches!(g.begin(&mut p), GuardDecision::Bypass(_)));
         assert!(g.is_disabled());
         // Penutupan bersih saat bypass tidak mengaktifkan kembali.
-        g.end_clean().unwrap();
-        assert!(matches!(g.begin(), GuardDecision::Bypass(_)));
+        g.end(&mut p, true).unwrap();
+        assert!(matches!(
+            g.begin(&mut ProcessState::new()),
+            GuardDecision::Bypass(_)
+        ));
         g.reset_by_user().unwrap();
-        assert_eq!(g.begin(), GuardDecision::Proceed);
+        assert_eq!(g.begin(&mut ProcessState::new()), GuardDecision::Proceed);
+    }
+
+    /// Banyak aplikasi membuka mic bersamaan (SFX: satu instance per stream)
+    /// tidak boleh dianggap crash berulang.
+    #[test]
+    fn concurrent_streams_in_one_process_never_disable() {
+        let m = Mem::default();
+        let g = InitGuard::new(&m);
+        let mut p = ProcessState::new();
+        for _ in 0..(MAX_PENDING * 4) {
+            assert_eq!(g.begin(&mut p), GuardDecision::Proceed);
+        }
+        assert_eq!(pending(&m), 1);
+        assert!(!g.is_disabled());
+        // Proses lain sesudahnya (crash ini dihitung sekali).
+        let mut q = ProcessState::new();
+        assert_eq!(g.begin(&mut q), GuardDecision::Proceed);
+        assert_eq!(pending(&m), 2);
+    }
+
+    /// Satu stream selesai normal: proses sehat, `pending` 0, dan stream
+    /// berikutnya di proses yang sama dihitung lagi.
+    #[test]
+    fn clean_end_resets_and_later_crash_still_counts() {
+        let m = Mem::default();
+        let g = InitGuard::new(&m);
+        let mut p = ProcessState::new();
+        g.begin(&mut p);
+        g.begin(&mut p);
+        g.end(&mut p, true).unwrap();
+        assert_eq!(pending(&m), 0);
+        g.begin(&mut p);
+        assert_eq!(pending(&m), 1);
+    }
+
+    #[test]
+    fn unclean_end_keeps_count() {
+        let m = Mem::default();
+        let g = InitGuard::new(&m);
+        let mut p = ProcessState::new();
+        g.begin(&mut p);
+        g.end(&mut p, false).unwrap();
+        assert_eq!(pending(&m), 1);
     }
 
     #[test]
     fn one_crash_then_clean_recovers() {
         let m = Mem::default();
         let g = InitGuard::new(&m);
-        g.begin();
-        g.begin();
-        g.end_clean().unwrap();
+        g.begin(&mut ProcessState::new());
+        let mut p = ProcessState::new();
+        g.begin(&mut p);
+        g.end(&mut p, true).unwrap();
         for _ in 0..MAX_PENDING {
-            assert_eq!(g.begin(), GuardDecision::Proceed);
+            assert_eq!(g.begin(&mut ProcessState::new()), GuardDecision::Proceed);
         }
     }
 
@@ -219,14 +323,17 @@ mod tests {
         let m = Mem::default();
         *m.data.borrow_mut() = Some(b"{rusak".to_vec());
         let g = InitGuard::new(&m);
-        assert!(matches!(g.begin(), GuardDecision::Bypass(_)));
+        assert!(matches!(
+            g.begin(&mut ProcessState::new()),
+            GuardDecision::Bypass(_)
+        ));
         assert!(g.is_disabled());
         let m2 = Mem {
             fail_save: true,
             ..Default::default()
         };
         assert!(matches!(
-            InitGuard::new(&m2).begin(),
+            InitGuard::new(&m2).begin(&mut ProcessState::new()),
             GuardDecision::Bypass(_)
         ));
     }

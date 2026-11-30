@@ -22,7 +22,7 @@ use dsp_core::exchange::{self, ParamReceiver, ParamSender};
 use dsp_core::{ChainParams, CompiledParams, NsProfile, Processor};
 use preset::{decide_active, ActiveDecision};
 
-use crate::init_guard::{FileMarker, GuardDecision, InitGuard};
+use crate::init_guard::{FileMarker, GuardDecision, InitGuard, ProcessState};
 use crate::install_state::{InstallState, INSTALL_STATE_FILE};
 
 /// Versi ABI; shim C++ menolak DLL dengan versi berbeda.
@@ -46,6 +46,19 @@ pub const GUARD_FILE: &str = "apo-guard.json";
 pub const GUARD_DIR: &str = "guard";
 
 /// Lokasi penanda inisialisasi di folder data.
+/// Status penanda inisialisasi milik proses ini (satu `audiodg.exe`), dipakai
+/// bersama semua instance APO. Lock hanya diambil di `msapo_open` dan
+/// `msapo_close` (LockForProcess/UnlockForProcess), tidak di `msapo_process`.
+static PROCESS_GUARD: std::sync::Mutex<ProcessState> = std::sync::Mutex::new(ProcessState::new());
+
+fn with_process_guard<R>(f: impl FnOnce(&mut ProcessState) -> R) -> R {
+    // Mutex teracuni (panic di tengah) tetap dipakai: isinya hanya penghitung.
+    let mut g = PROCESS_GUARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(&mut g)
+}
+
 pub fn guard_path(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join(GUARD_DIR).join(GUARD_FILE)
 }
@@ -272,14 +285,22 @@ pub unsafe extern "C" fn msapo_open(
             return std::ptr::null_mut();
         }
         let gp = guard_path(&dir);
-        let guard = InitGuard::new(FileMarker { path: gp.clone() }).begin();
+        let marker = InitGuard::new(FileMarker { path: gp.clone() });
+        let guard = with_process_guard(|p| marker.begin(p));
+        let counted = guard == GuardDecision::Proceed;
         let config = read_opt(&dir.join(ACTIVE_FILE), preset::settings::MAX_ACTIVE_BYTES);
         match MsApo::new(sample_rate, channels, config.as_deref(), guard) {
             Some(mut a) => {
-                a.guard_path = Some(gp);
+                // Hanya instance yang dihitung `begin` yang wajib memanggil `end`.
+                a.guard_path = counted.then_some(gp);
                 Box::into_raw(Box::new(a))
             }
-            None => std::ptr::null_mut(),
+            None => {
+                if counted {
+                    let _ = with_process_guard(|p| marker.end(p, false));
+                }
+                std::ptr::null_mut()
+            }
         }
     })
 }
@@ -324,10 +345,10 @@ pub unsafe extern "C" fn msapo_close(h: *mut MsApo, clean: i32) {
     guarded((), || {
         // SAFETY: kontrak fungsi; kepemilikan dikembalikan ke Rust.
         let a = unsafe { Box::from_raw(h) };
-        if clean != 0 && !a.poisoned.load(Ordering::Relaxed) {
-            if let Some(p) = &a.guard_path {
-                let _ = InitGuard::new(FileMarker { path: p.clone() }).end_clean();
-            }
+        if let Some(p) = &a.guard_path {
+            let clean = clean != 0 && !a.poisoned.load(Ordering::Relaxed);
+            let marker = InitGuard::new(FileMarker { path: p.clone() });
+            let _ = with_process_guard(|s| marker.end(s, clean));
         }
         drop(a);
     });
@@ -432,6 +453,22 @@ pub unsafe extern "C" fn msapo_is_poisoned(h: *const MsApo) -> i32 {
 mod tests {
     use super::*;
 
+    /// Tes yang memanggil `msapo_open` berbagi `PROCESS_GUARD`; jalankan
+    /// berurutan dan mulai dari proses "baru".
+    static OPEN_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn new_process() {
+        with_process_guard(|p| *p = ProcessState::new());
+    }
+
+    fn open_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        let g = OPEN_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        new_process();
+        g
+    }
+
     fn active(effects: bool) -> Vec<u8> {
         let p = preset::builtin("voice-boost").unwrap().preset;
         preset::ActiveConfig::new(p, effects, preset::Profile::Hemat)
@@ -535,6 +572,7 @@ mod tests {
 
     #[test]
     fn open_refuses_other_endpoints() {
+        let _lock = open_test_lock();
         let d = std::env::temp_dir().join(format!("micstudio-apo-ep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
@@ -576,6 +614,7 @@ mod tests {
 
     #[test]
     fn open_uses_dir_and_guard() {
+        let _lock = open_test_lock();
         let d = std::env::temp_dir().join(format!("micstudio-apo-open-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -601,12 +640,22 @@ mod tests {
             msapo_close(h, 1);
             assert!(!d.join(GUARD_DIR).exists());
             std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
-            // Tiga sesi crash (tanpa close bersih) lalu APO bypass.
+            // Banyak stream bersamaan di satu proses: tidak dianggap crash.
+            let hs: Vec<_> = (0..crate::init_guard::MAX_PENDING * 2)
+                .map(|_| open(ep))
+                .collect();
+            assert!(hs.iter().all(|&h| (*h).effects_allowed));
+            for h in hs {
+                msapo_close(h, 1);
+            }
+            // Tiga proses crash berturut-turut (tanpa close bersih) lalu bypass.
             for _ in 0..crate::init_guard::MAX_PENDING {
+                new_process();
                 let h = open(ep);
                 assert!((*h).effects_allowed);
                 msapo_close(h, 0);
             }
+            new_process();
             let h = open(ep);
             assert!(!(*h).effects_allowed, "harus bypass setelah gagal berulang");
             msapo_close(h, 1);
@@ -616,6 +665,7 @@ mod tests {
             })
             .reset_by_user()
             .unwrap();
+            new_process();
             let h = open(ep);
             assert!((*h).effects_allowed);
             msapo_close(h, 1);
