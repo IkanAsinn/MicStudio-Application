@@ -167,7 +167,7 @@ STDMETHODIMP_(void) CMicStudioApo::APOProcess(UINT32 nIn, APO_CONNECTION_PROPERT
     float* dst = reinterpret_cast<float*>(out->pBuffer);
 
     const size_t bytes = static_cast<size_t>(frames) * m_channels * sizeof(float);
-    UINT32 flags = in->u32BufferFlags;
+    APO_BUFFER_FLAGS flags = in->u32BufferFlags;
     if (in->u32BufferFlags == BUFFER_SILENT) {
         // Isi buffer diam tidak terdefinisi: anggap nol. Di awal masa diam,
         // nol dialirkan lewat rantai agar sisa audio sebelumnya (tunda, state
