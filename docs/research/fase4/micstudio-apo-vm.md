@@ -27,6 +27,11 @@ Percobaan ini **tidak** dimulai dari snapshot bersih (APO dipasang-lepas beberap
 - Sekali audiodg menanyakan `IsOutputFormatSupported` dengan 2 kanal; kelas basis menjawab `S_FALSE` (0x1, menyarankan format lain) dan grafik tetap memakai 1 kanal.
 - Setelah pengujian, `--status` menunjukkan endpoint mic HD Audio lain punya nilai mode SFX `{d3993a3f-…},5` sendiri. Nilai itu bukan milik kita dan tidak disentuh.
 
+## Edge
+
+- Edge awalnya tidak menerima suara sama sekali, juga tanpa Mic Studio: Input volume Cloud III menjadi 0 (dipulihkan lewat `mmsys.cpl`), lalu izin/perangkat default perlu dibetulkan setelah kamera USB dicolok. Masalah VM/Edge, bukan APO.
+- Setelah itu stream Edge **melewati APO kita** (`LockForProcess ... rust=aktif`), tetapi `gain_db` baru tidak berpengaruh, juga tanpa AGC browser (`getUserMedia` dengan `autoGainControl:false`). Log hanya berisi dua `LockForProcess` untuk beberapa kali Edge dibuka, dan yang terakhir tanpa `UnlockForProcess`: audiodg memakai ulang instance yang sudah terkunci, sedangkan APO hanya membaca `active.json` di `LockForProcess`. Equalizer APO (registrasi sama) membaca ulang berkasnya saat berubah. Perbaikan: D34 (belum diuji di Windows).
+
 ## Catatan
 
 - Suara "kurang jernih" yang sempat dilaporkan ternyata karena mic yang dipilih salah, bukan karena APO (konfirmasi pemilik repo).
