@@ -27,10 +27,14 @@ public:
         *ppv = nullptr;
         // TODO(windows): audiodg dapat meminta agregasi (outer != null) untuk APO
         // berbasis CBaseAudioProcessingObject; periksa contoh SwapAPO. Untuk saat ini ditolak.
-        if (outer) return CLASS_E_NOAGGREGATION;
+        if (outer) {
+            ApoTrace("CreateInstance CLASS_E_NOAGGREGATION");
+            return CLASS_E_NOAGGREGATION;
+        }
         CMicStudioApo* p = new (std::nothrow) CMicStudioApo();
         if (!p) return E_OUTOFMEMORY;
         HRESULT hr = p->QueryInterface(riid, ppv);
+        ApoTrace("CreateInstance riid={%08lX-...} hr=0x%08lX", riid.Data1, hr);
         p->Release();
         return hr;
     }
@@ -50,10 +54,17 @@ BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID) {
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
     if (!ppv) return E_POINTER;
     *ppv = nullptr;
-    if (clsid != CLSID_MicStudioApo) return CLASS_E_CLASSNOTAVAILABLE;
+    if (clsid != CLSID_MicStudioApo) {
+        ApoTrace("DllGetClassObject CLSID lain");
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
     // DLL dan pustaka Rust harus dari profil yang sama; bila tidak, tolak
     // (audiodg tidak memuat efek, audio tetap mengalir apa adanya).
-    if ((msapo_is_debug_clsid() != 0) != (MICSTUDIO_SHIM_DEBUG_CLSID != 0)) return CLASS_E_CLASSNOTAVAILABLE;
+    if ((msapo_is_debug_clsid() != 0) != (MICSTUDIO_SHIM_DEBUG_CLSID != 0)) {
+        ApoTrace("DllGetClassObject profil debug/rilis berbeda");
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+    ApoTrace("DllGetClassObject OK");
     return g_factory.QueryInterface(riid, ppv);
 }
 

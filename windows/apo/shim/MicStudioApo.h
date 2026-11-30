@@ -27,6 +27,11 @@
 extern LONG g_objects;
 extern LONG g_locks;
 
+// Log diagnosis `<ProgramData>\MicStudio\guard\apo-trace.log` (DECISIONS D32):
+// satu baris per panggilan Windows ke APO (bukan thread audio), tanpa data
+// audio, maksimal 64 KiB. Gagal menulis diabaikan. BELUM DIUJI DI WINDOWS.
+void ApoTrace(const char* fmt, ...);
+
 class CMicStudioApo
     : public CBaseAudioProcessingObject,
       public IAudioSystemEffects2 {
@@ -44,6 +49,9 @@ public:
     STDMETHOD(IsInputFormatSupported)(IAudioMediaType* pOppositeFormat,
                                       IAudioMediaType* pRequestedInputFormat,
                                       IAudioMediaType** ppSupportedInputFormat) override;
+    STDMETHOD(IsOutputFormatSupported)(IAudioMediaType* pOppositeFormat,
+                                       IAudioMediaType* pRequestedOutputFormat,
+                                       IAudioMediaType** ppSupportedOutputFormat) override;
 
     // IAudioProcessingObjectConfiguration
     STDMETHOD(LockForProcess)(UINT32 u32NumInputConnections,

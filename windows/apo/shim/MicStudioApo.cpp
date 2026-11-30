@@ -4,6 +4,8 @@
 
 #include <shlobj.h>
 
+#include <cstdarg>
+#include <cstdio>
 #include <new>
 #include <cstdint>
 #include <cstring>
@@ -48,6 +50,21 @@ bool EndpointIdUtf8(UINT32 cbDataSize, const BYTE* pbyData, std::string& out) {
     return ok;
 }
 
+// Ringkasan format untuk log: subtipe (float/pcm/lain), byte kontainer, bit
+// valid, kanal, rate.
+void DescribeFormat(IAudioMediaType* t, char* buf, size_t n) {
+    UNCOMPRESSEDAUDIOFORMAT f = {};
+    if (!t || FAILED(t->GetUncompressedAudioFormat(&f))) {
+        snprintf(buf, n, "?");
+        return;
+    }
+    const char* sub = f.guidFormatType == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT ? "float"
+                      : f.guidFormatType == KSDATAFORMAT_SUBTYPE_PCM      ? "pcm"
+                                                                          : "lain";
+    snprintf(buf, n, "%s/%lub/%luv/%luch/%.0fHz", sub, f.dwBytesPerSampleContainer, f.dwValidBitsPerSample,
+             f.dwSamplesPerFrame, static_cast<double>(f.fFramesPerSecond));
+}
+
 bool DataDirUtf8(std::string& out) {
     PWSTR wide = nullptr;
     HRESULT hr = SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_DEFAULT, nullptr, &wide);
@@ -81,6 +98,41 @@ constexpr UINT32 kRate = 48000;
 // RNNoise = 80 ms) dan pelepasan gate/kompresor.
 constexpr UINT32 kSilenceFlushFrames = kRate / 10;
 }  // namespace
+
+void ApoTrace(const char* fmt, ...) {
+    constexpr LONGLONG kMaxBytes = 64 * 1024;
+    char line[512];
+    const int head = snprintf(line, sizeof(line), "%llu pid=%lu tid=%lu ", GetTickCount64(), GetCurrentProcessId(),
+                              GetCurrentThreadId());
+    if (head < 0) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int body = vsnprintf(line + head, sizeof(line) - head - 2, fmt, ap);
+    va_end(ap);
+    if (body < 0) return;
+    size_t len = strnlen(line, sizeof(line) - 2);
+    line[len++] = '\r';
+    line[len++] = '\n';
+    PWSTR base = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_DEFAULT, nullptr, &base)) || !base) {
+        CoTaskMemFree(base);
+        return;
+    }
+    wchar_t path[MAX_PATH];
+    const int pn = swprintf(path, MAX_PATH, L"%s\\MicStudio\\guard\\apo-trace.log", base);
+    CoTaskMemFree(base);
+    if (pn <= 0) return;
+    // Folder `guard` dibuat pemasang; tidak dibuat di sini. Link tidak diikuti.
+    HANDLE f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER size = {};
+    if (GetFileSizeEx(f, &size) && size.QuadPart + static_cast<LONGLONG>(len) <= kMaxBytes) {
+        DWORD written = 0;
+        WriteFile(f, line, static_cast<DWORD>(len), &written, nullptr);
+    }
+    CloseHandle(f);
+}
 
 const CRegAPOProperties<1> CMicStudioApo::sm_RegProperties(
     CLSID_MicStudioApo, MICSTUDIO_APO_FRIENDLY_NAME, L"Hak cipta pemilik repo",
@@ -126,6 +178,7 @@ STDMETHODIMP CMicStudioApo::QueryInterface(REFIID riid, void** ppv) {
     } else if (riid == __uuidof(IAudioSystemEffects) || riid == __uuidof(IAudioSystemEffects2)) {
         *ppv = static_cast<IAudioSystemEffects2*>(this);
     } else {
+        ApoTrace("QueryInterface E_NOINTERFACE {%08lX-...}", riid.Data1);
         return E_NOINTERFACE;
     }
     AddRef();
@@ -134,7 +187,12 @@ STDMETHODIMP CMicStudioApo::QueryInterface(REFIID riid, void** ppv) {
 
 STDMETHODIMP CMicStudioApo::Initialize(UINT32 cbDataSize, BYTE* pbyData) {
     // Tolak DLL Rust dengan ABI lain: lebih aman tidak dimuat sama sekali.
-    if (msapo_abi_version() != MSAPO_ABI_VERSION) return E_FAIL;
+    ApoTrace("Initialize cb=%u (sizeof APOInitSystemEffects2=%u)", cbDataSize,
+             static_cast<unsigned>(sizeof(APOInitSystemEffects2)));
+    if (msapo_abi_version() != MSAPO_ABI_VERSION) {
+        ApoTrace("Initialize E_FAIL: ABI Rust berbeda");
+        return E_FAIL;
+    }
     // Catat endpoint tempat APO dimuat. Pengguna biasa bisa menulis CLSID kita
     // ke FxProperties endpoint lain (riset Fase 4); msapo_open membandingkan
     // id ini dengan install.json dan menolak endpoint lain (audio disalin).
@@ -154,6 +212,7 @@ STDMETHODIMP CMicStudioApo::Initialize(UINT32 cbDataSize, BYTE* pbyData) {
     if (pbyData != nullptr && cbDataSize < sizeof(APOInitBaseStruct)) return E_INVALIDARG;
     m_endpointUtf8.clear();
     if (!EndpointIdUtf8(cbDataSize, pbyData, m_endpointUtf8)) m_endpointUtf8.clear();
+    ApoTrace("Initialize S_OK endpoint=%s", m_endpointUtf8.empty() ? "(tidak diketahui)" : m_endpointUtf8.c_str());
     m_bIsInitialized = true;
     return S_OK;
 }
@@ -165,23 +224,48 @@ STDMETHODIMP CMicStudioApo::IsInputFormatSupported(IAudioMediaType* pOppositeFor
     *ppSupportedInputFormat = nullptr;
     UNCOMPRESSEDAUDIOFORMAT f = {};
     HRESULT hr = pRequestedInputFormat->GetUncompressedAudioFormat(&f);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) {
+        ApoTrace("IsInputFormatSupported GetUncompressedAudioFormat hr=0x%08lX", hr);
+        return hr;
+    }
+    char req[96], opp[96];
+    DescribeFormat(pRequestedInputFormat, req, sizeof(req));
+    DescribeFormat(pOppositeFormat, opp, sizeof(opp));
     const bool ok = f.guidFormatType == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT && f.dwBytesPerSampleContainer == 4 &&
                     f.dwSamplesPerFrame >= 1 && f.dwSamplesPerFrame <= 16 && f.fFramesPerSecond == kRate;
     if (ok) {
         // TODO(windows): jika mesin meminta format lain, sarankan float32 48 kHz lewat
         // CreateAudioMediaType dan kembalikan S_FALSE (lihat SwapAPO).
         // https://learn.microsoft.com/windows/win32/api/audiomediatype/nf-audiomediatype-createaudiomediatype
-        return CBaseAudioProcessingObject::IsInputFormatSupported(pOppositeFormat, pRequestedInputFormat,
-                                                                  ppSupportedInputFormat);
+        hr = CBaseAudioProcessingObject::IsInputFormatSupported(pOppositeFormat, pRequestedInputFormat,
+                                                                ppSupportedInputFormat);
+        ApoTrace("IsInputFormatSupported req=%s opp=%s -> basis hr=0x%08lX", req, opp, hr);
+        return hr;
     }
+    ApoTrace("IsInputFormatSupported req=%s opp=%s -> APOERR_FORMAT_NOT_SUPPORTED", req, opp);
     return APOERR_FORMAT_NOT_SUPPORTED;
+}
+
+STDMETHODIMP CMicStudioApo::IsOutputFormatSupported(IAudioMediaType* pOppositeFormat,
+                                                     IAudioMediaType* pRequestedOutputFormat,
+                                                     IAudioMediaType** ppSupportedOutputFormat) {
+    // Hanya mencatat; keputusan tetap milik kelas basis.
+    const HRESULT hr = CBaseAudioProcessingObject::IsOutputFormatSupported(pOppositeFormat, pRequestedOutputFormat,
+                                                                           ppSupportedOutputFormat);
+    char req[96], opp[96];
+    DescribeFormat(pRequestedOutputFormat, req, sizeof(req));
+    DescribeFormat(pOppositeFormat, opp, sizeof(opp));
+    ApoTrace("IsOutputFormatSupported req=%s opp=%s -> basis hr=0x%08lX", req, opp, hr);
+    return hr;
 }
 
 STDMETHODIMP CMicStudioApo::LockForProcess(UINT32 nIn, APO_CONNECTION_DESCRIPTOR** ppIn, UINT32 nOut,
                                            APO_CONNECTION_DESCRIPTOR** ppOut) {
     HRESULT hr = CBaseAudioProcessingObject::LockForProcess(nIn, ppIn, nOut, ppOut);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) {
+        ApoTrace("LockForProcess basis gagal hr=0x%08lX nIn=%u nOut=%u", hr, nIn, nOut);
+        return hr;
+    }
     UNCOMPRESSEDAUDIOFORMAT f = {};
     if (nIn == 1 && ppIn && ppIn[0] && ppIn[0]->pFormat &&
         SUCCEEDED(ppIn[0]->pFormat->GetUncompressedAudioFormat(&f))) {
@@ -200,11 +284,16 @@ STDMETHODIMP CMicStudioApo::LockForProcess(UINT32 nIn, APO_CONNECTION_DESCRIPTOR
                                 dir.size(), reinterpret_cast<const uint8_t*>(m_endpointUtf8.data()),
                                 m_endpointUtf8.size());
         }
+        ApoTrace("LockForProcess S_OK ch=%u rate=%u rust=%s", m_channels, m_sampleRate,
+                 m_rust ? "aktif" : "null (salin apa adanya)");
+    } else {
+        ApoTrace("LockForProcess S_OK tanpa format masuk (nIn=%u)", nIn);
     }
     return S_OK;
 }
 
 STDMETHODIMP CMicStudioApo::UnlockForProcess() {
+    ApoTrace("UnlockForProcess");
     if (m_rust) {
         msapo_close(m_rust, 1);  // penutupan bersih: penanda inisialisasi kembali 0
         m_rust = nullptr;
@@ -264,6 +353,7 @@ STDMETHODIMP CMicStudioApo::GetEffectsList(LPGUID* ppEffectsIds, UINT* pcEffects
     // TODO(windows): laporkan AUDIO_EFFECT_TYPE_NOISE_SUPPRESSION dkk. hanya bila aktif,
     // lewat CoTaskMemAlloc. Daftar kosong untuk sementara (paling aman).
     // https://learn.microsoft.com/windows/win32/api/audioenginebaseapo/nf-audioenginebaseapo-iaudiosystemeffects2-geteffectslist
+    ApoTrace("GetEffectsList");
     if (!ppEffectsIds || !pcEffects) return E_POINTER;
     *ppEffectsIds = nullptr;
     *pcEffects = 0;
