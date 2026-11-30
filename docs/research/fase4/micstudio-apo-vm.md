@@ -209,3 +209,15 @@ Build 55c69f4, dari snapshot clean. `MicStudio.exe` dan `MicStudioApo.dll` di De
 - Kembali ke DLL asli: `--uninstall` + restart Audiosrv, DLL asli ke Desktop, `--install`: `DLL disalin`, 1822208 byte; restart Audiosrv, `--status` `Health check: []`, `Izin DLL: aman`. `files_removed` pada pelepasan ini tanpa `guard/apo-guard.json`: wajar, penanda itu ditulis APO saat dimuat (`windows/apo/src/init_guard.rs`), dan di antara pemasangan dan pelepasan itu Audiosrv tidak direstart sehingga APO belum pernah dimuat.
 
 Kesimpulan: semua jalur D37 terbukti di VM: pemasangan pertama, penimpaan DLL yang tidak dimuat, penolakan penggantian DLL yang dimuat, isi identik dipakai apa adanya, dan pelepasan. Belum diuji: exe dijalankan langsung dari `Program Files\MicStudio` (berkas yang sama; jalur kode yang sama dengan isi identik).
+
+## Opsi `--restart-audio` (D38, 2026-11-30)
+
+Build 5de11e0, DLL sama dengan sebelumnya, mulai dari kondisi terpasang.
+
+- `Get-Service Audiosrv -DependentServices`: `AarSvc` dan `AarSvc_<id>` (Agent Activation Runtime), keduanya **Stopped**; jadi tidak ada dependen aktif yang perlu dihentikan/dijalankan ulang di VM ini.
+- `--status --restart-audio`: ditolak (`argumen berlebih`) beserta bantuan.
+- `--uninstall --restart-audio`: pelepasan normal, lalu `Me-restart layanan audio Windows…` / `Layanan audio sudah berjalan kembali.`; `Audiosrv` dan `AudioEndpointBuilder` Running; `tasklist /m MicStudioApo.dll`: tidak ada proses (DLL dilepas tanpa restart manual).
+- Voice Recorder sedang merekam, lalu `--install --restart-audio`: `DLL dipakai apa adanya`, pemasangan, restart berhasil. Voice Recorder menampilkan **"audio disconnected"** dan rekaman harus dilanjutkan manual. `tasklist` tepat setelah perintah: belum ada proses yang memuat DLL (belum ada stream mic setelah restart). Beberapa saat kemudian dan saat merekam lagi: `audiodg.exe` memuat `MicStudioApo.dll`.
+- `--install` tanpa opsi (sudah terpasang): mencetak petunjuk, tanpa restart.
+
+Kesimpulan: D38 terbukti di VM. Untuk UI: peringatan sebelum restart harus menyebut bahwa aplikasi yang sedang memakai audio bisa terputus dan mungkin perlu dilanjutkan manual (Voice Recorder tidak menyambung sendiri). Belum diuji: restart dengan layanan dependen yang sedang berjalan.
