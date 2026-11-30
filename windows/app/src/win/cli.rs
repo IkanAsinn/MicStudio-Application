@@ -74,6 +74,14 @@ pub fn install(endpoint: Option<&str>) -> R {
     if !p.dll.is_file() {
         return Err(format!("DLL APO tidak ada: {}", p.dll.display()).into());
     }
+    // DLL dimuat ke audiodg.exe: tolak bila pengguna non-admin bisa menulisnya.
+    super::dll_acl::verify_dll(&p.dll).map_err(|e| {
+        format!(
+            "DLL APO tidak aman, pemasangan dibatalkan: {e}. \
+             Perbaiki sebagai admin, mis. icacls \"{}\" /reset /T",
+            p.dll.parent().unwrap_or(&p.dll).display()
+        )
+    })?;
     // Folder data: tolak bila milik non-admin atau junction, lalu kunci DACL-nya.
     let _lock = super::secure_dir::prepare(&p)?;
     let mut platform = WinPlatform::new()?;
@@ -141,6 +149,10 @@ pub fn status() -> R {
     .is_disabled();
     println!("APO dinonaktifkan otomatis: {disabled}");
     println!("Health check: {:?}", crate::health::check(&platform, &p)?);
+    match super::dll_acl::verify_dll(&p.dll) {
+        Ok(()) => println!("Izin DLL: aman"),
+        Err(e) => println!("Izin DLL: TIDAK AMAN: {e}"),
+    }
     println!("Autostart: {}", super::autostart::is_enabled()?);
     Ok(())
 }

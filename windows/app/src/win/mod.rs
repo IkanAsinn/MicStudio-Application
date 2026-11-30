@@ -4,6 +4,7 @@
 
 pub mod autostart;
 pub mod cli;
+pub mod dll_acl;
 pub mod notify;
 pub mod platform;
 pub mod reg;

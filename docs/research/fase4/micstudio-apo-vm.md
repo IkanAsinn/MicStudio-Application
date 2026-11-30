@@ -105,3 +105,27 @@ Setelah pemasangan ulang (EFX, `--status` bersih), halaman sampel WebRTC getUser
 ## Discord (2026-11-30)
 
 Mic Studio terpasang (EFX), Discord desktop dengan pengaturan suara default (noise suppression bawaan Discord tidak diubah). Perubahan `gain_db` di `active.json` terdengar lewat Mic Test Discord: "aman" menurut pemilik repo (penilaian telinga). Detail versi Discord dan mode suara tidak dicatat.
+
+## Izin folder data dan DLL (2026-11-30, Fase 4 nomor 4)
+
+`icacls` dan pemilik (PowerShell admin):
+
+- `C:\ProgramData\MicStudio`: SYSTEM dan Administrators `(OI)(CI)(F)`, LOCAL SERVICE dan Users `(OI)(CI)(RX)`. Sesuai `DATA_SDDL`.
+- `guard`: LOCAL SERVICE `(RX,WD)` pada folder (tambah berkas saja) dan `(OI)(CI)(IO)(M)` pada isinya. Sesuai `GUARD_SDDL`.
+- `backups`: tanpa LOCAL SERVICE; Users `(RX)`. Sesuai `BACKUP_SDDL`.
+- Pemilik `active.json`, `install.json`, `backups\pre-install.mss`, dan folder: Administrators. `guard\apo-guard.json` dan `guard\apo-trace.log`: LOCAL SERVICE, yang menunjukkan audiodg berjalan sebagai LOCAL SERVICE.
+- **`C:\Program Files\MicStudio`: `BUILTIN\Users:(OI)(CI)(F)` eksplisit**, dan DLL mewarisi `Users:(F)` plus ACE penuh untuk akun pengguna (CREATOR OWNER). Izin ini ditambahkan pemilik repo secara manual agar bisa menyalin DLL, tetapi pemasang tidak memeriksanya. Diperbaiki dengan D36: `--install` kini menolak DLL seperti itu, `--status` melaporkannya.
+
+Uji tulis sebagai LOCAL SERVICE (tugas terjadwal, `whoami` = `nt authority\local service`):
+
+| Uji | Hasil |
+|---|---|
+| baca `active.json` | boleh (benar) |
+| buka-tulis `active.json`, `install.json` | ditolak (benar) |
+| buat berkas di folder data, di `backups` | ditolak (benar) |
+| buat berkas di `guard`, buka-tulis `apo-guard.json` | boleh (benar) |
+| buat folder, junction, hardlink `active.json` di `guard` | ditolak (benar) |
+| buka-tulis DLL | ditolak, tetapi kemungkinan karena DLL sedang dimuat audiodg (sharing violation), **bukan** karena ACL; bukan bukti |
+| buat berkas di `Program Files\MicStudio` | **boleh (salah)**, akibat izin manual di atas |
+
+Belum: uji yang sama sebagai pengguna biasa (tanpa elevasi), dan ulang setelah izin Program Files direset (`icacls ... /reset /T`) dengan build yang memuat D36.
