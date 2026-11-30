@@ -27,6 +27,15 @@ Sebelum DLL Mic Studio dipasang, pastikan sebuah APO pihak ketiga bisa memproses
 
 Perubahan lain di bagian `Properties` (format 48 kHz/16 kHz) kemungkinan besar adalah cache format yang diperbarui Windows setelah reboot, bukan tulisan Equalizer APO. Ini belum dipastikan.
 
+## Izin key `FxProperties`
+
+Hasil `Get-Acl` setelah Equalizer APO terpasang, untuk key Cloud III (`{57fa6f1c-…}`, sudah diubah) dan key HD Audio (`{5279508c-…}`, tidak disentuh):
+
+- Pemilik: `NT AUTHORITY\SYSTEM` di kedua key.
+- Isi ACL kedua key **identik**. Equalizer APO tidak mengubah kepemilikan maupun izin, dan cukup menulis nilai.
+- `BUILTIN\Administrators`: `SetValue, ReadKey`. Hak ini cukup untuk menulis dan menghapus nilai (`RegSetValueEx` dan `RegDeleteValue` sama-sama butuh `KEY_SET_VALUE`), jadi pemasang Mic Studio **tidak perlu mengambil alih kepemilikan**.
+- ACE lain: `Audiosrv` dan `AudioEndpointBuilder` (ubah), `TrustedInstaller` (penuh), `ALL APPLICATION PACKAGES` dan dua SID capability (`S-1-15-3-1024-…`) (baca atau `QueryValues, SetValue`), serta `BUILTIN\Users` (`CreateLink, ReadKey`, dan satu ACE `QueryValues, SetValue`).
+
 ## Dampak ke kode
 
 - `windows/app/src/install.rs` saat ini menulis `,7` (EFX), sesuai PLAN. Yang **terbukti** bekerja di Cloud III adalah `,5` (SFX) ditambah daftar mode pemrosesan di `{d3993a3f-…},5`. Belum ada bukti bahwa `,7` bekerja pada mic USB dengan driver kelas bawaan Windows.
@@ -35,7 +44,7 @@ Perubahan lain di bagian `Properties` (format 48 kHz/16 kHz) kemungkinan besar a
 
 ## Belum diketahui
 
-- Izin dan pemilik key `FxProperties` sebelum dan sesudah pemasangan. Ekspor `.reg` tidak memuat ACL. Perintah: `Get-Acl … | Format-List Owner, AccessToString`.
+- Flag pewarisan ACE `BUILTIN\Users: QueryValues, SetValue` di `FxProperties`. Belum diketahui apakah ACE itu berlaku untuk key itu sendiri atau hanya untuk subkey. Kalau berlaku untuk key itu sendiri, pengguna biasa bisa mengubah nilai efek endpoint tanpa admin.
 - Apakah SFX tetap berlaku di Discord, Teams, Zoom, dan browser, terutama aplikasi yang membuka mic dalam mode RAW atau Communications.
 - Apakah `,7` (EFX) bisa dipakai di endpoint ini.
 
