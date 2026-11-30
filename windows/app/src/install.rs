@@ -190,22 +190,32 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
         if r.endpoint_id != self.endpoint_id {
             return Err(invalid("snapshot untuk endpoint lain"));
         }
-        // Hanya nilai yang dikelola yang boleh ditulis dari snapshot.
-        if r.values
-            .iter()
-            .any(|v| !MANAGED_FX_VALUES.contains(&v.name.as_str()))
-        {
+        // Hanya nilai yang dikelola yang boleh ditulis dari snapshot, dan
+        // isinya hanya boleh CLSID kita: snapshot di ProgramData bisa ditanam
+        // pengguna biasa, sedangkan impor berjalan sebagai admin ke HKLM.
+        // Nilai milik pihak lain (APO vendor, efek komposit) tidak pernah
+        // ditulis maupun dihapus.
+        if r.values.iter().any(|v| {
+            v.name != FX_ENDPOINT_EFFECT_CLSID || v.kind != "string" || !is_our_clsid(&v.data)
+        }) {
             return Err(invalid(
                 "snapshot memuat nilai registry yang tidak dikelola",
             ));
         }
-        let remove: Vec<&str> = MANAGED_FX_VALUES
-            .iter()
-            .copied()
-            .filter(|n| !r.values.iter().any(|v| v.name == *n))
-            .collect();
-        self.platform
-            .write_fx(&self.endpoint_id, &r.values, &remove)
+        let cur = self.platform.read_fx(&self.endpoint_id)?;
+        let remove: &[&str] = if r.values.is_empty() && effect_clsid(&cur).is_some_and(is_our_clsid)
+        {
+            &[FX_ENDPOINT_EFFECT_CLSID]
+        } else {
+            &[]
+        };
+        if !r.values.is_empty() && effect_clsid(&cur).is_some_and(|c| !is_our_clsid(c)) {
+            return Err(invalid("endpoint memakai APO lain; tidak ditimpa"));
+        }
+        if r.values.is_empty() && remove.is_empty() {
+            return Ok(());
+        }
+        self.platform.write_fx(&self.endpoint_id, &r.values, remove)
     }
 }
 
@@ -262,6 +272,10 @@ fn our_value(clsid: &str) -> RegistryValue {
     }
 }
 
+fn is_our_clsid(c: &str) -> bool {
+    c == micstudio_apo::clsid::CLSID_RELEASE || c == micstudio_apo::clsid::CLSID_DEBUG
+}
+
 fn effect_clsid(values: &[RegistryValue]) -> Option<&str> {
     values
         .iter()
@@ -284,73 +298,63 @@ pub struct UninstallReport {
     pub files_removed: Vec<String>,
 }
 
-/// Lepas APO: kembalikan FxProperties endpoint dari snapshot `pre-install`,
-/// hapus registrasi COM, hapus berkas kendali. Preset pengguna dan cadangan
+/// Lepas APO: hapus nilai FxProperties yang menunjuk CLSID kita, hapus
+/// registrasi COM, hapus berkas kendali. Preset pengguna dan cadangan
 /// **tidak** dihapus. Aman dijalankan berulang dan saat pemasangan setengah jadi.
+///
+/// Pemasang hanya mau memasang pada endpoint tanpa efek apa pun (lihat
+/// [`install`]), jadi kondisi asli selalu "tidak ada nilai yang dikelola".
+/// Karena itu pelepas cukup menghapus nilai milik kita, tanpa pernah menulis
+/// data dari snapshot (yang bisa rusak atau ditanam pengguna biasa). Snapshot
+/// `pre-install` hanya dipakai untuk mengetahui endpoint bila `install.json`
+/// hilang; bila rusak, diabaikan.
+///
+/// Endpoint tidak harus aktif: key MMDevices tetap ada saat perangkat dicabut,
+/// sehingga nilainya tetap bisa dihapus.
 pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
     ctx: &mut Context<'_, P, S, St>,
 ) -> Result<UninstallReport, InstallError> {
     let mut report = UninstallReport::default();
-    let pre = match ctx.backups.load(PRE_INSTALL_FILE) {
-        Ok(s) => Some(s),
-        Err(BackupError::Io(e)) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(BackupError::NotFound(_)) => None,
-        Err(e) => return Err(e.into()),
-    };
-    let pre_reg = pre.as_ref().and_then(|s| {
+    let pre_endpoint = ctx.backups.load(PRE_INSTALL_FILE).ok().and_then(|s| {
         s.items
             .iter()
             .find(|(k, _)| *k == ItemKind::ApoRegistration)
-            .map(|(_, d)| d.clone())
+            .and_then(|(_, d)| serde_json::from_slice::<ApoRegistration>(d).ok())
+            .map(|r| r.endpoint_id)
     });
-    let pre_endpoint = pre_reg
-        .as_ref()
-        .and_then(|d| serde_json::from_slice::<ApoRegistration>(d).ok())
-        .map(|r| r.endpoint_id);
-    let state = read_install_state(ctx.paths);
-    let endpoint = state
-        .as_ref()
-        .map(|s| s.endpoint_id.clone())
-        .or(pre_endpoint.clone());
-    // Snapshot hanya dipakai bila untuk endpoint yang sama.
-    let pre_reg = pre_reg.filter(|_| pre_endpoint == endpoint);
+    let state_endpoint = read_install_state(ctx.paths).map(|s| s.endpoint_id);
 
-    if let Some(ep) = &endpoint {
-        let exists = ctx
-            .platform
-            .capture_endpoints()?
-            .iter()
-            .any(|e| &e.id == ep);
-        if exists {
-            let mut reg = EndpointRegistry {
-                platform: &mut *ctx.platform,
-                endpoint_id: ep.clone(),
-            };
-            match &pre_reg {
-                Some(d) => {
-                    let want = serde_json::from_slice::<ApoRegistration>(d)
-                        .map(|r| r.values)
-                        .unwrap_or_default();
-                    // Tulis hanya bila berbeda (tidak menyentuh registry tanpa perlu).
-                    if reg.platform.read_fx(ep)? != want {
-                        reg.import_apo_registration(d)?;
-                    }
-                }
-                None => {
-                    // Tanpa snapshot: hapus hanya nilai yang menunjuk CLSID kita.
-                    let cur = reg.platform.read_fx(ep)?;
-                    if effect_clsid(&cur).is_some_and(|c| c == ctx.clsid) {
-                        reg.platform
-                            .write_fx(ep, &[], &[FX_ENDPOINT_EFFECT_CLSID])?;
-                    }
-                }
-            }
-            report.registry_restored = true;
+    // Kandidat: endpoint tercatat, plus semua endpoint capture aktif (agar
+    // nilai kita tidak tertinggal bila install.json dan snapshot hilang).
+    let mut candidates: Vec<String> = state_endpoint
+        .iter()
+        .chain(&pre_endpoint)
+        .cloned()
+        .collect();
+    for e in ctx.platform.capture_endpoints()? {
+        candidates.push(e.id);
+    }
+    let mut seen = Vec::new();
+    for ep in candidates {
+        if seen.contains(&ep) {
+            continue;
         }
-        // TODO(windows): bila endpoint tidak ada (perangkat dicabut), nilai
-        // registry-nya tetap ada di HKLM. Pelepas harus bisa membuka key
-        // MMDevices endpoint itu langsung walau perangkat tidak aktif.
-        report.endpoint_id = Some(ep.clone());
+        seen.push(ep.clone());
+        let cur = match ctx.platform.read_fx(&ep) {
+            Ok(v) => v,
+            // Id tidak sah (mis. dari snapshot rusak/ditanam): lewati.
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if effect_clsid(&cur).is_some_and(is_our_clsid) {
+            ctx.platform
+                .write_fx(&ep, &[], &[FX_ENDPOINT_EFFECT_CLSID])?;
+            report.registry_restored = true;
+            report.endpoint_id.get_or_insert(ep);
+        }
+    }
+    if report.endpoint_id.is_none() {
+        report.endpoint_id = state_endpoint.or(pre_endpoint);
     }
 
     for clsid in [
@@ -800,9 +804,73 @@ mod tests {
         assert!(reg
             .import_apo_registration(&mk(OTHER, FX_ENDPOINT_EFFECT_CLSID))
             .is_err());
+        // Data selain CLSID kita ditolak (snapshot bisa ditanam pengguna biasa).
         assert!(reg
             .import_apo_registration(&mk(CLOUD, FX_ENDPOINT_EFFECT_CLSID))
-            .is_ok());
+            .is_err());
+        let ours = serde_json::to_vec(&ApoRegistration {
+            format: REGISTRATION_FORMAT.into(),
+            version: 1,
+            endpoint_id: CLOUD.into(),
+            values: vec![our_value(micstudio_apo::clsid::CLSID_RELEASE)],
+        })
+        .unwrap();
+        assert!(reg.import_apo_registration(&ours).is_ok());
+    }
+
+    #[test]
+    fn uninstall_works_when_endpoint_unplugged() {
+        let mut env = Env::new("unplugged");
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        // Perangkat dicabut: tidak lagi terdaftar aktif, key registry tetap ada.
+        p.endpoints.retain(|e| e.id != CLOUD);
+        let u = uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert!(u.registry_restored);
+        assert_eq!(p.reg, before);
+    }
+
+    #[test]
+    fn uninstall_ignores_corrupt_snapshot() {
+        let mut env = Env::new("corrupt-snap");
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        std::fs::write(env.paths.backup_dir.join(PRE_INSTALL_FILE), b"rusak").unwrap();
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(p.reg, before);
+        // Tanpa install.json dan snapshot pun nilai kita tetap dibersihkan.
+        install(&mut env.ctx(&mut p), None).unwrap();
+        std::fs::remove_file(env.paths.data_dir.join(INSTALL_STATE_FILE)).unwrap();
+        std::fs::remove_file(env.paths.backup_dir.join(PRE_INSTALL_FILE)).unwrap();
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(p.reg, before);
+    }
+
+    #[test]
+    fn planted_snapshot_never_writes_foreign_data() {
+        let mut env = Env::new("planted");
+        // Snapshot "pre-install" ditanam dengan data liar untuk endpoint target.
+        let mut evil = platform();
+        evil.reg.insert(
+            format!("ep:{CLOUD}:{FX_ENDPOINT_EFFECT_CLSID}"),
+            "{evil-dll}".into(),
+        );
+        {
+            let reg = EndpointRegistry {
+                platform: &mut evil,
+                endpoint_id: CLOUD.into(),
+            };
+            env.store
+                .create(&env.state, &reg, SnapshotKind::PreInstall, "tanam", 1)
+                .unwrap();
+        }
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert_eq!(p.reg, before, "data snapshot tidak boleh ditulis");
     }
 
     #[test]
