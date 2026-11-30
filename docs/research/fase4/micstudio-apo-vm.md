@@ -27,6 +27,10 @@ Percobaan ini **tidak** dimulai dari snapshot bersih (APO dipasang-lepas beberap
 - Sekali audiodg menanyakan `IsOutputFormatSupported` dengan 2 kanal; kelas basis menjawab `S_FALSE` (0x1, menyarankan format lain) dan grafik tetap memakai 1 kanal.
 - Setelah pengujian, `--status` menunjukkan endpoint mic HD Audio lain punya nilai mode SFX `{d3993a3f-…},5` sendiri. Nilai itu bukan milik kita dan tidak disentuh.
 
+## Catatan
+
+- Suara "kurang jernih" yang sempat dilaporkan ternyata karena mic yang dipilih salah, bukan karena APO (konfirmasi pemilik repo).
+
 ## Pelajaran
 
 - Audio enhancements yang selalu kembali ke Off adalah tanda efek gagal dibuat, bukan crash.
@@ -37,4 +41,3 @@ Percobaan ini **tidak** dimulai dari snapshot bersih (APO dipasang-lepas beberap
 - Ulangi langkah 7 dari snapshot bersih dengan ekspor registry before/during/after.
 - E4: beberapa aplikasi sekaligus; `--status` tidak boleh `disabled`.
 - WebRTC (Edge), Discord, Teams, Zoom.
-- Apakah suara "kurang jernih" yang dilaporkan sebelum perbaikan (saat APO belum berjalan) masih terasa.
