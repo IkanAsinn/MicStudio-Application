@@ -33,7 +33,23 @@ fn store(p: &Paths) -> Result<BackupStore<DirStorage>, Box<dyn Error>> {
 // TODO(windows): periksa hak admin (token elevated) sebelum --install/--uninstall
 // dan beri pesan jelas. https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation
 
-pub fn uninstall() -> R {
+/// Pesan bila layanan audio tidak direstart.
+const NO_RESTART_HINT: &str = "Perubahan berlaku saat aplikasi membuka ulang mic, atau setelah \
+     layanan audio direstart (ulangi dengan --restart-audio, atau Restart-Service Audiosrv -Force).";
+
+/// Restart Audiosrv bila diminta; selain itu cetak petunjuk.
+fn finish_audio(restart_audio: bool) -> R {
+    if !restart_audio {
+        println!("{NO_RESTART_HINT}");
+        return Ok(());
+    }
+    println!("Me-restart layanan audio Windows (suara terputus beberapa detik)...");
+    super::audiosrv::restart().map_err(|e| format!("restart layanan audio gagal: {e}"))?;
+    println!("Layanan audio sudah berjalan kembali.");
+    Ok(())
+}
+
+pub fn uninstall(restart_audio: bool) -> R {
     let p = paths()?;
     let mut platform = WinPlatform::new()?;
     // Jangan membaca atau menghapus berkas di folder yang bisa dikendalikan
@@ -45,6 +61,11 @@ pub fn uninstall() -> R {
             let r = install::uninstall_registry_only(&mut platform)?;
             println!("{r:#?}");
             super::autostart::set_enabled(false)?;
+            // Tetap lepas DLL dari audiodg bila diminta; galatnya tidak
+            // menutupi galat folder di bawah.
+            if let Err(e) = finish_audio(restart_audio) {
+                eprintln!("{e}");
+            }
             let done = if r.registry_restored || r.com_unregistered {
                 "registry dan COM dibersihkan"
             } else {
@@ -71,10 +92,10 @@ pub fn uninstall() -> R {
     println!("{r:#?}");
     // Autostart ikut dimatikan.
     super::autostart::set_enabled(false)?;
-    Ok(())
+    finish_audio(restart_audio)
 }
 
-pub fn install(endpoint: Option<&str>) -> R {
+pub fn install(endpoint: Option<&str>, restart_audio: bool) -> R {
     let p = paths()?;
     // Salin DLL dari samping MicStudio.exe ke Program Files dengan izin aman (D37).
     println!("{}", super::deploy::deploy_dll(&p.dll)?);
@@ -102,7 +123,7 @@ pub fn install(endpoint: Option<&str>) -> R {
     let r = install::install(&mut ctx, endpoint)?;
     println!("{r:#?}");
     println!("APO terpasang dalam mode bypass (efek mati). Aktifkan dari aplikasi.");
-    Ok(())
+    finish_audio(restart_audio)
 }
 
 pub fn restore_last_good() -> R {

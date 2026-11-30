@@ -100,7 +100,7 @@ pub fn deploy_dll(dest: &Path) -> Result<String, String> {
                 let _ = std::fs::remove_file(&tmp);
                 format!(
                     "{} tidak bisa diganti ({e}); kemungkinan masih dimuat audiodg: \
-                     jalankan --uninstall, Restart-Service Audiosrv -Force, lalu ulangi",
+                     jalankan --uninstall --restart-audio, lalu ulangi",
                     dest.display()
                 )
             })?;

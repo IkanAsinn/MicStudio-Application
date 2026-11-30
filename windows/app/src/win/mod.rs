@@ -2,6 +2,7 @@
 //! Hanya dicek kompilasinya (`cargo check --target x86_64-pc-windows-msvc`
 //! dan CI windows-latest). Jangan anggap teruji.
 
+pub mod audiosrv;
 pub mod autostart;
 pub mod cli;
 pub mod deploy;
