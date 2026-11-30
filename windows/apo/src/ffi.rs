@@ -23,9 +23,11 @@ use dsp_core::{ChainParams, CompiledParams, NsProfile, Processor};
 use preset::{decide_active, ActiveDecision};
 
 use crate::init_guard::{FileMarker, GuardDecision, InitGuard};
+use crate::install_state::{InstallState, INSTALL_STATE_FILE};
 
 /// Versi ABI; shim C++ menolak DLL dengan versi berbeda.
-pub const MSAPO_ABI_VERSION: u32 = 1;
+/// Versi 2: `msapo_open` menerima id endpoint.
+pub const MSAPO_ABI_VERSION: u32 = 2;
 /// Batas frame per panggilan (pengaman terhadap nilai liar dari host).
 pub const MAX_FRAMES_PER_CALL: u32 = 1 << 16;
 
@@ -218,49 +220,63 @@ pub extern "C" fn msapo_is_debug_clsid() -> i32 {
     i32::from(crate::clsid::current() == crate::clsid::CLSID_DEBUG)
 }
 
-/// Buka APO: baca `active.json` dan penanda inisialisasi di `dir` (UTF-8,
-/// biasanya `C:\ProgramData\MicStudio`). Dipanggil dari LockForProcess.
-/// Mengembalikan null bila format tidak didukung; shim lalu melewatkan audio.
+/// Buka APO: baca `install.json`, `active.json`, dan penanda inisialisasi di
+/// `dir` (UTF-8, biasanya `C:\ProgramData\MicStudio`). Dipanggil dari
+/// LockForProcess. Mengembalikan null (shim lalu menyalin audio apa adanya)
+/// bila format tidak didukung, atau bila `endpoint` (UTF-8, dari
+/// `IMMDevice::GetId`) bukan endpoint yang tercatat di `install.json`:
+/// FxProperties bisa ditulis pengguna biasa, jadi CLSID kita bisa muncul di
+/// endpoint lain, dan di sana APO tidak boleh berbuat apa pun.
 ///
 /// # Safety
-/// `dir_utf8` menunjuk `dir_len` byte yang valid, atau null.
+/// `dir_utf8` menunjuk `dir_len` byte yang valid, atau null; begitu juga
+/// `endpoint_utf8` dan `endpoint_len`.
 #[no_mangle]
 pub unsafe extern "C" fn msapo_open(
     sample_rate: u32,
     channels: u32,
     dir_utf8: *const u8,
     dir_len: usize,
+    endpoint_utf8: *const u8,
+    endpoint_len: usize,
 ) -> *mut MsApo {
     guarded(std::ptr::null_mut(), || {
-        if channels == 0 || channels > 16 || dir_len > 4096 {
+        if channels == 0
+            || channels > 16
+            || dir_len > 4096
+            || endpoint_len > 1024
+            || dir_utf8.is_null()
+            || endpoint_utf8.is_null()
+        {
             return std::ptr::null_mut();
         }
-        let dir = if dir_utf8.is_null() {
-            None
-        } else {
-            // SAFETY: kontrak fungsi.
-            let b = unsafe { std::slice::from_raw_parts(dir_utf8, dir_len) };
-            std::str::from_utf8(b).ok().map(PathBuf::from)
+        // SAFETY: kontrak fungsi.
+        let b = unsafe { std::slice::from_raw_parts(dir_utf8, dir_len) };
+        let Ok(dir) = std::str::from_utf8(b).map(PathBuf::from) else {
+            return std::ptr::null_mut();
         };
-        let (config, guard, guard_path) = match &dir {
-            Some(d) => {
-                let gp = guard_path(d);
-                let g = InitGuard::new(FileMarker { path: gp.clone() }).begin();
-                (
-                    read_opt(&d.join(ACTIVE_FILE), preset::settings::MAX_ACTIVE_BYTES),
-                    g,
-                    Some(gp),
-                )
-            }
-            None => (
-                None,
-                GuardDecision::Bypass("folder data tidak diketahui"),
-                None,
-            ),
+        // SAFETY: kontrak fungsi.
+        let e = unsafe { std::slice::from_raw_parts(endpoint_utf8, endpoint_len) };
+        let Ok(endpoint) = std::str::from_utf8(e) else {
+            return std::ptr::null_mut();
         };
+        let allowed = read_opt(
+            &dir.join(INSTALL_STATE_FILE),
+            crate::install_state::MAX_INSTALL_STATE_BYTES,
+        )
+        .and_then(|b| InstallState::parse(&b))
+        .is_some_and(|s| s.allows(endpoint));
+        if !allowed {
+            // Bukan endpoint kita (atau catatan hilang/rusak): tanpa penanda,
+            // tanpa konfigurasi; audio disalin apa adanya.
+            return std::ptr::null_mut();
+        }
+        let gp = guard_path(&dir);
+        let guard = InitGuard::new(FileMarker { path: gp.clone() }).begin();
+        let config = read_opt(&dir.join(ACTIVE_FILE), preset::settings::MAX_ACTIVE_BYTES);
         match MsApo::new(sample_rate, channels, config.as_deref(), guard) {
             Some(mut a) => {
-                a.guard_path = guard_path;
+                a.guard_path = Some(gp);
                 Box::into_raw(Box::new(a))
             }
             None => std::ptr::null_mut(),
@@ -499,28 +515,99 @@ mod tests {
         }
     }
 
+    fn write_install_state(d: &Path, endpoint: &str) {
+        let st = InstallState {
+            format: crate::install_state::INSTALL_FORMAT.into(),
+            version: crate::install_state::INSTALL_VERSION,
+            endpoint_id: endpoint.into(),
+            clsid: crate::clsid::current().into(),
+            created_sfx_modes: true,
+        };
+        std::fs::write(d.join(INSTALL_STATE_FILE), serde_json::to_vec(&st).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn c_header_matches_abi() {
+        let h = include_str!("../shim/micstudio_apo.h");
+        assert!(h.contains(&format!("#define MSAPO_ABI_VERSION {MSAPO_ABI_VERSION}u")));
+        assert!(h.contains("const uint8_t* endpoint_utf8, size_t endpoint_len);"));
+    }
+
+    #[test]
+    fn open_refuses_other_endpoints() {
+        let d = std::env::temp_dir().join(format!("micstudio-apo-ep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
+        std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+        let ds = d.to_str().unwrap();
+        let open = |endpoint: &str| unsafe {
+            msapo_open(
+                48_000,
+                1,
+                ds.as_ptr(),
+                ds.len(),
+                endpoint.as_ptr(),
+                endpoint.len(),
+            )
+        };
+        let ours = "{0.0.1.00000000}.{cloud3}";
+        // Tanpa install.json: tidak ada endpoint yang diizinkan.
+        assert!(open(ours).is_null());
+        write_install_state(&d, ours);
+        // Endpoint lain (mis. headphone, CLSID ditulis pengguna biasa): null,
+        // dan penanda inisialisasi tidak disentuh.
+        assert!(open("{0.0.0.00000000}.{cloud3}").is_null());
+        assert!(open("").is_null());
+        assert!(!guard_path(&d).exists());
+        let h = open(ours);
+        assert!(!h.is_null());
+        unsafe { msapo_close(h, 1) };
+        // install.json rusak: null.
+        std::fs::write(d.join(INSTALL_STATE_FILE), b"{rusak").unwrap();
+        assert!(open(ours).is_null());
+        unsafe {
+            assert!(
+                msapo_open(48_000, 1, std::ptr::null(), 0, ours.as_ptr(), ours.len()).is_null()
+            );
+            assert!(msapo_open(48_000, 1, ds.as_ptr(), ds.len(), std::ptr::null(), 0).is_null());
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn open_uses_dir_and_guard() {
         let d = std::env::temp_dir().join(format!("micstudio-apo-open-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+        let ep = "{0.0.1.00000000}.{cloud3}";
+        write_install_state(&d, ep);
         let ds = d.to_str().unwrap();
+        let open = |endpoint: &str| unsafe {
+            msapo_open(
+                48_000,
+                1,
+                ds.as_ptr(),
+                ds.len(),
+                endpoint.as_ptr(),
+                endpoint.len(),
+            )
+        };
         unsafe {
             // Folder penanda belum ada (pemasang belum membuatnya): penanda tidak
             // bisa ditulis, jadi bypass. APO tidak membuat folder sendiri.
-            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len());
+            let h = open(ep);
             assert!(!(*h).effects_allowed);
             msapo_close(h, 1);
             assert!(!d.join(GUARD_DIR).exists());
             std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
             // Tiga sesi crash (tanpa close bersih) lalu APO bypass.
             for _ in 0..crate::init_guard::MAX_PENDING {
-                let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len());
+                let h = open(ep);
                 assert!((*h).effects_allowed);
                 msapo_close(h, 0);
             }
-            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len());
+            let h = open(ep);
             assert!(!(*h).effects_allowed, "harus bypass setelah gagal berulang");
             msapo_close(h, 1);
             // Pengguna menekan Perbaiki.
@@ -529,7 +616,7 @@ mod tests {
             })
             .reset_by_user()
             .unwrap();
-            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len());
+            let h = open(ep);
             assert!((*h).effects_allowed);
             msapo_close(h, 1);
         }

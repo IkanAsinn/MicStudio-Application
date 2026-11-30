@@ -8,7 +8,10 @@ use std::io;
 use micstudio_apo::ffi::{guard_path, ACTIVE_FILE, GUARD_DIR};
 use micstudio_apo::init_guard::{FileMarker, InitGuard};
 
-use crate::install::{InstallState, Paths, Platform, FX_ENDPOINT_EFFECT_CLSID, INSTALL_STATE_FILE};
+use crate::install::{
+    has_value, our_slots, sfx_clsid, InstallState, Paths, Platform, INSTALL_STATE_FILE,
+    SFX_PROCESSING_MODES,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Issue {
@@ -18,8 +21,12 @@ pub enum Issue {
     InstallStateCorrupt,
     /// Endpoint yang dipasangi tidak aktif (headset dicabut?).
     EndpointAbsent(String),
-    /// Nilai FxProperties hilang/berubah, mis. setelah update driver.
+    /// Nilai SFX atau mode SFX hilang/berubah, mis. setelah update driver,
+    /// atau dihapus pengguna biasa (FxProperties bisa ditulis tanpa admin).
     RegistrationMissing(String),
+    /// CLSID Mic Studio ada di endpoint lain (capture atau render). APO
+    /// menolak dimuat di sana; bersihkan dengan `--uninstall` lalu `--install`.
+    RegisteredOnOtherEndpoint(String),
     ComServerMissing,
     /// Penanda inisialisasi mematikan APO setelah kegagalan berulang.
     ApoDisabledByGuard,
@@ -33,7 +40,7 @@ pub enum Issue {
 pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>> {
     let mut issues = Vec::new();
     let state = match preset::fsio::read_limited(&paths.data_dir.join(INSTALL_STATE_FILE), 4096) {
-        Ok(b) => match InstallState::parse_bytes(&b) {
+        Ok(b) => match InstallState::parse(&b) {
             Some(s) => s,
             None => return Ok(vec![Issue::InstallStateCorrupt]),
         },
@@ -46,14 +53,19 @@ pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>>
         .any(|e| e.id == state.endpoint_id)
     {
         let fx = platform.read_fx(&state.endpoint_id)?;
-        let ok = fx
-            .iter()
-            .any(|v| v.name == FX_ENDPOINT_EFFECT_CLSID && v.data == state.clsid);
+        let ok = sfx_clsid(&fx) == Some(state.clsid.as_str())
+            && has_value(&fx, SFX_PROCESSING_MODES)
+            && our_slots(&fx).len() == 1;
         if !ok {
             issues.push(Issue::RegistrationMissing(state.endpoint_id.clone()));
         }
     } else {
         issues.push(Issue::EndpointAbsent(state.endpoint_id.clone()));
+    }
+    for id in platform.all_endpoint_ids()? {
+        if id != state.endpoint_id && !our_slots(&platform.read_fx(&id)?).is_empty() {
+            issues.push(Issue::RegisteredOnOtherEndpoint(id));
+        }
     }
     if !platform.com_registered(&state.clsid)? {
         issues.push(Issue::ComServerMissing);
@@ -113,8 +125,21 @@ mod tests {
         .unwrap();
         assert_eq!(check(&p, &paths).unwrap(), Vec::<Issue>::new());
 
+        // CLSID kita ditulis pengguna biasa ke endpoint lain.
+        p.others.push("render1".into());
+        p.reg.insert(
+            format!("ep:render1:{}", crate::install::FX_STREAM_EFFECT_CLSID),
+            micstudio_apo::clsid::CLSID_RELEASE.into(),
+        );
+        assert_eq!(
+            check(&p, &paths).unwrap(),
+            vec![Issue::RegisteredOnOtherEndpoint("render1".into())]
+        );
+        p.reg.retain(|k, _| !k.starts_with("ep:render1:"));
+
         // Update driver menghapus nilai FxProperties.
-        p.reg.retain(|k, _| !k.contains(FX_ENDPOINT_EFFECT_CLSID));
+        p.reg
+            .retain(|k, _| !k.contains(crate::install::FX_STREAM_EFFECT_CLSID));
         std::fs::write(guard_path(&paths.data_dir), b"{rusak").unwrap();
         let issues = check(&p, &paths).unwrap();
         assert!(issues.contains(&Issue::RegistrationMissing("ep1".into())));

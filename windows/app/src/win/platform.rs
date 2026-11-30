@@ -2,12 +2,14 @@
 //!
 //! Lokasi:
 //! - FxProperties endpoint:
-//!   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{guid}\FxProperties`
+//!   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{Capture|Render}\{guid}\FxProperties`
 //! - Server COM: `HKLM\SOFTWARE\Classes\CLSID\{clsid}\InprocServer32`
 //!
-//! TODO(windows): pastikan Administrators boleh menulis FxProperties tanpa
-//! mengambil alih kepemilikan key (kita TIDAK akan mengubah kepemilikan/ACL
-//! key sistem). Bila ditolak, laporkan ke pengguna; jangan cari jalan pintas.
+//! Izin `FxProperties` (riset Fase 4, `docs/research/fase4/equalizer-apo-vm.md`):
+//! pemiliknya SYSTEM, Administrators hanya punya `SetValue` + `ReadKey`
+//! (tanpa `CreateSubKey`). Karena itu key dibuka dengan
+//! `KEY_QUERY_VALUE | KEY_SET_VALUE` dan **tidak pernah dibuat**; kepemilikan
+//! dan ACL key sistem tidak pernah diubah.
 //! TODO(windows): APO juga perlu terdaftar di
 //! `HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{clsid}` (biasanya
 //! lewat RegisterAPO di DllRegisterServer). Tentukan nilainya dari contoh SwapAPO.
@@ -22,31 +24,38 @@ use backup::items::RegistryValue;
 use windows::core::PWSTR;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
-    eCapture, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    eAll, eCapture, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATEMASK_ALL,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ};
+use windows::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_MULTI_SZ, REG_SZ,
+};
 
 use super::{com_init, reg};
-use crate::install::{Endpoint, Platform, MANAGED_FX_VALUES};
+use crate::install::{Endpoint, Platform, READ_FX_VALUES, WRITABLE_FX_VALUES};
 
-const MMDEVICES_CAPTURE: &str =
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
+const MMDEVICES_AUDIO: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio";
 
 fn com_err(e: windows::core::Error) -> io::Error {
     io::Error::other(e.to_string())
 }
 
-/// Ambil `{guid}` dari id endpoint `{0.0.1.00000000}.{guid}`; ditolak bila
-/// bentuknya lain (mencegah path registry disisipi).
-pub fn endpoint_guid(id: &str) -> Option<&str> {
-    let g = id.strip_prefix("{0.0.1.00000000}.")?;
+/// Pisahkan id endpoint `{0.0.1.00000000}.{guid}` (capture) atau
+/// `{0.0.0.00000000}.{guid}` (render) menjadi (subkey alur, `{guid}`). Bentuk
+/// lain ditolak (mencegah path registry disisipi).
+pub fn endpoint_guid(id: &str) -> Option<(&'static str, &str)> {
+    let (flow, g) = if let Some(g) = id.strip_prefix("{0.0.1.00000000}.") {
+        ("Capture", g)
+    } else {
+        ("Render", id.strip_prefix("{0.0.0.00000000}.")?)
+    };
     let ok = g.len() == 38
         && g.starts_with('{')
         && g.ends_with('}')
         && g[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-    ok.then_some(g)
+    ok.then_some((flow, g))
 }
 
 fn is_clsid(s: &str) -> bool {
@@ -54,9 +63,44 @@ fn is_clsid(s: &str) -> bool {
 }
 
 fn fx_path(id: &str) -> io::Result<String> {
-    let g = endpoint_guid(id)
+    let (flow, g) = endpoint_guid(id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "id endpoint tidak sah"))?;
-    Ok(format!(r"{MMDEVICES_CAPTURE}\{g}\FxProperties"))
+    Ok(format!(r"{MMDEVICES_AUDIO}\{flow}\{g}\FxProperties"))
+}
+
+/// REG_MULTI_SZ -> entri dipisah `;`. `None` bila tidak bisa diwakili
+/// (entri kosong di tengah, atau mengandung `;`/karakter kontrol).
+fn decode_multi_sz(bytes: &[u8]) -> Option<String> {
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let w: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let mut entries = Vec::new();
+    for part in w.split(|&c| c == 0) {
+        if part.is_empty() {
+            break;
+        }
+        let e = String::from_utf16(part).ok()?;
+        if e.contains(';') || e.chars().any(char::is_control) {
+            return None;
+        }
+        entries.push(e);
+    }
+    Some(entries.join(";"))
+}
+
+/// Entri dipisah `;` -> byte REG_MULTI_SZ (UTF-16LE, diakhiri dua nol).
+fn encode_multi_sz(data: &str) -> Vec<u8> {
+    let mut w: Vec<u16> = Vec::new();
+    for e in data.split(';') {
+        w.extend(e.encode_utf16());
+        w.push(0);
+    }
+    w.push(0);
+    w.iter().flat_map(|c| c.to_le_bytes()).collect()
 }
 
 fn pwstr_to_string(p: PWSTR) -> String {
@@ -111,22 +155,45 @@ impl Platform for WinPlatform {
         Ok(out)
     }
 
+    fn all_endpoint_ids(&self) -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        // SAFETY: pemanggilan COM standar; semua objek dilepas oleh Drop.
+        unsafe {
+            let col = self
+                .enumerator
+                .EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATEMASK_ALL))
+                .map_err(com_err)?;
+            let n = col.GetCount().map_err(com_err)?.min(1024);
+            for i in 0..n {
+                let dev = col.Item(i).map_err(com_err)?;
+                out.push(pwstr_to_string(dev.GetId().map_err(com_err)?));
+            }
+        }
+        Ok(out)
+    }
+
     fn read_fx(&self, endpoint_id: &str) -> io::Result<Vec<RegistryValue>> {
         let Some(key) = reg::open(HKEY_LOCAL_MACHINE, &fx_path(endpoint_id)?, KEY_READ)? else {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
-        for name in MANAGED_FX_VALUES {
+        for name in READ_FX_VALUES {
             if let Some((ty, bytes)) = reg::get_raw(&key, name)? {
+                let hex = || bytes.iter().map(|b| format!("{b:02x}")).collect();
                 let (kind, data) = if ty == REG_SZ {
-                    ("string", reg::decode_sz(&bytes).unwrap_or_default())
+                    match reg::decode_sz(&bytes) {
+                        Some(d) => ("string", d),
+                        None => ("binary_hex", hex()),
+                    }
+                } else if ty == REG_MULTI_SZ {
+                    match decode_multi_sz(&bytes) {
+                        Some(d) => ("multi_sz", d),
+                        None => ("binary_hex", hex()),
+                    }
                 } else {
-                    // Mis. REG_MULTI_SZ efek komposit: dicatat apa adanya; pemasang
-                    // menolak endpoint seperti ini, jadi tidak pernah ditulis ulang.
-                    (
-                        "binary_hex",
-                        bytes.iter().map(|b| format!("{b:02x}")).collect(),
-                    )
+                    // Bentuk lain (mis. biner): dicatat apa adanya. Di slot efek
+                    // ini dianggap efek pihak lain, jadi tidak pernah ditimpa.
+                    ("binary_hex", hex())
                 };
                 out.push(RegistryValue {
                     name: (*name).into(),
@@ -144,20 +211,40 @@ impl Platform for WinPlatform {
         set: &[RegistryValue],
         remove: &[&str],
     ) -> io::Result<()> {
-        let path = fx_path(endpoint_id)?;
-        // Key FxProperties dibuat oleh Windows/driver; bila belum ada, dibuat.
-        let key = reg::create(HKEY_LOCAL_MACHINE, &path, KEY_WRITE | KEY_READ)?;
+        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "nilai tidak dikelola");
         for v in set {
-            if !MANAGED_FX_VALUES.contains(&v.name.as_str()) || v.kind != "string" {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "nilai tidak dikelola",
-                ));
+            if !WRITABLE_FX_VALUES.contains(&v.name.as_str())
+                || !matches!(v.kind.as_str(), "string" | "multi_sz")
+            {
+                return Err(invalid());
             }
-            reg::set_sz(&key, &v.name, &v.data)?;
+        }
+        if remove.iter().any(|n| !READ_FX_VALUES.contains(n)) {
+            return Err(invalid());
+        }
+        let path = fx_path(endpoint_id)?;
+        // Key FxProperties dibuat Windows; tidak pernah dibuat di sini.
+        // Administrators hanya punya SetValue + ReadKey pada key ini.
+        let Some(key) = reg::open(HKEY_LOCAL_MACHINE, &path, KEY_QUERY_VALUE | KEY_SET_VALUE)?
+        else {
+            return if set.is_empty() {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "key FxProperties endpoint tidak ada",
+                ))
+            };
+        };
+        for v in set {
+            if v.kind == "multi_sz" {
+                reg::set_raw(&key, &v.name, REG_MULTI_SZ, &encode_multi_sz(&v.data))?;
+            } else {
+                reg::set_sz(&key, &v.name, &v.data)?;
+            }
         }
         for n in remove {
-            if !MANAGED_FX_VALUES.contains(n) {
+            if !READ_FX_VALUES.contains(n) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "nilai tidak dikelola",
@@ -235,8 +322,25 @@ mod tests {
 
     #[test]
     fn endpoint_guid_is_strict() {
-        assert!(endpoint_guid("{0.0.1.00000000}.{12345678-1234-1234-1234-123456789abc}").is_some());
-        assert!(endpoint_guid("{0.0.0.00000000}.{12345678-1234-1234-1234-123456789abc}").is_none());
+        let g = "{12345678-1234-1234-1234-123456789abc}";
+        assert_eq!(
+            endpoint_guid(&format!("{{0.0.1.00000000}}.{g}")),
+            Some(("Capture", g))
+        );
+        assert_eq!(
+            endpoint_guid(&format!("{{0.0.0.00000000}}.{g}")),
+            Some(("Render", g))
+        );
+        assert!(endpoint_guid(&format!("{{0.0.2.00000000}}.{g}")).is_none());
         assert!(endpoint_guid(r"{0.0.1.00000000}.{..\..\..\Run}").is_none());
+    }
+
+    #[test]
+    fn multi_sz_roundtrip() {
+        let d = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3};{9E90EA20-B493-4FD1-A1A8-7E1361A956CF}";
+        assert_eq!(decode_multi_sz(&encode_multi_sz(d)).as_deref(), Some(d));
+        // Bentuk dari ekspor registry Equalizer APO: satu entri + dua nol.
+        let one = encode_multi_sz("{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}");
+        assert_eq!(&one[one.len() - 4..], &[0, 0, 0, 0]);
     }
 }
