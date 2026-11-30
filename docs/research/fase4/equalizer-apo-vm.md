@@ -1,0 +1,46 @@
+# Fase 4: percobaan Equalizer APO di VM
+
+Tanggal: 2026-11-30. Dijalankan oleh pemilik repo; dianalisis oleh agent.
+
+## Tujuan
+
+Sebelum DLL Mic Studio dipasang, pastikan sebuah APO pihak ketiga bisa memproses mic HyperX Cloud III **tanpa test-signing dan dengan Secure Boot aktif**, lalu catat nilai registry yang ditulisnya. Equalizer APO dipakai sebagai pembanding, bukan contoh SwapAPO. Alasannya: SwapAPO dipasang lewat driver virtual sysvad, yaitu driver kernel yang butuh test-signing, dan keduanya dilarang di proyek ini. Hal ini belum diperiksa ulang.
+
+## Lingkungan
+
+- VMware Workstation Pro 26H1u1 di laptop pemilik repo (Windows 11 Pro).
+- Tamu: Windows 11 dengan UEFI, Secure Boot, dan vTPM.
+- Cloud III diteruskan lewat USB passthrough (controller USB 3.2).
+- Kartu suara virtual VMware tetap ada (`High Definition Audio Device`) untuk mendengar hasil rekaman.
+
+## Hasil
+
+| Pertanyaan | Hasil | Bukti |
+| --- | --- | --- |
+| Cloud III terlihat sebagai perangkat asli di VM | Ya | Endpoint `{0.0.1.00000000}.{57fa6f1c-586a-4314-9726-cac1db286f11}`, deskripsi `HyperX Cloud III` |
+| APO pihak ketiga memproses mic Cloud III tanpa test-signing, dengan Secure Boot aktif | **Ya** | `Preamp: -20 dB` di `config.txt` membuat rekaman Voice Recorder jauh lebih pelan (laporan pemilik repo) |
+| Nilai yang ditulis Equalizer APO | `{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5` (SFX) = `{EACD2258-FCAC-4FF4-B36D-419E924A6D79}`, dan `{d3993a3f-99c2-4402-b5ec-a92a0367664b},5` (REG_MULTI_SZ) = `{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}` (mode pemrosesan Default) | Selisih antara `vm-before-…reg` dan `vm-after-…reg` |
+| Efek Windows yang sudah ada sebelumnya | `VocaEffectPack` (`{9e6136e0-57ab-4949-b57a-3627be142855},100`), dengan efek berketerangan "Reduces background noise … using AI". Kemungkinan Voice Clarity Windows 11. Tetap ada setelah Equalizer APO dipasang. | Kedua berkas `.reg` |
+| Endpoint lain (mic HD Audio virtual) | Tidak diberi APO | Selisih `.reg` hanya mengubah cache format di bagian `Properties` |
+
+Perubahan lain di bagian `Properties` (format 48 kHz/16 kHz) kemungkinan besar adalah cache format yang diperbarui Windows setelah reboot, bukan tulisan Equalizer APO. Ini belum dipastikan.
+
+## Dampak ke kode
+
+- `windows/app/src/install.rs` saat ini menulis `,7` (EFX), sesuai PLAN. Yang **terbukti** bekerja di Cloud III adalah `,5` (SFX) ditambah daftar mode pemrosesan di `{d3993a3f-…},5`. Belum ada bukti bahwa `,7` bekerja pada mic USB dengan driver kelas bawaan Windows.
+- Pemeriksaan "efek asing" di pemasang harus mencakup `,5` (dan `,6`), bukan hanya `,7`/`,15`.
+- `VocaEffectPack` ada di endpoint Cloud III. Ini bukan efek pihak ketiga, jadi pemasang tidak boleh menolak karenanya, tetapi kemungkinan pemrosesan ganda dengan noise suppression Mic Studio harus diuji.
+
+## Belum diketahui
+
+- Izin dan pemilik key `FxProperties` sebelum dan sesudah pemasangan. Ekspor `.reg` tidak memuat ACL. Perintah: `Get-Acl … | Format-List Owner, AccessToString`.
+- Pilihan di *Troubleshooting options* pada Configurator, termasuk apakah ada opsi EFX.
+- Apakah SFX tetap berlaku di Discord, Teams, Zoom, dan browser, terutama aplikasi yang membuka mic dalam mode RAW atau Communications.
+- Apakah `,7` (EFX) bisa dipakai di endpoint ini.
+
+## Berkas
+
+- `vm-before-equalizerapo-capture.reg`: sebelum pemasangan (UTF-16, hasil `reg export`).
+- `vm-after-equalizerapo-capture.reg`: sesudah pemasangan dan reboot.
+
+ID endpoint di VM berbeda dengan di laptop.
