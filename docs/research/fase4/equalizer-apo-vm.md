@@ -54,6 +54,30 @@ Artinya **pengguna biasa, tanpa admin, bisa menulis dan menghapus nilai di `FxPr
 - Pelepas harus mencari CLSID kita di semua endpoint (capture **dan** render), bukan hanya endpoint yang tercatat.
 - Pengguna biasa juga bisa menunjuk CLSID COM lain yang terdaftar. Itu permukaan serangan Windows sendiri dan di luar kendali Mic Studio.
 
+## Registrasi `AudioEngine\AudioProcessingObjects`
+
+Diulang dari snapshot VM bersih: ekspor key sebelum dan sesudah Equalizer APO dipasang. Kali ini hanya **Microphone (HyperX Cloud III)** yang dipilih di Device Selector, dan `config.txt` tidak diubah.
+
+- Selisih `vm-before-equalizerapo-apo-list.reg` dan `vm-after-equalizerapo-apo-list.reg`: Equalizer APO menambah **dua** entri, `{EACD2258-FCAC-4FF4-B36D-419E924A6D79}` (CLSID yang ditulis ke `,5`) dan `{EC1CC9CE-FAED-4822-828A-82A81A6F018F}`. Fungsi CLSID kedua tidak diketahui (kemungkinan varian untuk posisi lain).
+- Isi keduanya sama:
+
+  | Nilai | Isi |
+  | --- | --- |
+  | `FriendlyName` | `EqualizerAPO` |
+  | `Copyright` | `Copyright (C) 2015` |
+  | `MajorVersion` / `MinorVersion` | 1 / 0 |
+  | `Flags` | `0xD` (`INPLACE`, `FRAMESPERSECOND_MUST_MATCH`, `BITSPERSAMPLE_MUST_MATCH`) |
+  | `Min/MaxInputConnections`, `Min/MaxOutputConnections` | 1 |
+  | `MaxInstances` | `0xFFFFFFFF` |
+  | `NumAPOInterfaces` | 1 |
+  | `APOInterface0` | `{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}` (`IAudioProcessingObject`) |
+
+- Format ini sama dengan APO bawaan Windows di key yang sama (mis. `WM audio GFX APO`, `cagcapo`).
+- Server COM ada di `HKLM\SOFTWARE\Classes\CLSID\{EACD2258-…}` (64-bit; tidak ada di `WOW6432Node`). Ekspor key ini pada percobaan pertama gagal, penyebabnya tidak diketahui; pencarian `reg query /f` pada percobaan kedua menemukannya.
+- `vm-search-eacd.txt`: CLSID `{EACD2258-…}` hanya muncul di tiga tempat: entri `AudioProcessingObjects`, key CLSID, dan nilai `,5` di `FxProperties` Cloud III. Endpoint playback tidak tersentuh karena tidak dipilih.
+
+Belum dibuktikan apakah audiodg menolak APO tanpa entri ini. Mic Studio tetap menulisnya (D29) karena itulah cara yang didokumentasikan (`RegisterAPO`) dan yang terbukti bekerja.
+
 ## Dampak ke kode
 
 - `windows/app/src/install.rs` saat ini menulis `,7` (EFX), sesuai PLAN. Yang **terbukti** bekerja di Cloud III adalah `,5` (SFX) ditambah daftar mode pemrosesan di `{d3993a3f-…},5`. Belum ada bukti bahwa `,7` bekerja pada mic USB dengan driver kelas bawaan Windows.
@@ -69,5 +93,7 @@ Artinya **pengguna biasa, tanpa admin, bisa menulis dan menghapus nilai di `FxPr
 
 - `vm-before-equalizerapo-capture.reg`: sebelum pemasangan (UTF-16, hasil `reg export`).
 - `vm-after-equalizerapo-capture.reg`: sesudah pemasangan dan reboot.
+- `vm-before-equalizerapo-apo-list.reg`, `vm-after-equalizerapo-apo-list.reg`: `HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects` sebelum dan sesudah (pemasangan kedua, dari snapshot bersih).
+- `vm-search-eacd.txt`: hasil `reg query "HKLM\SOFTWARE" /f "EACD2258" /s` (UTF-16).
 
 ID endpoint di VM berbeda dengan di laptop.
