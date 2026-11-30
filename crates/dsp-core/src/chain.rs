@@ -26,6 +26,11 @@ const SMOOTH_BLOCK: usize = 16;
 /// Konstanta waktu smoothing parameter (ms).
 const PARAM_SMOOTH_MS: f32 = 20.0;
 
+/// Frame keluaran NS yang dibuang (diganti suara asli) setelah NS mulai
+/// berjalan lagi. RNNoise menyimpan riwayat pitch sekitar 36 ms, jadi 4 frame
+/// (40 ms); 2 frame masih menyisakan sekitar -55 dBFS audio lama.
+const NS_WARMUP_FRAMES: u8 = 4;
+
 /// Parameter yang sudah dikompilasi (koefisien filter dan konstanta waktu).
 /// Dihitung di luar thread audio, `Copy`, dan bisa dikirim lewat
 /// [`crate::exchange`].
@@ -134,6 +139,10 @@ pub struct Processor {
     effects_enabled: bool,
     wet_mix: f32,
     needs_reset: bool,
+    /// Jumlah frame berturut-turut NS sudah berjalan. Selama kurang dari
+    /// [`NS_WARMUP_FRAMES`], keluaran RNNoise masih memuat audio lama dan
+    /// dibuang.
+    ns_run_frames: u8,
     smooth_t: f32,
     gain_coef: f32,
 
@@ -195,6 +204,8 @@ impl Processor {
             effects_enabled: false,
             wet_mix: 0.0,
             needs_reset: true,
+            // State RNNoise baru: tidak ada audio lama.
+            ns_run_frames: NS_WARMUP_FRAMES,
             smooth_t,
             gain_coef: crate::util::time_coef(PARAM_SMOOTH_MS, sample_rate as f32),
             meters: Arc::new(Meters::default()),
@@ -286,6 +297,8 @@ impl Processor {
             ns.reset();
         }
         self.ns_out.iter_mut().for_each(|v| *v = 0.0);
+        // NS sudah di-flush dengan keheningan: tidak perlu masa pemanasan.
+        self.ns_run_frames = NS_WARMUP_FRAMES;
         self.reset_effect_state();
         self.wet_mix = if self.effects_enabled { 1.0 } else { 0.0 };
     }
@@ -359,6 +372,8 @@ impl Processor {
             vad = self.run_wet();
         } else {
             self.needs_reset = true;
+            // NS tidak berjalan selama efek mati; state-nya menjadi basi.
+            self.ns_run_frames = 0;
         }
 
         // 2. Crossfade suara asli (ditunda sesuai latensi jalur efek) dan
@@ -450,15 +465,31 @@ impl Processor {
             if active {
                 vad = ns.process_frame(&self.work, &mut self.ns_out);
             }
+            // Beberapa frame pertama setelah NS tidak berjalan (efek dinyalakan
+            // ulang, NS baru diaktifkan): keluarannya sisa audio lama, jadi
+            // pakai suara asli dan mulai campuran dari 0 (fade-in).
+            self.ns_run_frames = if active {
+                self.ns_run_frames.saturating_add(1)
+            } else {
+                0
+            };
+            let fresh = self.ns_run_frames > NS_WARMUP_FRAMES;
+            if !fresh {
+                self.ns_mix = 0.0;
+            }
             let step = 1.0 / self.frame as f32;
             for (s, &n) in self.work.iter_mut().zip(self.ns_out.iter()) {
                 let d = self.ns_dry.process(*s);
+                if !fresh {
+                    *s = d;
+                    continue;
+                }
                 if self.ns_mix < strength {
                     self.ns_mix = (self.ns_mix + step).min(strength);
                 } else if self.ns_mix > strength {
                     self.ns_mix = (self.ns_mix - step).max(strength);
                 }
-                *s = if active { d + (n - d) * self.ns_mix } else { d };
+                *s = d + (n - d) * self.ns_mix;
             }
         }
 
@@ -621,6 +652,26 @@ mod tests {
         p.process(&mut silent);
         let peak = silent.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(peak < 1.0e-3, "sisa audio sesi sebelumnya: {peak}");
+    }
+
+    #[test]
+    fn reenable_effects_does_not_replay_old_audio() {
+        let mut p = Processor::new(SR, NsProfile::Hemat).unwrap();
+        let mut params = ChainParams::default();
+        params.noise.enabled = true;
+        p.set_params(&params);
+        p.set_effects_enabled(true);
+        let mut loud = sine(500.0, 0.8, 4800);
+        p.process(&mut loud);
+        // Efek mati di tengah stream, lalu hening, lalu efek dinyalakan lagi.
+        p.set_effects_enabled(false);
+        let mut silent = vec![0.0f32; 4800];
+        p.process(&mut silent);
+        p.set_effects_enabled(true);
+        let mut silent = vec![0.0f32; 4800];
+        p.process(&mut silent);
+        let peak = silent.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak < 1.0e-3, "audio lama terputar ulang: {peak}");
     }
 
     #[test]
