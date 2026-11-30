@@ -355,8 +355,14 @@ fn apply_lockdown(h: &Handle, sd: &Sd) -> io::Result<()> {
     use windows::Win32::Security::SetKernelObjectSecurity;
     sd.dacl()?;
     // SAFETY: handle valid dengan WRITE_DAC; `sd` hidup selama panggilan.
-    unsafe { SetKernelObjectSecurity(h.0, DACL_SECURITY_INFORMATION, sd.0) }
-        .map_err(io::Error::other)
+    unsafe {
+        SetKernelObjectSecurity(
+            h.0,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            sd.0,
+        )
+    }
+    .map_err(io::Error::other)
 }
 
 /// Periksa semua entri langsung di `dir` (kecuali `skip`).

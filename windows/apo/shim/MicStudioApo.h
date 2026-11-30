@@ -71,4 +71,6 @@ private:
     MsApo* m_rust = nullptr;  // null = salin apa adanya
     UINT32 m_channels = 0;
     UINT32 m_sampleRate = 0;
+    // Frame diam berturut-turut yang sudah dialirkan lewat rantai (APOProcess).
+    UINT32 m_silentFrames = 0;
 };

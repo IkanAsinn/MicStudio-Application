@@ -5,6 +5,7 @@
 #include <shlobj.h>
 
 #include <new>
+#include <cstdint>
 #include <cstring>
 #include <string>
 
@@ -41,6 +42,10 @@ bool DataDirUtf8(std::string& out) {
 // ditolak di IsInputFormatSupported, jadi audiodg tidak memuat efek ini
 // dan audio tetap mengalir tanpa diproses.
 constexpr UINT32 kRate = 48000;
+// Frame diam tambahan (di luar latensi) yang dialirkan lewat rantai sebelum
+// buffer diam diteruskan tanpa proses: 100 ms, cukup untuk flush NS (8 frame
+// RNNoise = 80 ms) dan pelepasan gate/kompresor.
+constexpr UINT32 kSilenceFlushFrames = kRate / 10;
 }  // namespace
 
 const CRegAPOProperties<1> CMicStudioApo::sm_RegProperties(
@@ -133,6 +138,7 @@ STDMETHODIMP CMicStudioApo::LockForProcess(UINT32 nIn, APO_CONNECTION_DESCRIPTOR
             msapo_close(m_rust, 0);
             m_rust = nullptr;
         }
+        m_silentFrames = 0;
         // std::string dialokasikan di sini, bukan di thread audio.
         std::string dir;
         if (DataDirUtf8(dir)) {
@@ -163,17 +169,24 @@ STDMETHODIMP_(void) CMicStudioApo::APOProcess(UINT32 nIn, APO_CONNECTION_PROPERT
     const size_t bytes = static_cast<size_t>(frames) * m_channels * sizeof(float);
     UINT32 flags = in->u32BufferFlags;
     if (in->u32BufferFlags == BUFFER_SILENT) {
-        // Isi buffer diam tidak terdefinisi: anggap nol. Nol tetap dialirkan
-        // lewat rantai agar sisa audio sebelum diam (tunda ~21 ms, state NS
-        // dan gate) keluar sekarang dan meluruh, bukan diputar saat audio
-        // kembali. Hasilnya buffer sah (bukan diam lagi).
+        // Isi buffer diam tidak terdefinisi: anggap nol. Di awal masa diam,
+        // nol dialirkan lewat rantai agar sisa audio sebelumnya (tunda, state
+        // NS dan gate) keluar sebagai ekor yang meluruh, bukan diputar saat
+        // audio kembali. Setelah ekor habis, buffer diam diteruskan apa adanya
+        // tanpa diproses (hemat daya, flag diam tetap terlihat di hilir).
         std::memset(dst, 0, bytes);
-        if (m_rust != nullptr && msapo_process(m_rust, dst, dst, frames) >= 0) {
-            flags = BUFFER_VALID;
+        const UINT32 flushFrames = (m_rust ? msapo_latency_frames(m_rust) : 0) + kSilenceFlushFrames;
+        if (m_rust != nullptr && m_silentFrames < flushFrames &&
+            msapo_process(m_rust, dst, dst, frames) == MSAPO_OK) {
+            flags = BUFFER_VALID;  // ekor nyata, bukan diam
         }
-    } else if (m_rust == nullptr || msapo_process(m_rust, src, dst, frames) < 0) {
-        // Fail-open: salin apa adanya.
-        if (dst != src) std::memcpy(dst, src, bytes);
+        m_silentFrames = (m_silentFrames > UINT32_MAX - frames) ? UINT32_MAX : m_silentFrames + frames;
+    } else {
+        m_silentFrames = 0;
+        if (m_rust == nullptr || msapo_process(m_rust, src, dst, frames) < 0) {
+            // Fail-open: salin apa adanya.
+            if (dst != src) std::memcpy(dst, src, bytes);
+        }
     }
     out->u32ValidFrameCount = frames;
     out->u32BufferFlags = flags;
@@ -181,6 +194,7 @@ STDMETHODIMP_(void) CMicStudioApo::APOProcess(UINT32 nIn, APO_CONNECTION_PROPERT
 
 STDMETHODIMP CMicStudioApo::Reset() {
     if (m_rust) msapo_reset(m_rust);
+    m_silentFrames = 0;
     return CBaseAudioProcessingObject::Reset();
 }
 
