@@ -139,9 +139,23 @@ STDMETHODIMP CMicStudioApo::Initialize(UINT32 cbDataSize, BYTE* pbyData) {
     // ke FxProperties endpoint lain (riset Fase 4); msapo_open membandingkan
     // id ini dengan install.json dan menolak endpoint lain (audio disalin).
     // Gagal membaca id = tetap lanjut tanpa efek (fail-open), bukan E_FAIL.
+    //
+    // CBaseAudioProcessingObject::Initialize TIDAK dipanggil. Contoh SwapAPO
+    // Microsoft (audio/sysvad/APO/SwapAPO/swapaposfx.cpp) juga tidak memanggilnya:
+    // ia memeriksa cbDataSize sendiri (APOInitSystemEffects/2/3) lalu mengisi
+    // m_bIsInitialized. Uji VM pertama: dengan pemanggilan basis, Windows
+    // terus mengembalikan "Audio enhancements" ke Off (efek gagal dimuat);
+    // dugaan penyebabnya adalah basis menolak ukuran APOInitSystemEffects2.
+    // BELUM DIUJI DI WINDOWS.
+    if ((pbyData == nullptr) != (cbDataSize == 0)) return E_INVALIDARG;
+    // Ukuran lain (mis. APOInitSystemEffects3 di Windows baru) tetap diterima:
+    // id endpoint hanya dibaca dari APOInitSystemEffects2; tanpa id, msapo_open
+    // tidak dipanggil dan audio disalin apa adanya (fail-open).
+    if (pbyData != nullptr && cbDataSize < sizeof(APOInitBaseStruct)) return E_INVALIDARG;
     m_endpointUtf8.clear();
     if (!EndpointIdUtf8(cbDataSize, pbyData, m_endpointUtf8)) m_endpointUtf8.clear();
-    return CBaseAudioProcessingObject::Initialize(cbDataSize, pbyData);
+    m_bIsInitialized = true;
+    return S_OK;
 }
 
 STDMETHODIMP CMicStudioApo::IsInputFormatSupported(IAudioMediaType* pOppositeFormat,
