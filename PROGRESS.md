@@ -30,7 +30,7 @@ Terakhir diperbarui: 2026-11-30.
 | --- | --- |
 | 0. Offline | Terverifikasi (lihat atas). |
 | 1. Harness (DLL di aplikasi uji) | Belum: hanya harness tiruan level C ABI. |
-| 2. Terisolasi | Belum (butuh Windows). |
+| 2. Terisolasi | Sebagian di VM: nomor 2 (registry sebelum-sesudah) lolos. Nomor 3: skenario A (tanpa admin) dan B (DLL hilang) lolos dengan exe sebelum D40, registry dan berkas identik (2026-12-01); perlu diulang dengan headset setelah D40; C belum (butuh headset di VM). Kegagalan "mic tidak ditemukan" kini tidak meninggalkan apa pun (D40, terbukti di VM). Nomor 6 kasus negatif: lolos setelah D40 (gagal, registry dan berkas identik). Rincian: `docs/research/fase4/micstudio-apo-vm.md`. Nomor 4 dan 5 belum. |
 | 3. PC utama | Belum. |
 
 ## Rincian per komponen

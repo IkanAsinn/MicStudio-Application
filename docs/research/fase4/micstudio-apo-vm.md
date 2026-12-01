@@ -231,3 +231,34 @@ Build 1fc26c7 (DLL dan exe baru). `--uninstall --restart-audio` lalu `--install 
 - `Remove-Item` mematikan lagi.
 
 Kesimpulan: D39 terbukti di VM.
+
+## Gagal di tengah dan pemulihan tanpa headset (Lapisan 2 nomor 3 dan 6, 2026-12-01)
+
+Build 1fc26c7 (exe dan DLL). Otomatis lewat `vmrun` dari host: setiap skenario dimulai dengan revert ke snapshot **Clean**, lalu skrip di VM merekam kondisi sebelum dan sesudah (ekspor `MMDevices\Audio\Capture`, `AudioEngine\AudioProcessingObjects`, `reg query` `Classes\CLSID\{c064b6b4-…}`, daftar berkas `ProgramData\MicStudio` dan `Program Files\MicStudio`) dan membandingkan hash-nya. **Headset tidak tersambung ke VM.** UAC aktif (`EnableLUA=1`, `ConsentPromptBehaviorAdmin=5`).
+
+| Skenario | Hasil | Registry (3 ekspor) | Berkas |
+| --- | --- | --- | --- |
+| B: `--install` elevated, DLL tidak ada di samping exe | `gagal: DLL APO tidak ada …`, exit 1 | identik | identik (tidak ada folder dibuat) |
+| A: `--install` tanpa admin (token Basic User, `isAdmin=False`) | `gagal: C:\Program Files\MicStudio: Access is denied. (0x80070005)`, exit 1 | identik | identik |
+| R: `--restore-last-good` elevated, tanpa `last-good.mss` | `gagal: cadangan "last-good.mss" tidak ditemukan`, exit 1 | identik | **berbeda**: `ProgramData\MicStudio\backups` dan `guard` (kosong) dibuat |
+| (tidak sengaja) `--install` elevated, mic Cloud III tidak ada | `DLL disalin …` lalu `gagal: mic HyperX Cloud III tidak ditemukan`, exit 1 | identik | **berbeda**: DLL tertinggal di `Program Files\MicStudio`, `ProgramData\MicStudio\backups` dan `guard` dibuat |
+
+Temuan:
+
+- Registry tidak pernah berubah pada kegagalan apa pun di atas.
+- **Sisa berkas saat gagal sebelum pemeriksaan endpoint.** `cli::install` menjalankan `deploy_dll` dan `secure_dir::prepare` sebelum `install::install` memeriksa endpoint, jadi kegagalan "mic tidak ditemukan" meninggalkan DLL di Program Files (izin aman, tidak terdaftar, tidak dimuat) dan folder data kosong. `--restore-last-good` juga membuat folder data kosong lewat `secure_dir::prepare`. Tidak berbahaya (tidak ada registrasi, ACL sesuai rancangan), tetapi melanggar harapan "gagal tanpa mengubah apa pun". Diperbaiki di D40 (lihat di bawah).
+- Cara menjalankan tanpa admin dari `vmrun` (yang selalu elevated, High, session 0): scheduled task S4U `RunLevel Limited` untuk akun admin **tetap** memberi token admin; task S4U untuk akun standar baru tidak berjalan sama sekali; `runas /trustlevel:0x20000` (Basic User) berhasil dan tanpa password.
+- Argumen `vmrun runProgramInGuest` yang memuat tanda kutip rusak di jalan; kirim skrip `.ps1` lalu jalankan dengan `-File`.
+
+### Uji ulang setelah D40 (2026-12-01)
+
+Exe baru (pemeriksaan awal sebelum penyalinan DLL; `--restore-last-good` tidak membuat folder data), DLL sama (1fc26c7), tanpa headset, dari snapshot Clean:
+
+| Skenario | Hasil | Registry (3 ekspor) | Berkas |
+| --- | --- | --- | --- |
+| N: `--install` elevated, DLL ada, mic tidak ada | `gagal: mic HyperX Cloud III tidak ditemukan`, exit 1 | identik | identik (`Program Files\MicStudio` dan `ProgramData\MicStudio` tidak ada) |
+| R: `--restore-last-good` tanpa cadangan | `gagal: cadangan "last-good.mss" tidak ditemukan (C:\ProgramData\MicStudio belum ada)`, exit 1 | identik | identik |
+
+Catatan: satu percobaan N pertama gagal di skrip host karena VMware Tools tidak aktif dalam 4 menit setelah revert (sebelumnya selalu < 1 menit); VM kemudian mati. Percobaan ulang normal. Penyebab tidak diketahui.
+
+Akibat D40, `--install` tanpa admin (A) dan tanpa DLL (B) kini gagal di pemeriksaan mic bila headset tidak ada, sehingga hasil A/B di atas (exe lama) tidak lagi mewakili urutan baru. **Ulangi A dan B dengan headset tersambung**, bersama skenario C.
