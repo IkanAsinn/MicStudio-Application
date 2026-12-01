@@ -261,4 +261,18 @@ Exe baru (pemeriksaan awal sebelum penyalinan DLL; `--restore-last-good` tidak m
 
 Catatan: satu percobaan N pertama gagal di skrip host karena VMware Tools tidak aktif dalam 4 menit setelah revert (sebelumnya selalu < 1 menit); VM kemudian mati. Percobaan ulang normal. Penyebab tidak diketahui.
 
-Akibat D40, `--install` tanpa admin (A) dan tanpa DLL (B) kini gagal di pemeriksaan mic bila headset tidak ada, sehingga hasil A/B di atas (exe lama) tidak lagi mewakili urutan baru. **Ulangi A dan B dengan headset tersambung**, bersama skenario C.
+Akibat D40, `--install` tanpa admin (A) dan tanpa DLL (B) kini gagal di pemeriksaan mic bila headset tidak ada, sehingga hasil A/B di atas (exe lama) tidak lagi mewakili urutan baru. Diulang dengan headset di bawah.
+
+## Lapisan 2 nomor 3 dengan headset (2026-12-01)
+
+Exe dengan D40 (92b8ffc), DLL 1fc26c7. Revert ke Clean, headset Cloud III dipindah ke VM, lalu B, A, C berurutan dalam satu boot (A dan B tidak mengubah apa pun, dibuktikan per langkah). `--status` awal: Cloud III terlihat di endpoint `{57fa6f1c-…}`.
+
+| Skenario | Hasil | Registry | Berkas |
+| --- | --- | --- | --- |
+| B: DLL tidak ada di samping exe | `gagal: DLL APO tidak ada …`, exit 1 | identik dengan awal | identik |
+| A: tanpa admin (`runas /trustlevel:0x20000`, `isAdmin=False`) | `gagal: C:\Program Files\MicStudio: Access is denied`, exit 1 | identik | identik |
+| C: key `AudioProcessingObjects\{CLSID}` dibuat lebih dulu dengan ACE tolak `SetValue` untuk Administrators | `DLL disalin …`, lalu `gagal: langkah registrasi COM gagal (Access is denied); rollback berhasil`, exit 1 | `MMDevices\Audio\Capture` (termasuk `FxProperties`) **identik**; key `Classes\CLSID\{…}` tidak ada; key yang ditanam **ikut dihapus** rollback | `install.json` dan `active.json` tidak ada; tersisa `Program Files\MicStudio\MicStudioApo.dll` dan `ProgramData\MicStudio\backups\pre-install.mss` |
+
+Setelah C: ACE tolak dan key dihapus (key sudah tidak ada), `--uninstall` (exit 0, tidak ada yang perlu dibersihkan), `--status`: kedua mic tanpa nilai efek, `Health check: [NotInstalled]`, `Izin DLL: aman`. Dibanding kondisi awal: ketiga ekspor registry **identik**; berkas berbeda hanya pada DLL di Program Files (sesuai D37: `--uninstall` tidak menghapus DLL) dan `pre-install.mss` (sesuai rancangan: cadangan disimpan, pelepas tidak pernah menulis dari snapshot dan hanya memakainya untuk mengetahui endpoint; lihat `install::tests::install_then_uninstall_restores_registry_exactly`).
+
+Kesimpulan: Lapisan 2 nomor 3 **lolos** untuk tiga skenario. Catatan: rollback menghapus key `AudioProcessingObjects\{CLSID}` yang sudah ada sebelum pemasangan (ACE tolak hanya untuk `SetValue`, bukan hapus). Karena key itu memakai CLSID Mic Studio, ini diterima.
