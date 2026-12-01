@@ -295,3 +295,50 @@ Paket **debug** (D41): `MicStudio.exe` debug, `MicStudioApo-debug.dll` (CLSID de
 Kesimpulan: penanda inisialisasi bekerja di `audiodg.exe` sesuai rancangan: crash berulang mematikan efek tanpa memutus audio, banyak stream bersamaan tidak dianggap crash, `--repair` memulihkan. Pertanyaan D30 terjawab: restart/shutdown saat mic sedang dipakai dihitung crash, jadi tiga kali berturut-turut (tanpa satu pun penutupan stream yang bersih di antaranya) akan menonaktifkan efek. Butuh keputusan pemilik repo (DECISIONS P8).
 
 Catatan: percobaan pertama berhenti di skrip uji (exit code `Start-Process` tidak terbaca), bukan di Mic Studio; diulang dari Clean.
+
+## Empat uji singkat dengan headset (2026-12-01)
+
+Paket **rilis** (`MicStudio.exe`, `MicStudioApo.dll`, `mic_hold.exe` dengan level RMS per detik dan hitungan paket SILENT). Dari snapshot Clean, headset Cloud III di VM, `--install --endpoint {57fa6f1c-…} --restart-audio`. Mic dibuka dengan `mic_hold` lewat `vmrun`. VM 2 core. Selama uji, pemilik repo bersuara atau memutar musik di dekat mic.
+
+### Mic sunyi: izin mic per aplikasi desktop
+
+Semua tangkapan awal bernilai −inf dBFS, baik sebelum maupun sesudah pemasangan, di session 0 maupun desktop pengguna (scheduled task interaktif, token Limited). Hampir semua paket (sekitar 100 per detik) bertanda `AUDCLNT_BUFFERFLAGS_SILENT`. Izin privasi global dan `NonPackaged` bernilai Allow, endpoint tidak di-mute, volume 100%, dan Voice Recorder di VM merekam normal dari Cloud III (perangkat default). Penyebabnya: Windows 11 versi ini membuat entri per aplikasi `ConsentStore\microphone\NonPackaged\C:#Users#Public#ms#mic_hold.exe` tanpa nilai (aplikasi paket lain bernilai `Prompt`). Selama izin per aplikasi belum diberikan, Windows mengirim paket diam tanpa error. Setelah entri itu diberi `Allow` (hanya di VM), level normal.
+
+Akibat untuk produk: APO tidak terpengaruh, karena berjalan di `audiodg.exe`. Aplikasi tray yang membuka mic sendiri (meter level, uji suara) akan membaca sunyi sampai pengguna memberi izin. UI harus mendeteksi paket SILENT yang terus-menerus dan memberi tahu pengguna, bukan menampilkan meter kosong.
+
+### CPU dan saklar efek
+
+Diukur setelah `Restart-Service Audiosrv` (lihat aliran macet di bawah). `TotalProcessorTime` `audiodg.exe` selama 30 detik saat satu stream terbuka.
+
+| Kondisi | CPU audiodg (satu core) | Level `mic_hold` |
+| --- | --- | --- |
+| APO, efek mati (`effects_enabled` false) | 3,12% | sekitar −48 dBFS |
+| APO, rantai penuh profil Hemat | 3,23% | −50 sampai −150 dBFS (NS dan gate bekerja; −150 saat gate menutup) |
+| Tanpa APO (setelah pelepasan) | **tidak valid** | aliran macet setelah 3,3 detik |
+
+Selisih rantai penuh terhadap efek mati sekitar 0,1% satu core. Angka ini angka **VM** (2 core, VMware), bukan angka laptop. Pembanding tanpa APO belum ada: pengukuran sebelum pemasangan juga terganggu aliran macet dan sinyal sunyi. Angka final tetap dari Lapisan 3.
+
+Saklar efek saat stream berjalan (`active.json` diganti, D34): efek mati sekitar −50 dBFS, gain +12 dB aktif −42 sampai −34 dBFS, mati lagi −51 dBFS. Perubahan terlihat dalam selang satu detik pengukuran, tanpa membuka ulang stream. Guard `pending` 0, tanpa crash.
+
+### Cabut-colok USB
+
+Mic dibuka 150 detik (gain +12 dB aktif), lalu pemilik repo memilih **VM → Removable Devices → HyperX Cloud III → Disconnect**, menunggu sekitar 10 detik, lalu **Connect**.
+
+- Stream yang terbuka berhenti dengan `AUDCLNT_E_DEVICE_INVALIDATED` (0x88890004), reaksi normal Windows.
+- `audiodg.exe` tetap proses yang sama, tanpa event crash, `apo-guard.json` kembali `pending` 0 (penutupan bersih).
+- Setelah sambung ulang: ID endpoint sama, nilai EFX `,7` dan daftar mode utuh, `APO dinonaktifkan otomatis: false`. Stream baru membaca audio normal (sekitar −40 dBFS) dan `tasklist /m` menunjukkan `audiodg.exe` memuat `MicStudioApo.dll`.
+
+Catatan: `pnputil /restart-device` pada perangkat USB HyperX saat stream terbuka tidak menggantikan cabut-colok: Windows menjawab "System reboot is needed" dan perangkat tidak di-restart.
+
+### `--restart-audio` dengan layanan dependen aktif
+
+Dependen `Audiosrv` di VM: `AarSvc` dan instance per pengguna `AarSvc_47b42`. `AarSvc_47b42` dijalankan lebih dulu (`AarSvc` induk tidak bisa dijalankan langsung, wajar untuk templat layanan per pengguna). `--uninstall --restart-audio`: exit 0, laporan `registry_restored: true`, `com_unregistered: true`, berkas data dihapus, "Layanan audio sudah berjalan kembali". Sesudahnya `AudioEndpointBuilder`, `Audiosrv`, dan `AarSvc_47b42` berjalan. `--status`: `NotInstalled`, tanpa nilai efek. Tanpa event crash `audiodg` sepanjang uji.
+
+### Temuan terbuka: aliran Cloud III macet
+
+Aliran capture Cloud III beberapa kali berhenti di tengah stream tanpa error ke aplikasi:
+- tiga kali di awal (7,3 s, 3,6 s, dan 1,4 s) setelah `--install --restart-audio`;
+- satu kali dengan rantai penuh di detik ke-26. Sesudahnya stream baru tidak menerima frame sama sekali (LockForProcess S_OK, nol frame), padahal mic virtual VMware di `audiodg.exe` yang sama tetap mengalir dan CPU `audiodg` diam. Pulih setelah `Restart-Service Audiosrv`.
+- satu kali **tanpa APO** (setelah pelepasan dan restart audio, DLL tidak termuat): macet setelah 3,3 detik.
+
+Banyak stream lain normal, termasuk tiga stream 15 detik berturut-turut, stream 50 detik efek mati dan rantai penuh, dan stream 40 detik untuk ukur CPU. Karena macet juga terjadi tanpa APO, dugaan terkuat adalah passthrough USB VMware atau audio di VM 2 core, bukan APO. Belum terbukti. Perlu dipantau di soak test (Lapisan 2 nomor 4) dan di Lapisan 3 (host tanpa VM).
