@@ -97,6 +97,11 @@ pub fn uninstall(restart_audio: bool) -> R {
 
 pub fn install(endpoint: Option<&str>, restart_audio: bool) -> R {
     let p = paths()?;
+    let clsid = micstudio_apo::clsid::current();
+    let mut platform = WinPlatform::new()?;
+    // Pemeriksaan baca-saja lebih dulu: bila mic tidak ada atau ada efek lain,
+    // gagal sebelum DLL disalin atau folder data dibuat.
+    install::preflight(&platform, endpoint, clsid)?;
     // Salin DLL dari samping MicStudio.exe ke Program Files dengan izin aman (D37).
     println!("{}", super::deploy::deploy_dll(&p.dll)?);
     // DLL dimuat ke audiodg.exe: tolak bila pengguna non-admin bisa menulisnya.
@@ -109,7 +114,6 @@ pub fn install(endpoint: Option<&str>, restart_audio: bool) -> R {
     })?;
     // Folder data: tolak bila milik non-admin atau junction, lalu kunci DACL-nya.
     let _lock = super::secure_dir::prepare(&p)?;
-    let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
     let mut state = FolderState::new(&p.data_dir)?;
     let mut ctx = Context {
@@ -117,7 +121,7 @@ pub fn install(endpoint: Option<&str>, restart_audio: bool) -> R {
         backups: &backups,
         state: &mut state,
         paths: &p,
-        clsid: micstudio_apo::clsid::current(),
+        clsid,
         now_unix: now(),
     };
     let r = install::install(&mut ctx, endpoint)?;
@@ -128,6 +132,17 @@ pub fn install(endpoint: Option<&str>, restart_audio: bool) -> R {
 
 pub fn restore_last_good() -> R {
     let p = paths()?;
+    // Tanpa folder data tidak mungkin ada cadangan: gagal tanpa membuatnya.
+    // Hanya memeriksa keberadaan (tanpa mengikuti tautan, tanpa membaca isi);
+    // bila ada, `secure_dir::prepare` tetap memeriksanya seperti biasa.
+    if matches!(std::fs::symlink_metadata(&p.data_dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err(format!(
+            "cadangan \"last-good.mss\" tidak ditemukan ({} belum ada)",
+            p.data_dir.display()
+        )
+        .into());
+    }
     let _lock = super::secure_dir::prepare(&p)?;
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;

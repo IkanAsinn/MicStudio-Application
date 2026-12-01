@@ -546,35 +546,51 @@ pub struct InstallReport {
     pub repaired: bool,
 }
 
-/// Pasang APO pada satu endpoint, dalam mode bypass.
-pub fn install<P: Platform, S: Storage, St: SystemState>(
-    ctx: &mut Context<'_, P, S, St>,
+/// Pemeriksaan awal pemasangan, baca-saja (registry dan daftar endpoint).
+/// Pemanggil menjalankannya sebelum langkah apa pun yang mengubah sistem,
+/// termasuk penyalinan DLL dan penyiapan folder data di `win::cli`, agar
+/// kegagalan di sini tidak meninggalkan apa pun.
+pub fn preflight<P: Platform>(
+    platform: &P,
     explicit_endpoint: Option<&str>,
-) -> Result<InstallReport, InstallError> {
-    // 1. Pemeriksaan awal (belum mengubah apa pun).
-    let list = ctx.platform.capture_endpoints()?;
+    clsid: &str,
+) -> Result<Endpoint, InstallError> {
+    let list = platform.capture_endpoints()?;
     let ep = select_endpoint(&list, explicit_endpoint)?;
-    for other in ctx.platform.all_endpoint_ids()? {
-        if other != ep.id && !our_slots(&ctx.platform.read_fx(&other)?).is_empty() {
+    for other in platform.all_endpoint_ids()? {
+        if other != ep.id && !our_slots(&platform.read_fx(&other)?).is_empty() {
             return Err(InstallError::AlreadyOnOtherEndpoint(other));
         }
     }
-    let current = ctx.platform.read_fx(&ep.id)?;
+    let current = platform.read_fx(&ep.id)?;
     let foreign = foreign_slots(&current);
     if !foreign.is_empty() {
         return Err(InstallError::ForeignEffect(foreign.join(", ")));
     }
     let ours = our_slots(&current);
+    if !ours.is_empty() && (ours != [OUR_FX_SLOT] || our_slot_clsid(&current) != Some(clsid)) {
+        // CLSID kita di slot lain atau dengan profil lain: bukan hasil
+        // pemasangan ini. Bersihkan dulu lewat --uninstall.
+        return Err(InstallError::ForeignEffect(
+            "CLSID Mic Studio di slot atau profil lain; jalankan --uninstall dulu".into(),
+        ));
+    }
+    Ok(ep)
+}
+
+/// Pasang APO pada satu endpoint, dalam mode bypass.
+pub fn install<P: Platform, S: Storage, St: SystemState>(
+    ctx: &mut Context<'_, P, S, St>,
+    explicit_endpoint: Option<&str>,
+) -> Result<InstallReport, InstallError> {
+    // 1. Pemeriksaan awal (belum mengubah apa pun). Diulang di sini karena
+    //    kondisi bisa berubah sejak pemanggil menjalankan `preflight`.
+    let ep = preflight(&*ctx.platform, explicit_endpoint, ctx.clsid)?;
+    let current = ctx.platform.read_fx(&ep.id)?;
+    let ours = our_slots(&current);
     let prev_state = read_install_state(ctx.paths);
     let mut repair = false;
     if !ours.is_empty() {
-        if ours != [OUR_FX_SLOT] || our_slot_clsid(&current) != Some(ctx.clsid) {
-            // CLSID kita di slot lain atau dengan profil lain: bukan hasil
-            // pemasangan ini. Bersihkan dulu lewat --uninstall.
-            return Err(InstallError::ForeignEffect(
-                "CLSID Mic Studio di slot atau profil lain; jalankan --uninstall dulu".into(),
-            ));
-        }
         let state_ok = prev_state
             .as_ref()
             .is_some_and(|s| s.endpoint_id == ep.id && s.clsid == ctx.clsid);
@@ -1087,6 +1103,45 @@ mod tests {
             install(&mut env.ctx(&mut p), None),
             Err(InstallError::AlreadyOnOtherEndpoint(_))
         ));
+    }
+
+    /// `preflight` menolak kasus yang sama dengan `install` tanpa menulis apa
+    /// pun, sehingga `win::cli` bisa memanggilnya sebelum menyalin DLL.
+    #[test]
+    fn preflight_rejects_without_side_effects() {
+        let clsid = micstudio_apo::clsid::CLSID_RELEASE;
+        let none = FakePlatform::new(&[(OTHER, "Webcam")]);
+        let before = none.reg.clone();
+        assert!(matches!(
+            preflight(&none, None, clsid),
+            Err(InstallError::NoTargetEndpoint)
+        ));
+        assert_eq!(none.reg, before);
+
+        let mut other = platform();
+        other.reg.insert(
+            format!("ep:{OTHER}:{FX_ENDPOINT_EFFECT_CLSID}"),
+            clsid.into(),
+        );
+        assert!(matches!(
+            preflight(&other, None, clsid),
+            Err(InstallError::AlreadyOnOtherEndpoint(_))
+        ));
+
+        let mut foreign = platform();
+        foreign.reg.insert(
+            key(CLOUD, FX_STREAM_EFFECT_CLSID),
+            micstudio_apo::clsid::CLSID_DEBUG.into(),
+        );
+        assert!(matches!(
+            preflight(&foreign, None, clsid),
+            Err(InstallError::ForeignEffect(_))
+        ));
+
+        let ok = platform();
+        let before = ok.reg.clone();
+        assert_eq!(preflight(&ok, None, clsid).unwrap().id, CLOUD);
+        assert_eq!(ok.reg, before);
     }
 
     #[test]
