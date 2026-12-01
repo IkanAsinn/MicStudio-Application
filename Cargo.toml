@@ -9,6 +9,7 @@ members = [
     "crates/harness-stub",
     "windows/apo",
     "windows/app",
+    "windows/ui",
 ]
 
 [workspace.package]

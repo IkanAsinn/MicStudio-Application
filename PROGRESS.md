@@ -6,7 +6,7 @@ Status jujur per gerbang pengujian di `docs/PLAN.md` (bagian Testing). Tiga kate
 - **Ditulis, belum diuji**: kode ada, belum dijalankan di lingkungan yang dimaksud. Semua kode khusus Windows ada di sini: **belum diuji di Windows**.
 - **Belum dikerjakan**.
 
-Terakhir diperbarui: 2026-11-30.
+Terakhir diperbarui: 2026-12-01.
 
 ## Gerbang sebelum menyentuh laptop
 
@@ -50,9 +50,10 @@ Terakhir diperbarui: 2026-11-30.
 - `windows/apo/shim/*`: kelas COM APO (IAudioProcessingObject, RT, Configuration, IAudioSystemEffects2), class factory, `.def`, CMake. **`MicStudioApo.dll` terkompilasi dan tertaut di CI windows-latest** (MSVC 19.52, SDK 10.0.26100, `audiobaseprocessingobject.lib`, `audiomediatypecrt.lib`) **dan di laptop Windows pemilik repo** (VS 2022 / MSBuild 17.14, langkah 0.4, setelah memasang komponen Spectre-mitigated libs dan ATL), dan **dimuat serta memproses audio di `audiodg.exe` di VM** (gain terdengar; belum: soak, cabut-colok, banyak aplikasi, laptop). TODO(windows) ada di kode dengan rujukan dokumentasi.
 - `windows/app/src/win/*`: restart layanan audio lewat Service Control Manager (`win/audiosrv.rs`, D38, terbukti di VM, termasuk dengan dependen `AarSvc_47b42` aktif pada 2026-12-01); penyalinan DLL ke Program Files dengan izin aman (`win/deploy.rs`, D37): pemasangan pertama, penimpaan DLL yang tidak dimuat, penolakan mengganti DLL yang dimuat, isi identik dipakai apa adanya, dan pelepasan terbukti di VM; pembacaan ACL DLL untuk D36 (`win/dll_acl.rs`), terbukti di VM lewat `--status`; pemeriksaan baca-saja folder data untuk `--status` (`secure_dir::check_readonly`, kasus normal terbukti di VM); penolakan folder data tanaman (junction, milik non-admin, junction `backups`/`guard`) terbukti di VM tanpa menyentuh target; pengamanan folder data berbasis handle (`secure_dir.rs`: pembuatan atomik dengan DACL, tolak junction/pemilik non-admin termasuk berkas di dalamnya, handle ditahan), registry HKLM/HKCU, registrasi COM, enumerasi MMDevice, `IAudioEndpointVolume`, `IMMNotificationClient`, autostart `HKCU\...\Run`, perintah `--install/--uninstall/--restore-last-good/--repair/--status/--autostart`. Hanya dicek kompilasi dan clippy (target `x86_64-pc-windows-msvc`).
 
+- `windows/ui` (`MicStudioUi.exe`, Slint 1.19, D43): **pratinjau, dijalankan di laptop pemilik repo** (2026-12-01, build debug; tidak mengubah audio, registry, atau berkas). Terlihat di layar: Equalizer (kurva dari `dsp_core::biquad`, titik band, tooltip, kartu band), Noise dan Gate, Cadangan (keadaan kosong), Status dan Perbaikan, Tentang (AboutSlint). Saklar Efek Aktif/Mati, pilihan preset, navigasi, dan titik band merespons klik. Memori sekitar 8,5 MB (private, debug). Perubahan hanya di memori: **belum dikirim ke APO**. Model tampilan portabel: `model::tests::*` (6). Bagian lain belum diuji di Windows.
 ### Belum dikerjakan
 
-- UI (tray, jendela EQ, meter) — menunggu keputusan kerangka UI.
+- UI: tray, jalur tulis setelan (D42), data layar Cadangan dan Status, meter, gain mic (IAudioEndpointVolume), deteksi izin mic per aplikasi. Kerangka sudah diputuskan: Slint (D43).
 - Harness L1 yang memuat DLL; uji L2/L3.
 - IPC dari aplikasi ke APO (sementara: APO memantau `active.json`, D34, `ffi::tests::active_json_changes_apply_while_open`; belum diuji di Windows); terapkan ulang gain setelah resume.
 - Profil Kualitas dengan model lebih kuat (sekarang fallback ke RNNoise).

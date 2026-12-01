@@ -21,6 +21,7 @@ Sesi sebelumnya berjalan di cloud; uji Windows dijalankan pemilik repo di VM. Se
 4. ~~Empat uji singkat dengan headset~~ **Selesai** 2026-12-01 (`docs/research/fase4/micstudio-apo-vm.md`): saklar efek di audiodg lolos; CPU di VM efek mati 3,12% dan rantai penuh Hemat 3,23% satu core (pembanding tanpa APO belum valid); cabut-colok USB lolos; `--restart-audio` dengan dependen aktif lolos. Untuk uji berikutnya: izinkan mic untuk `mic_hold.exe` di VM (`ConsentStore\microphone\NonPackaged\C:#Users#Public#ms#mic_hold.exe` = `Allow`), atau semua tangkapan sunyi.
 5. Lapisan 2 nomor 4 (soak 8 jam) terakhir; pantau juga aliran Cloud III yang macet tanpa error (terjadi beberapa kali di VM, juga tanpa APO) dan mic diam setelah pemasangan.
 6. Lapisan 1 (harness Windows di CI) dan pekerjaan di bagian "Yang juga masih harus dikerjakan".
+7. UI (D43, Slint): pratinjau `MicStudioUi.exe` sudah jalan di host (`cargo run -p micstudio-ui`, aman, tidak menulis apa pun). Berikutnya: jalur tulis folder pengguna D42 (pemasang membuat `ProgramData\MicStudio\user\`, APO membaca `user\active.json`; uji di VM), lalu sambungkan UI ke berkas itu, tray, data Cadangan/Status, meter, gain mic, dan deteksi izin mic per aplikasi.
 
 ## 0. Persiapan (laptop, tanpa menyentuh audio)
 
