@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <!-- Logo Mic Studio: kapsul mic teal dengan grill berupa tiga bar EQ. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#262930"/>
+      <stop offset="1" stop-color="#141518"/>
+    </linearGradient>
+    <linearGradient id="teal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6fe0cd"/>
+      <stop offset="1" stop-color="#36a493"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#bg)"/>
+  <rect x="12.75" y="12.75" width="230.5" height="230.5" rx="55.25" fill="none" stroke="#3a3e45" stroke-width="1.5"/>
+  <rect x="90" y="38" width="76" height="118" rx="38" fill="url(#teal)"/>
+  <rect x="104" y="80" width="12" height="34" rx="6" fill="#16171a"/>
+  <rect x="122" y="66" width="12" height="62" rx="6" fill="#16171a"/>
+  <rect x="140" y="76" width="12" height="42" rx="6" fill="#16171a"/>
+  <path d="M 62 118 A 66 66 0 0 0 194 118" fill="none" stroke="url(#teal)" stroke-width="14" stroke-linecap="round"/>
+  <path d="M 128 184 L 128 208 M 98 212 L 158 212" fill="none" stroke="#36a493" stroke-width="14" stroke-linecap="round"/>
+</svg>

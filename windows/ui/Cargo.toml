@@ -31,3 +31,5 @@ slint = { version = "1.19", default-features = false, features = [
 # Tanpa syarat target: build script berjalan di host (bisa Linux saat
 # cross-check), tetapi hanya mengompilasi `.slint` bila targetnya Windows.
 slint-build = "1.19"
+# Ikon dan metadata exe (resource Windows, memakai rc.exe dari Windows SDK).
+winresource = "0.1.34"
