@@ -63,6 +63,22 @@ pub fn guard_path(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join(GUARD_DIR).join(GUARD_FILE)
 }
 
+/// **Hanya build debug** (CLSID debug), untuk uji penanda inisialisasi di VM
+/// (NEXT_STEPS_WINDOWS.md, Lapisan 2 nomor 5): bila berkas ini ada di folder
+/// `guard`, `msapo_open` menghentikan `audiodg.exe` tepat setelah penanda
+/// dinaikkan, meniru crash. Setelah [`crate::init_guard::MAX_PENDING`] crash,
+/// penanda memberi bypass sebelum titik ini, jadi crash berhenti sendiri.
+/// Hanya admin (dan LOCAL SERVICE) yang bisa menulis di `guard`. Tidak ada di
+/// build rilis.
+#[cfg(debug_assertions)]
+pub const DEBUG_CRASH_FILE: &str = "debug-crash-on-open";
+
+/// Pemicu crash uji ada (berkas biasa, bukan tautan). Hanya build debug.
+#[cfg(debug_assertions)]
+fn debug_crash_requested(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(GUARD_DIR).join(DEBUG_CRASH_FILE)).is_ok_and(|m| m.is_file())
+}
+
 /// State milik thread audio.
 struct RtState {
     processor: Processor,
@@ -296,6 +312,11 @@ pub unsafe extern "C" fn msapo_open(
         let marker = InitGuard::new(FileMarker { path: gp.clone() });
         let guard = with_process_guard(|p| marker.begin(p));
         let counted = guard == GuardDecision::Proceed;
+        #[cfg(debug_assertions)]
+        if counted && debug_crash_requested(&dir) {
+            // Uji: proses berhenti setelah penanda dinaikkan, tanpa penutupan bersih.
+            std::process::abort();
+        }
         let active = dir.join(ACTIVE_FILE);
         // Cap diambil sebelum isi dibaca: perubahan sesudahnya tetap diterapkan.
         let st = crate::reload::stamp(&active);
@@ -587,6 +608,25 @@ mod tests {
             created_modes: true,
         };
         std::fs::write(d.join(INSTALL_STATE_FILE), serde_json::to_vec(&st).unwrap()).unwrap();
+    }
+
+    /// Pemicu crash uji hanya berkas biasa di `guard`; folder atau berkas di
+    /// tempat lain tidak memicu. (`abort` sendiri tidak dites di sini.)
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_crash_trigger_only_regular_file_in_guard() {
+        let d = std::env::temp_dir().join(format!("micstudio-apo-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
+        assert!(!debug_crash_requested(&d));
+        std::fs::write(d.join(DEBUG_CRASH_FILE), b"").unwrap();
+        assert!(!debug_crash_requested(&d), "di luar guard tidak memicu");
+        std::fs::create_dir(d.join(GUARD_DIR).join(DEBUG_CRASH_FILE)).unwrap();
+        assert!(!debug_crash_requested(&d), "folder tidak memicu");
+        std::fs::remove_dir(d.join(GUARD_DIR).join(DEBUG_CRASH_FILE)).unwrap();
+        std::fs::write(d.join(GUARD_DIR).join(DEBUG_CRASH_FILE), b"").unwrap();
+        assert!(debug_crash_requested(&d));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
