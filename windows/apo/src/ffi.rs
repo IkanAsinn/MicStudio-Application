@@ -38,6 +38,10 @@ pub const MSAPO_E_INVALID: i32 = -1;
 pub const MSAPO_E_PANIC: i32 = -2;
 
 pub const ACTIVE_FILE: &str = "active.json";
+/// Subfolder yang bisa ditulis satu akun pengguna (aplikasi tray tanpa
+/// admin), berisi [`ACTIVE_FILE`] (D42). Isinya tidak tepercaya: dibaca
+/// dengan batas ukuran dan tanpa mengikuti tautan.
+pub const USER_DIR: &str = "user";
 pub const GUARD_FILE: &str = "apo-guard.json";
 /// Subfolder penanda inisialisasi. Hanya folder ini yang boleh ditulisi
 /// `audiodg.exe` (LOCAL SERVICE); sisanya hanya-baca baginya. Dibuat oleh
@@ -61,6 +65,17 @@ fn with_process_guard<R>(f: impl FnOnce(&mut ProcessState) -> R) -> R {
 
 pub fn guard_path(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join(GUARD_DIR).join(GUARD_FILE)
+}
+
+/// Lokasi konfigurasi aktif: `<data>\user\active.json` (D42).
+pub fn active_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(USER_DIR).join(ACTIVE_FILE)
+}
+
+/// Baca konfigurasi aktif dari folder pengguna: batas ukuran, dan tautan,
+/// hardlink, atau bukan-berkas dianggap tidak ada (efek mati, fail-open).
+pub(crate) fn read_active(path: &Path) -> Option<Vec<u8>> {
+    preset::fsio::read_limited_nofollow(path, preset::settings::MAX_ACTIVE_BYTES).ok()
 }
 
 /// **Hanya build debug** (CLSID debug), untuk uji penanda inisialisasi di VM
@@ -317,10 +332,10 @@ pub unsafe extern "C" fn msapo_open(
             // Uji: proses berhenti setelah penanda dinaikkan, tanpa penutupan bersih.
             std::process::abort();
         }
-        let active = dir.join(ACTIVE_FILE);
+        let active = active_path(&dir);
         // Cap diambil sebelum isi dibaca: perubahan sesudahnya tetap diterapkan.
         let st = crate::reload::stamp(&active);
-        let config = read_opt(&active, preset::settings::MAX_ACTIVE_BYTES);
+        let config = read_active(&active);
         match MsApo::new(sample_rate, channels, config.as_deref(), guard) {
             Some(mut a) => {
                 // Hanya instance yang dihitung `begin` yang wajib memanggil `end`.
@@ -599,6 +614,45 @@ mod tests {
         }
     }
 
+    /// Tulis `user\active.json` (membuat folder `user` bila belum ada).
+    fn write_active(d: &Path, bytes: impl AsRef<[u8]>) {
+        std::fs::create_dir_all(d.join(USER_DIR)).unwrap();
+        std::fs::write(active_path(d), bytes).unwrap();
+    }
+
+    /// D42: hanya `user\active.json` yang dibaca. Berkas di lokasi lama
+    /// (folder data) diabaikan, dan hardlink di folder pengguna = efek mati.
+    #[test]
+    fn active_only_from_user_dir_and_never_hardlink() {
+        let _lock = open_test_lock();
+        let d = std::env::temp_dir().join(format!("micstudio-apo-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
+        let ep = "{0.0.1.00000000}.{cloud3}";
+        write_install_state(&d, ep);
+        let ds = d.to_str().unwrap();
+        let allowed = || unsafe {
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
+            assert!(!h.is_null());
+            let a = (*h).effects_allowed;
+            msapo_close(h, 1);
+            a
+        };
+        std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+        assert!(!allowed(), "lokasi lama tidak dibaca");
+        write_active(&d, active(true));
+        assert!(allowed());
+        // Pengguna mengganti active.json dengan hardlink ke berkas lain.
+        std::fs::remove_file(active_path(&d)).unwrap();
+        std::fs::hard_link(d.join(ACTIVE_FILE), active_path(&d)).unwrap();
+        assert!(!allowed(), "hardlink ditolak");
+        // Terlalu besar.
+        std::fs::remove_file(active_path(&d)).unwrap();
+        write_active(&d, vec![b' '; preset::settings::MAX_ACTIVE_BYTES + 1]);
+        assert!(!allowed());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     fn write_install_state(d: &Path, endpoint: &str) {
         let st = InstallState {
             format: crate::install_state::INSTALL_FORMAT.into(),
@@ -642,7 +696,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("micstudio-apo-ep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
-        std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+        write_active(&d, active(true));
         let ds = d.to_str().unwrap();
         let open = |endpoint: &str| unsafe {
             msapo_open(
@@ -684,7 +738,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("micstudio-apo-open-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+        write_active(&d, active(true));
         let ep = "{0.0.1.00000000}.{cloud3}";
         write_install_state(&d, ep);
         let ds = d.to_str().unwrap();
@@ -745,7 +799,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("micstudio-apo-reload-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
-        std::fs::write(d.join(ACTIVE_FILE), active(false)).unwrap();
+        write_active(&d, active(false));
         let ep = "{0.0.1.00000000}.{cloud3}";
         write_install_state(&d, ep);
         let ds = d.to_str().unwrap();
@@ -765,21 +819,21 @@ mod tests {
             assert!(!(*h).effects_wanted.load(Ordering::Relaxed));
             assert_eq!(crate::reload::status(), (1, true));
             // Pengguna menyalakan efek tanpa membuka ulang aplikasi.
-            std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+            write_active(&d, active(true));
             wait_for(h, true);
             // Berkas rusak: fail-open, efek mati.
-            std::fs::write(d.join(ACTIVE_FILE), b"{rusak").unwrap();
+            write_active(&d, b"{rusak");
             wait_for(h, false);
-            std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+            write_active(&d, active(true));
             wait_for(h, true);
             // Berkas dihapus: efek mati.
-            std::fs::remove_file(d.join(ACTIVE_FILE)).unwrap();
+            std::fs::remove_file(active_path(&d)).unwrap();
             wait_for(h, false);
             msapo_close(h, 1);
             // Instance terakhir ditutup: thread pemantau berhenti.
             assert_eq!(crate::reload::status(), (0, false));
             // Dibuka lagi: thread baru dibuat.
-            std::fs::write(d.join(ACTIVE_FILE), active(false)).unwrap();
+            write_active(&d, active(false));
             let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
             assert_eq!(crate::reload::status(), (1, true));
             msapo_close(h, 1);

@@ -226,6 +226,11 @@ fn file_for(kind: ItemKind) -> Option<&'static str> {
 /// implementasi yang memakai path ProgramData sebenarnya.
 pub struct FolderState {
     dir: PathBuf,
+    /// Folder `active.json` ([`ItemKind::ActiveConfig`]). Bila berbeda dari
+    /// `dir`, folder itu dianggap tidak tepercaya (bisa ditulis pengguna
+    /// biasa, D42): dibaca tanpa mengikuti tautan dan ditulis lewat
+    /// `write_new_then_rename`.
+    active_dir: PathBuf,
 }
 
 impl FolderState {
@@ -233,7 +238,28 @@ impl FolderState {
         std::fs::create_dir_all(dir)?;
         Ok(Self {
             dir: dir.to_path_buf(),
+            active_dir: dir.to_path_buf(),
         })
+    }
+
+    /// Seperti [`FolderState::new`], dengan `active.json` di `active_dir`.
+    /// Folder itu tidak dibuat di sini; bila tidak ada, menulisnya gagal.
+    pub fn with_active_dir(dir: &Path, active_dir: &Path) -> io::Result<Self> {
+        let mut s = Self::new(dir)?;
+        s.active_dir = active_dir.to_path_buf();
+        Ok(s)
+    }
+
+    fn untrusted(&self, kind: ItemKind) -> bool {
+        kind == ItemKind::ActiveConfig && self.active_dir != self.dir
+    }
+
+    fn path_for(&self, kind: ItemKind, file: &str) -> PathBuf {
+        if kind == ItemKind::ActiveConfig {
+            self.active_dir.join(file)
+        } else {
+            self.dir.join(file)
+        }
     }
 }
 
@@ -242,7 +268,13 @@ impl SystemState for FolderState {
         let Some(f) = file_for(kind) else {
             return Ok(None);
         };
-        match read_limited(&self.dir.join(f), kind.max_len() as usize) {
+        let path = self.path_for(kind, f);
+        let r = if self.untrusted(kind) {
+            preset::fsio::read_limited_nofollow(&path, kind.max_len() as usize)
+        } else {
+            read_limited(&path, kind.max_len() as usize)
+        };
+        match r {
             Ok(b) => Ok(Some(b)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -253,7 +285,12 @@ impl SystemState for FolderState {
         let f = file_for(kind).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "jenis tidak bisa ditulis")
         })?;
-        atomic_write(&self.dir.join(f), data)
+        let path = self.path_for(kind, f);
+        if self.untrusted(kind) {
+            preset::fsio::write_new_then_rename(&path, data)
+        } else {
+            atomic_write(&path, data)
+        }
     }
 }
 

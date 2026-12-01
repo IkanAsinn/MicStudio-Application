@@ -23,6 +23,14 @@ fn paths() -> Result<Paths, Box<dyn Error>> {
     system_paths().ok_or_else(|| "ProgramData/ProgramFiles tidak diketahui".into())
 }
 
+/// Keadaan sistem untuk cadangan: `active.json` di folder pengguna (D42).
+fn folder_state(p: &Paths) -> Result<FolderState, Box<dyn Error>> {
+    Ok(FolderState::with_active_dir(
+        &p.data_dir,
+        &p.data_dir.join(micstudio_apo::ffi::USER_DIR),
+    )?)
+}
+
 fn store(p: &Paths) -> Result<BackupStore<DirStorage>, Box<dyn Error>> {
     Ok(BackupStore::new(
         DirStorage::open(&p.backup_dir)?,
@@ -79,7 +87,7 @@ pub fn uninstall(restart_audio: bool) -> R {
         }
     };
     let backups = store(&p)?;
-    let mut state = FolderState::new(&p.data_dir)?;
+    let mut state = folder_state(&p)?;
     let mut ctx = Context {
         platform: &mut platform,
         backups: &backups,
@@ -95,9 +103,14 @@ pub fn uninstall(restart_audio: bool) -> R {
     finish_audio(restart_audio)
 }
 
-pub fn install(endpoint: Option<&str>, restart_audio: bool) -> R {
+pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bool) -> R {
     let p = paths()?;
     let clsid = micstudio_apo::clsid::current();
+    // Akun yang boleh menulis setelan (D42); divalidasi sebelum apa pun berubah.
+    let user = match user_sid {
+        Some(s) => super::user_sid::validate(s)?,
+        None => super::user_sid::current()?,
+    };
     let mut platform = WinPlatform::new()?;
     // Pemeriksaan baca-saja lebih dulu: bila mic tidak ada atau ada efek lain,
     // gagal sebelum DLL disalin atau folder data dibuat.
@@ -114,8 +127,11 @@ pub fn install(endpoint: Option<&str>, restart_audio: bool) -> R {
     })?;
     // Folder data: tolak bila milik non-admin atau junction, lalu kunci DACL-nya.
     let _lock = super::secure_dir::prepare(&p)?;
+    // Folder pengguna: dibuat admin saja; hak pengguna dipasang setelah
+    // `active.json` awal ditulis (D42).
+    let user_dir = super::secure_dir::open_user_dir(&p, &user.sid)?;
     let backups = store(&p)?;
-    let mut state = FolderState::new(&p.data_dir)?;
+    let mut state = folder_state(&p)?;
     let mut ctx = Context {
         platform: &mut platform,
         backups: &backups,
@@ -125,7 +141,17 @@ pub fn install(endpoint: Option<&str>, restart_audio: bool) -> R {
         now_unix: now(),
     };
     let r = install::install(&mut ctx, endpoint)?;
+    if r.already_installed {
+        // Tulis ulang agar berkasnya mewarisi DACL folder saat ini (mis. SID
+        // berganti) dan tautan tanaman diganti; isi yang sah dipertahankan.
+        install::rewrite_active(&p, true).map_err(|e| format!("active.json: {e}"))?;
+    }
+    user_dir.grant()?;
     println!("{r:#?}");
+    println!(
+        "Setelan bisa diubah tanpa admin oleh {} ({}).",
+        user.name, user.sid
+    );
     println!("APO terpasang dalam mode bypass (efek mati). Aktifkan dari aplikasi.");
     finish_audio(restart_audio)
 }
@@ -146,7 +172,7 @@ pub fn restore_last_good() -> R {
     let _lock = super::secure_dir::prepare(&p)?;
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
-    let mut state = FolderState::new(&p.data_dir)?;
+    let mut state = folder_state(&p)?;
     let endpoint = platform
         .capture_endpoints()?
         .into_iter()

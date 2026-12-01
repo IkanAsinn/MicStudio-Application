@@ -11,6 +11,7 @@ pub mod notify;
 pub mod platform;
 pub mod reg;
 pub mod secure_dir;
+pub mod user_sid;
 pub mod volume;
 
 /// String UTF-16 berakhiran nol untuk API Win32.

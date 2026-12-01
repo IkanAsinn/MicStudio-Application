@@ -240,7 +240,8 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
 /// Lokasi data aplikasi.
 #[derive(Debug, Clone)]
 pub struct Paths {
-    /// `C:\ProgramData\MicStudio` (berisi active.json, apo-guard.json, install.json).
+    /// `C:\ProgramData\MicStudio` (berisi install.json, `guard\`, dan
+    /// `user\active.json`; D42).
     pub data_dir: PathBuf,
     /// Folder cadangan (`...\MicStudio\backups`).
     pub backup_dir: PathBuf,
@@ -503,6 +504,7 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
             INSTALL_STATE_FILE.to_string(),
             ctx.paths.data_dir.join(INSTALL_STATE_FILE),
         ),
+        // Lokasi lama (sebelum D42), bila masih ada.
         (
             micstudio_apo::ffi::ACTIVE_FILE.to_string(),
             ctx.paths.data_dir.join(micstudio_apo::ffi::ACTIVE_FILE),
@@ -531,7 +533,79 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
+    remove_user_dir(ctx.paths, &mut report)?;
     Ok(report)
+}
+
+/// Hapus folder pengguna (D42) beserta isinya. Isinya tidak tepercaya:
+/// entri dihapus tanpa mengikuti tautan (yang terhapus tautannya, bukan
+/// target), dan subfolder sungguhan tidak mungkin ada (pengguna tidak punya
+/// hak membuat folder di sana), jadi ditolak bila ditemukan.
+fn remove_user_dir(paths: &Paths, report: &mut UninstallReport) -> Result<(), InstallError> {
+    let dir = paths.data_dir.join(micstudio_apo::ffi::USER_DIR);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for e in entries {
+        let e = e?;
+        let path = e.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.is_dir() {
+            return Err(io::Error::other(format!(
+                "{} adalah folder; hapus secara manual lalu ulangi",
+                path.display()
+            ))
+            .into());
+        }
+        // Tautan ke folder (symlink/junction) dihapus dengan remove_dir.
+        if std::fs::remove_file(&path).is_err() {
+            std::fs::remove_dir(&path)?;
+        }
+        if e.file_name() == micstudio_apo::ffi::ACTIVE_FILE {
+            report.files_removed.push(format!(
+                "{}/{}",
+                micstudio_apo::ffi::USER_DIR,
+                micstudio_apo::ffi::ACTIVE_FILE
+            ));
+        }
+    }
+    std::fs::remove_dir(&dir)?;
+    Ok(())
+}
+
+/// Tulis ulang `user\active.json` (D42). Folder itu bisa ditulis pengguna,
+/// jadi berkas lama hanya dibaca tanpa mengikuti tautan, dan berkas baru
+/// dibuat lalu di-rename ([`preset::fsio::write_new_then_rename`]): tautan
+/// tanaman diganti, targetnya tidak tersentuh. Berkas baru mewarisi izin
+/// folder saat ini (mis. setelah SID pengguna berganti).
+///
+/// `keep_valid`: isi lama yang sah dipertahankan; selain itu (atau bila
+/// tidak sah) diganti konfigurasi mode bypass (efek mati).
+pub fn rewrite_active(paths: &Paths, keep_valid: bool) -> Result<(), String> {
+    let path = micstudio_apo::ffi::active_path(&paths.data_dir);
+    let old = keep_valid
+        .then(|| {
+            preset::fsio::read_limited_nofollow(&path, preset::settings::MAX_ACTIVE_BYTES).ok()
+        })
+        .flatten()
+        .filter(|b| {
+            matches!(
+                preset::decide_active(Some(b)),
+                preset::ActiveDecision::Apply { .. }
+            )
+        });
+    let bytes = match old {
+        Some(b) => b,
+        None => {
+            let flat = preset::builtin("flat").ok_or("preset flat hilang")?;
+            preset::ActiveConfig::new(flat.preset, false, preset::Profile::Hemat)
+                .to_json()
+                .map_err(|e| e.to_string())?
+        }
+    };
+    preset::fsio::write_new_then_rename(&path, &bytes).map_err(|e| e.to_string())
 }
 
 // ----------------------------------------------------------- Pemasang ----
@@ -654,27 +728,13 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
         let b = serde_json::to_vec_pretty(&st).map_err(|e| ("install.json", e.to_string()))?;
         preset::fsio::atomic_write(&ctx.paths.data_dir.join(INSTALL_STATE_FILE), &b)
             .map_err(|e| ("install.json", e.to_string()))?;
-        // Saat perbaikan, konfigurasi pengguna yang sah dipertahankan.
-        let active_path = ctx.paths.data_dir.join(micstudio_apo::ffi::ACTIVE_FILE);
-        let keep_active = repair
-            && preset::fsio::read_limited(&active_path, 1 << 20)
-                .ok()
-                .is_some_and(|b| {
-                    matches!(
-                        preset::decide_active(Some(&b)),
-                        preset::ActiveDecision::Apply { .. }
-                    )
-                });
-        if !keep_active {
-            // Mode bypass: efek mati sampai pengguna menyalakannya.
-            let flat =
-                preset::builtin("flat").ok_or(("active.json", "preset flat hilang".to_string()))?;
-            let active = preset::ActiveConfig::new(flat.preset, false, preset::Profile::Hemat)
-                .to_json()
-                .map_err(|e| ("active.json", e.to_string()))?;
-            preset::fsio::atomic_write(&active_path, &active)
-                .map_err(|e| ("active.json", e.to_string()))?;
-        }
+        // Folder pengguna (D42). Di Windows sudah dibuat dengan DACL tahap
+        // pertama (admin saja) oleh `win::secure_dir::open_user_dir`.
+        std::fs::create_dir_all(ctx.paths.data_dir.join(micstudio_apo::ffi::USER_DIR))
+            .map_err(|e| ("folder pengguna", e.to_string()))?;
+        // Mode bypass (efek mati sampai pengguna menyalakannya); saat
+        // perbaikan, konfigurasi pengguna yang sah dipertahankan.
+        rewrite_active(ctx.paths, repair).map_err(|e| ("active.json", e))?;
         ctx.platform
             .register_com(ctx.clsid, &ctx.paths.dll)
             .map_err(|e| ("registrasi COM", e.to_string()))?;
@@ -914,7 +974,7 @@ mod tests {
         );
         assert!(changed.iter().any(|k| k.contains(CLOUD)));
         // Mode bypass.
-        let active = std::fs::read(env.paths.data_dir.join("active.json")).unwrap();
+        let active = std::fs::read(micstudio_apo::ffi::active_path(&env.paths.data_dir)).unwrap();
         assert!(matches!(
             preset::decide_active(Some(&active)),
             preset::ActiveDecision::Apply {
@@ -935,7 +995,11 @@ mod tests {
             p.reg, before,
             "registry harus sama persis dengan sebelum pemasangan"
         );
-        assert!(!env.paths.data_dir.join("active.json").exists());
+        assert!(!env
+            .paths
+            .data_dir
+            .join(micstudio_apo::ffi::USER_DIR)
+            .exists());
         assert!(
             env.paths.backup_dir.join(PRE_INSTALL_FILE).exists(),
             "cadangan disimpan"
@@ -1216,7 +1280,11 @@ mod tests {
         )
         .to_json()
         .unwrap();
-        std::fs::write(env.paths.data_dir.join("active.json"), &user_cfg).unwrap();
+        std::fs::write(
+            micstudio_apo::ffi::active_path(&env.paths.data_dir),
+            &user_cfg,
+        )
+        .unwrap();
         // COM dan install.json hilang, nilai FxProperties masih ada.
         p.reg
             .remove(&format!("com:{}", micstudio_apo::clsid::CLSID_RELEASE));
@@ -1228,7 +1296,7 @@ mod tests {
             .contains_key(&format!("com:{}", micstudio_apo::clsid::CLSID_RELEASE)));
         assert!(read_install_state(&env.paths).is_some());
         assert_eq!(
-            std::fs::read(env.paths.data_dir.join("active.json")).unwrap(),
+            std::fs::read(micstudio_apo::ffi::active_path(&env.paths.data_dir)).unwrap(),
             user_cfg
         );
         assert!(
@@ -1238,6 +1306,41 @@ mod tests {
         );
         uninstall(&mut env.ctx(&mut p)).unwrap();
         assert_eq!(p.reg, before);
+    }
+
+    /// D42: hardlink yang ditanam pengguna di `user\` tidak pernah diikuti
+    /// saat perbaikan; targetnya tidak tersentuh, dan `active.json` yang
+    /// tidak sah diganti mode bypass. Pelepasan menghapus tautannya saja.
+    #[test]
+    fn repair_never_follows_planted_links_in_user_dir() {
+        let mut env = Env::new("user-links");
+        let mut p = platform();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        let secret = env.root.join("milik-sistem.txt");
+        std::fs::write(&secret, b"asli").unwrap();
+        let user = env.paths.data_dir.join(micstudio_apo::ffi::USER_DIR);
+        let active = micstudio_apo::ffi::active_path(&env.paths.data_dir);
+        std::fs::remove_file(&active).unwrap();
+        std::fs::hard_link(&secret, &active).unwrap();
+        // Setengah terpasang (COM hilang), sehingga perbaikan menulis ulang.
+        p.reg
+            .remove(&format!("com:{}", micstudio_apo::clsid::CLSID_RELEASE));
+        assert!(install(&mut env.ctx(&mut p), None).unwrap().repaired);
+        assert_eq!(std::fs::read(&secret).unwrap(), b"asli");
+        let b = preset::fsio::read_limited_nofollow(&active, 1 << 20).unwrap();
+        assert!(matches!(
+            preset::decide_active(Some(&b)),
+            preset::ActiveDecision::Apply {
+                effects_enabled: false,
+                ..
+            }
+        ));
+        std::fs::write(user.join(".active.json.tmp-9"), b"x").unwrap();
+        std::fs::hard_link(&secret, user.join("lain")).unwrap();
+        let u = uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert!(u.files_removed.contains(&"user/active.json".to_string()));
+        assert!(!user.exists());
+        assert_eq!(std::fs::read(&secret).unwrap(), b"asli");
     }
 
     #[test]

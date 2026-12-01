@@ -31,8 +31,10 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// Cap berkas: waktu ubah dan ukuran. `None` = berkas tidak ada/tak terbaca.
 pub(crate) type Stamp = Option<(SystemTime, u64)>;
 
+/// Tanpa mengikuti tautan: hanya untuk mendeteksi perubahan; isi tetap
+/// dibaca lewat `ffi::read_active` yang menolak tautan.
 pub(crate) fn stamp(path: &Path) -> Stamp {
-    let m = std::fs::metadata(path).ok()?;
+    let m = std::fs::symlink_metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
 
@@ -163,9 +165,7 @@ fn watch(generation: u64) {
             // Baca isi di luar lock, lalu terapkan di bawah lock (pointer
             // hanya sah selama lock dipegang).
             drop(s);
-            *bytes = st.and_then(|_| {
-                preset::fsio::read_limited(path, preset::settings::MAX_ACTIVE_BYTES).ok()
-            });
+            *bytes = st.and_then(|_| crate::ffi::read_active(path));
             s = lock();
             if s.generation != generation {
                 return;

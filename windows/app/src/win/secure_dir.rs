@@ -70,6 +70,21 @@ const BACKUP_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;
 /// saja): ubah (0x1301bf), agar penulisan atomik (rename) bisa berjalan.
 const GUARD_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;LS)(A;OICIIO;0x1301bf;;;LS)(A;OICI;0x1200a9;;;BU)";
 
+/// Folder pengguna `user\` tahap pertama (D42): SYSTEM/Administrators penuh,
+/// LOCAL SERVICE baca (diwariskan ke berkas, agar APO bisa membaca
+/// `active.json` yang ditulis admin). Belum ada hak pengguna.
+const USER_STAGING_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;LS)";
+
+/// DACL akhir folder pengguna: tahap pertama ditambah satu SID pengguna.
+/// Pada folder: baca + tambah berkas (0x1200ab), tanpa tambah subfolder
+/// (junction) dan tanpa hapus/ganti folder itu sendiri. Pada berkas di
+/// dalamnya (warisan saja): ubah (0x1301bf), agar penulisan atomik (rename)
+/// bisa berjalan. `sid` sudah divalidasi (`user_sid`), sehingga aman
+/// disisipkan.
+fn user_sddl(sid: &str) -> String {
+    format!("{USER_STAGING_SDDL}(A;;0x1200ab;;;{sid})(A;OIIO;0x1301bf;;;{sid})")
+}
+
 /// Folder program (`Program Files\MicStudio`): SYSTEM, Administrators penuh;
 /// Users baca dan jalankan. DLL APO di dalamnya mewarisi izin ini (D37).
 const PROGRAM_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
@@ -492,6 +507,71 @@ pub fn check_readonly(p: &Paths) -> Result<(), String> {
         verify_entries(&p.backup_dir, &[]).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Folder pengguna `user\` yang sedang disiapkan pemasang (D42).
+pub struct UserDir {
+    handle: Handle,
+    /// Dibuat oleh panggilan ini (baru berisi berkas tulisan admin).
+    created: bool,
+    final_sd: Sd,
+}
+
+/// Buat atau buka folder pengguna. Panggil sesudah [`prepare`] (folder data
+/// sudah terkunci, jadi hanya admin yang bisa membuat `user` di sana).
+///
+/// - Baru dibuat: DACL tahap pertama (admin saja) terpasang sejak dibuat;
+///   pemasang menulis `active.json` awal, lalu [`UserDir::grant`] memasang
+///   hak pengguna.
+/// - Sudah ada: harus folder biasa (bukan link) milik Administrators/SYSTEM.
+///   DACL akhir dipasang pada folder itu saja, **tanpa merambat** ke isinya:
+///   isinya bisa berupa hardlink tanaman, dan perambatan akan mengubah izin
+///   berkas targetnya. Berkas yang ditulis admin sesudahnya mewarisi DACL
+///   baru (mis. bila SID pengguna berganti).
+pub fn open_user_dir(p: &Paths, sid: &str) -> io::Result<UserDir> {
+    let path = p.data_dir.join(micstudio_apo::ffi::USER_DIR);
+    let staging = Sd::from_sddl(USER_STAGING_SDDL)?;
+    let final_sd = Sd::from_sddl(&user_sddl(sid))?;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: staging.0 .0,
+        bInheritHandle: false.into(),
+    };
+    let name = wide(&path.to_string_lossy());
+    // SAFETY: nama berakhiran nol; `sa` dan `staging` hidup selama panggilan.
+    let created = match unsafe { CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&sa)) } {
+        Ok(()) => true,
+        Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => false,
+        Err(e) => return Err(io::Error::other(e)),
+    };
+    // Tanpa `hold`: pelepasan (juga rollback) harus bisa menghapus folder ini.
+    // Penggantian tidak mungkin: pengguna tidak punya hak hapus pada folder
+    // ini maupun hak tulis pada folder data.
+    let handle = open_nofollow(&path, WRITE_DAC.0 | WRITE_OWNER.0, false)?;
+    if created {
+        set_owner_administrators(&handle)?;
+    }
+    verify(&handle, &path, true)?;
+    if !created {
+        apply_lockdown(&handle, &final_sd)?;
+    }
+    Ok(UserDir {
+        handle,
+        created,
+        final_sd,
+    })
+}
+
+impl UserDir {
+    /// Pasang hak pengguna pada folder yang baru dibuat. Merambat ke isinya
+    /// aman di sini: hanya admin yang bisa menulis ke folder itu sejak dibuat,
+    /// jadi isinya hanya `active.json` tulisan pemasang.
+    pub fn grant(self) -> io::Result<()> {
+        if self.created {
+            apply_dacl(&self.handle, &self.final_sd)?;
+        }
+        Ok(())
+    }
 }
 
 /// Amankan folder data, cadangan, dan penanda. Dipanggil oleh setiap perintah

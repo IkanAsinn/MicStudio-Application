@@ -5,7 +5,7 @@
 
 use std::io;
 
-use micstudio_apo::ffi::{guard_path, ACTIVE_FILE, GUARD_DIR};
+use micstudio_apo::ffi::{active_path, guard_path, GUARD_DIR};
 use micstudio_apo::init_guard::{FileMarker, InitGuard};
 
 use crate::install::{
@@ -78,8 +78,9 @@ pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>>
     } else if guard.is_disabled() {
         issues.push(Issue::ApoDisabledByGuard);
     }
-    let active = preset::fsio::read_limited(
-        &paths.data_dir.join(ACTIVE_FILE),
+    // Sama dengan APO: tanpa mengikuti tautan (folder pengguna, D42).
+    let active = preset::fsio::read_limited_nofollow(
+        &active_path(&paths.data_dir),
         preset::settings::MAX_ACTIVE_BYTES,
     )
     .ok();
