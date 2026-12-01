@@ -276,3 +276,22 @@ Exe dengan D40 (92b8ffc), DLL 1fc26c7. Revert ke Clean, headset Cloud III dipind
 Setelah C: ACE tolak dan key dihapus (key sudah tidak ada), `--uninstall` (exit 0, tidak ada yang perlu dibersihkan), `--status`: kedua mic tanpa nilai efek, `Health check: [NotInstalled]`, `Izin DLL: aman`. Dibanding kondisi awal: ketiga ekspor registry **identik**; berkas berbeda hanya pada DLL di Program Files (sesuai D37: `--uninstall` tidak menghapus DLL) dan `pre-install.mss` (sesuai rancangan: cadangan disimpan, pelepas tidak pernah menulis dari snapshot dan hanya memakainya untuk mengetahui endpoint; lihat `install::tests::install_then_uninstall_restores_registry_exactly`).
 
 Kesimpulan: Lapisan 2 nomor 3 **lolos** untuk tiga skenario. Catatan: rollback menghapus key `AudioProcessingObjects\{CLSID}` yang sudah ada sebelum pemasangan (ACE tolak hanya untuk `SetValue`, bukan hapus). Karena key itu memakai CLSID Mic Studio, ini diterima.
+
+## Penanda inisialisasi di audiodg (Lapisan 2 nomor 5, 2026-12-01)
+
+Paket **debug** (D41): `MicStudio.exe` debug, `MicStudioApo-debug.dll` (CLSID debug, log trace selalu aktif), `mic_hold.exe`. Dari snapshot Clean, headset Cloud III di VM, `--install --endpoint {57fa6f1c-…} --restart-audio`. Mic dibuka dengan `mic_hold` (WASAPI shared) lewat `vmrun` (session 0); log trace menunjukkan `LockForProcess ... rust=aktif` dan `UnlockForProcess` dari proses itu.
+
+| Langkah | `apo-guard.json` | Pengamatan |
+| --- | --- | --- |
+| Satu stream dibuka lalu ditutup | `pending` 0 | `audiodg` sama |
+| 5 stream bersamaan (saat terbuka) | `pending` 1, `disabled` false | satu proses audiodg, dihitung sekali (D30) |
+| 5 stream ditutup | `pending` 0, `disabled` false | kelima `mic_hold` exit 0 |
+| Pemicu `guard\debug-crash-on-open`, buka mic ke-1, 2, 3 | `pending` 1, 2, 3 | tiap kali audiodg berhenti, `mic_hold` gagal; Application log: 3 event 1000 `AUDIODG.EXE`, modul `MicStudioApo-debug.dll`, kode `0xc0000409` (abort) |
+| Buka mic ke-4, 5, 6 (pemicu masih ada) | `pending` 3, **`disabled` true** | **tanpa crash**, audiodg baru stabil, `mic_hold` membaca audio normal (APO bypass); `--status`: `APO dinonaktifkan otomatis: true` |
+| Hapus pemicu, `--repair` | `pending` 0, `disabled` false | buka mic: exit 0, `tasklist /m`: audiodg memuat `MicStudioApo-debug.dll`; `--status`: `false` |
+| **D30**: `mic_hold` terbuka (`pending` 1), lalu `shutdown /r` | setelah restart, sebelum mic dibuka: **`pending` 1** | restart Windows dengan mic terbuka **dihitung sebagai satu crash** (UnlockForProcess tidak dipanggil) |
+| `--uninstall --restart-audio` | (folder `guard` dihapus) | `--status`: `NotInstalled`, tanpa nilai efek |
+
+Kesimpulan: penanda inisialisasi bekerja di `audiodg.exe` sesuai rancangan: crash berulang mematikan efek tanpa memutus audio, banyak stream bersamaan tidak dianggap crash, `--repair` memulihkan. Pertanyaan D30 terjawab: restart/shutdown saat mic sedang dipakai dihitung crash, jadi tiga kali berturut-turut (tanpa satu pun penutupan stream yang bersih di antaranya) akan menonaktifkan efek. Butuh keputusan pemilik repo (DECISIONS P8).
+
+Catatan: percobaan pertama berhenti di skrip uji (exit code `Start-Process` tidak terbaca), bukan di Mic Studio; diulang dari Clean.
