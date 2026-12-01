@@ -342,3 +342,38 @@ Aliran capture Cloud III beberapa kali berhenti di tengah stream tanpa error ke 
 - satu kali **tanpa APO** (setelah pelepasan dan restart audio, DLL tidak termuat): macet setelah 3,3 detik.
 
 Banyak stream lain normal, termasuk tiga stream 15 detik berturut-turut, stream 50 detik efek mati dan rantai penuh, dan stream 40 detik untuk ukur CPU. Karena macet juga terjadi tanpa APO, dugaan terkuat adalah passthrough USB VMware atau audio di VM 2 core, bukan APO. Belum terbukti. Perlu dipantau di soak test (Lapisan 2 nomor 4) dan di Lapisan 3 (host tanpa VM).
+
+## Folder pengguna D42 (2026-12-01, build rilis e8a9e46)
+
+Paket rilis (`MicStudio.exe`, `MicStudioApo.dll`) dari snapshot bersih, headset Cloud III tersambung ke VM. Aksi "pengguna" dijalankan sebagai BINTANGH tanpa hak admin (`runas /trustlevel:0x20000`, `IsInRole(Administrator)` = false).
+
+**Validasi SID sebelum apa pun berubah.** `--install --user-sid` dengan `S-1-5-32-544`, `S-1-5-18`, `S-1-5-21-1)(A;;FA;;;WD)` (sisipan SDDL), dan `S-1-5-21-1-2-3-999999` (akun tidak ada): semuanya exit 1, folder `ProgramData\MicStudio` tidak dibuat, `FxProperties` identik dengan sebelumnya.
+
+**Pemasangan.** Tanpa `--user-sid`, pemasang memakai akun token: "Setelan bisa diubah tanpa admin oleh BINTANGH-VM\BINTANGH (…-1001)". Folder `user` milik `BUILTIN\Administrators`; `icacls`: SYSTEM (OI)(CI)(F), Administrators (OI)(CI)(F), LOCAL SERVICE (OI)(CI)(RX), BINTANGH `(RX,WD)` pada folder dan `(OI)(IO)(M)` untuk berkas. `active.json` mewarisi `(I)(M)` untuk BINTANGH. `active.json` lama di folder data tidak ada; health check `[]`.
+
+**Serangan pengguna tanpa admin, semua ditolak:** membuat subfolder, junction `mklink /J`, mengganti nama folder `user`, menulis ke folder data, menulis `install.json`, menulis ke `guard`, mengubah ACL folder `user`. Isi `user` tetap hanya `active.json`.
+
+**Audio (APO di `audiodg.exe`, `mic_hold`, rata-rata RMS per jendela detik):**
+
+| Uji | Sebelum | Sesudah | Arti |
+| --- | --- | --- | --- |
+| Pengguna menulis +12 dB (temp lalu rename) saat stream berjalan | −53,5 dBFS (efek mati) | −40,8 dBFS | Setelan pengguna diterapkan langsung |
+| Kontrol: pengguna menulis −24 dB | −50,3 | −72,4 | Sasaran −24 dB jelas terdengar bila diterapkan |
+| Pengguna mengganti `active.json` dengan **hardlink** ke berkas miliknya berisi −24 dB | −49,1 | −49,4 | Hardlink ditolak (efek mati), bukan −24 dB |
+| Admin mengganti `active.json` dengan **symlink** ke berkas berisi −24 dB | −49,6 | −49,8 | Symlink ditolak (efek mati), bukan −24 dB |
+
+Per detik, kedua uji link datar dalam ±0,6 dB selama 22 detik. Percobaan pertama memakai sasaran +12 dB; hasilnya tidak bisa disimpulkan karena suara ruangan naik sampai −23 dBFS di tengah rekaman. Karena itu uji diulang dengan sasaran −24 dB dan kontrol positif.
+
+**Pemasangan ulang di atas link.** Setelah hardlink ditanam (`fsutil hardlink list` = 2 nama), `--install` exit 0. Isi berkas sasaran milik pengguna tetap utuh (hash sama), `active.json` kembali menjadi berkas tersendiri (1 nama), efek mati. Setelah symlink, `--install` mengganti tautannya (LinkType kosong), dan sasarannya juga utuh.
+
+**Ganti akun.** `--install --user-sid` untuk akun lain `msd42test` (…-1002) berhasil; BINTANGH tidak bisa lagi menulis (`.active.json.new` ditolak). Setelah `--install` tanpa opsi, BINTANGH bisa menulis lagi.
+
+**Pelepasan.** `--uninstall --restart-audio` exit 0, folder `user` hilang (tersisa `backups`, sesuai rancangan), ekspor `FxProperties` akhir identik dengan awal. Crash `audiodg` 0 sepanjang uji, guard `pending` 0, `disabled` false.
+
+Belum: memeriksa bahwa akun SID sedang login (DECISIONS D42), symlink yang dibuat pengguna sendiri (butuh Developer Mode; di sini dibuat admin), dan aplikasi tray yang menulis berkas ini.
+
+### Catatan lingkungan VM
+
+- **Sesi terkunci = mic sunyi.** Setelah VM tidur lalu bangun, Windows di VM kembali ke layar login. Selama terkunci, semua stream capture (Cloud III maupun mic virtual VMware) hanya menerima paket `AUDCLNT_BUFFERFLAGS_SILENT`, padahal endpoint tidak mute dan izin mic Allow. Setelah login, audio normal kembali. Untuk diagnosis, `vmrun captureScreen` menunjukkan layar guest walau konsol VMware hitam.
+- **Jendela VMware ditutup = VM ter-suspend**, lalu headset USB tidak tersambung lagi setelah resume (endpoint absen, `mic_hold` 0x88890004). Headset harus disambungkan ulang lewat VM → Removable Devices.
+- **`vmrun start ... gui`** membuat proses VMware mewarisi pipa keluaran, dan PowerShell menunggu selamanya. Jalankan lewat `cmd /c "... >NUL 2>&1"`.

@@ -24,6 +24,18 @@ Terakhir diperbarui: 2026-12-01.
 
 **APO Mic Studio sendiri memproses mic Cloud III di VM** (2026-11-30, `docs/research/fase4/micstudio-apo-vm.md`): setelah dua perbaikan shim (agregasi COM, D33; `Initialize` tanpa kelas basis), `apo-trace.log` (D32) menunjukkan `CreateInstance` → `Initialize` (endpoint sama dengan `install.json`) → format float32 mono 48 kHz → `LockForProcess ... rust=aktif`; Audio enhancements tetap di Device Default Effects; `gain_db` -20/+20 di `active.json` terdengar berubah di Voice Recorder (penilaian telinga pemilik repo); `apo-guard.json` ditulis audiodg (`pending` 0, `disabled` false). Edge awalnya tidak terpengaruh (mode RAW melewati SFX); setelah CLSID dipindah tangan ke EFX `,7` dengan daftar mode `{d3993a3f-…},7`, gain berlaku di Edge dan Voice Recorder (D35). Pemasang EFX dari snapshot bersih lolos: registry sesudah pelepasan identik dengan sebelum pemasangan, E4 (beberapa aplikasi, restart Audiosrv) tidak memicu `disabled`, `apo-trace.log` tanpa kegagalan. Edge dengan AGC/NS/AEC browser aktif: gain berlaku dan berubah langsung (setelah stream dibangun ulang dengan restart Audiosrv; stream yang terbuka sebelum pemasangan tidak mendapat efek). Discord (pengaturan default): gain berlaku. Teams dan Zoom tidak diuji atas keputusan pemilik repo (belum terverifikasi).
 
+**Folder pengguna D42 terbukti di VM** (2026-12-01, build rilis, `docs/research/fase4/micstudio-apo-vm.md`, "Folder pengguna D42"):
+- SID buruk ditolak sebelum apa pun berubah.
+- DACL folder `user` sesuai rancangan.
+- Pengguna tanpa admin bisa menulis `active.json`, dan APO menerapkannya saat stream berjalan (+12 dB: −53,5 → −40,8 dBFS; −24 dB: −50,3 → −72,4 dBFS).
+- Hardlink dan symlink ke berkas −24 dB diabaikan APO: level tetap sekitar −49 dBFS.
+- Pemasangan ulang mengganti link tanpa menyentuh targetnya.
+- Serangan pengguna (subfolder, junction, rename, folder data, `install.json`, `guard`, ACL) semuanya ditolak.
+- Ganti akun mencabut hak akun lama.
+- Pelepasan mengembalikan `FxProperties` identik; crash 0.
+
+Tes Rust: `fsio::tests::nofollow_*`, `write_new_then_rename_*`, `ffi::tests::active_only_from_user_dir_and_never_hardlink`, `install::tests::repair_never_follows_planted_links_in_user_dir`, `user_sid::tests::*`. Belum: memeriksa bahwa akun sedang login, dan aplikasi tray yang menulis berkas ini.
+
 ## Lapisan pengujian
 
 | Lapisan | Status |
@@ -53,7 +65,7 @@ Terakhir diperbarui: 2026-12-01.
 - `windows/ui` (`MicStudioUi.exe`, Slint 1.19, D43): **pratinjau, dijalankan di laptop pemilik repo** (2026-12-01, build debug; tidak mengubah audio, registry, atau berkas). Terlihat di layar: Equalizer (kurva dari `dsp_core::biquad`, titik band, tooltip, kartu band), Noise dan Gate, Cadangan (keadaan kosong), Status dan Perbaikan, Tentang (AboutSlint). Saklar Efek Aktif/Mati, pilihan preset, navigasi, dan titik band merespons klik. Memori sekitar 8,5 MB (private, debug). Logo (`windows/ui/assets/`, sumber SVG, dirender `render_icon.py`) tampil di title bar, taskbar, dan ikon exe (resource `winresource`). Perubahan hanya di memori: **belum dikirim ke APO**. Model tampilan portabel: `model::tests::*` (6). Bagian lain belum diuji di Windows.
 ### Belum dikerjakan
 
-- UI: tray, jalur tulis setelan (D42), data layar Cadangan dan Status, meter, gain mic (IAudioEndpointVolume), deteksi izin mic per aplikasi. Kerangka sudah diputuskan: Slint (D43).
+- UI: tray (termasuk memanggil pemasang dengan `--user-sid`), menyambungkan UI ke `user\active.json` (jalur tulis D42 sendiri sudah terbukti di VM), data layar Cadangan dan Status, meter, gain mic (IAudioEndpointVolume), deteksi izin mic per aplikasi. Kerangka sudah diputuskan: Slint (D43).
 - Harness L1 yang memuat DLL; uji L2/L3.
 - IPC dari aplikasi ke APO (sementara: APO memantau `active.json`, D34, `ffi::tests::active_json_changes_apply_while_open`; belum diuji di Windows); terapkan ulang gain setelah resume.
 - Profil Kualitas dengan model lebih kuat (sekarang fallback ke RNNoise).
