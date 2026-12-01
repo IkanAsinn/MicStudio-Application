@@ -377,3 +377,21 @@ Belum: memeriksa bahwa akun SID sedang login (DECISIONS D42), symlink yang dibua
 - **Sesi terkunci = mic sunyi.** Setelah VM tidur lalu bangun, Windows di VM kembali ke layar login. Selama terkunci, semua stream capture (Cloud III maupun mic virtual VMware) hanya menerima paket `AUDCLNT_BUFFERFLAGS_SILENT`, padahal endpoint tidak mute dan izin mic Allow. Setelah login, audio normal kembali. Untuk diagnosis, `vmrun captureScreen` menunjukkan layar guest walau konsol VMware hitam.
 - **Jendela VMware ditutup = VM ter-suspend**, lalu headset USB tidak tersambung lagi setelah resume (endpoint absen, `mic_hold` 0x88890004). Headset harus disambungkan ulang lewat VM → Removable Devices.
 - **`vmrun start ... gui`** membuat proses VMware mewarisi pipa keluaran, dan PowerShell menunggu selamanya. Jalankan lewat `cmd /c "... >NUL 2>&1"`.
+
+## Jendela Mic Studio menulis setelan (D44, 2026-12-01)
+
+Paket rilis dari snapshot bersih, Cloud III di VM. `MicStudio.exe --install --restart-audio` (admin, SID bawaan BINTANGH), lalu `MicStudioUi.exe` dijalankan di sesi interaktif dengan token terbatas (`runas /trustlevel:0x20000`, pemilik proses BINTANGH). Klik mouse dari host tidak sampai ke dalam VM (VMware mengabaikan input sintetis), jadi jendela dikendalikan dari dalam VM lewat **UI Automation**. Jalurnya sama dengan pembaca layar; untuk itu tombol, tab, item preset, saklar efek, dan tombol profil diberi `accessible-action-default`.
+
+| Langkah lewat jendela | `active.json` | Level mic |
+| --- | --- | --- |
+| Jendela dibuka | tidak berubah (pemilik Administrators, waktu ubah sama); tampil Flat, efek mati, status hijau "Tersambung" | −56 dBFS |
+| Pindah ke layar Noise dan Gate | tidak berubah | – |
+| Slider gate ke 0 dB (efek masih mati) | ditulis sekitar 0,3 s kemudian: `gate=true/0`, **pemilik BINTANGH** | −56 dBFS (efek mati) |
+| Saklar Efek → aktif | `effects_enabled=true` | **−136 dBFS** (gate menutup penuh) |
+| Saklar Efek → mati | `effects_enabled=false` | −56 dBFS |
+| Hak dipindah ke akun lain (`--install --user-sid`), lalu pilih preset Siaran | tidak berubah (tetap Voice Boost, pemilik Administrators) | – |
+| Hak dikembalikan (`--install`), lalu saklar efek | ditulis lagi (preset Siaran dari memori, pemilik BINTANGH) | – |
+
+Saat ditolak, bilah status kuning menulis "Akun Windows ini tidak diizinkan mengubah setelan. Pasang ulang Mic Studio dari akun ini." Hanya `active.json` yang ada di folder `user`, tanpa berkas sementara yang tertinggal. Pelepasan: exit 0, folder `user` hilang, `FxProperties` identik dengan awal, crash `audiodg` 0.
+
+Temuan (dicatat di D44): selama penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan (misalnya Siaran dan "Efek aktif"), sedangkan APO masih memakai setelan lama; peringatan hanya ada di bilah status.

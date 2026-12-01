@@ -1,18 +1,26 @@
 //! Jendela Slint (hanya Windows). **BELUM DIUJI DI WINDOWS** kecuali
 //! dicatat di PROGRESS.md.
 //!
-//! Tahap pratinjau: preset bawaan dimuat dari `preset::builtin`, perubahan
-//! hanya hidup di memori jendela. Tidak ada berkas, registry, atau setelan
-//! audio yang ditulis (jalur tulis D42 belum dibuat).
+//! Saat dibuka, jendela membaca `ProgramData\MicStudio\user\active.json`
+//! (D42) dan menampilkan isinya. Setiap perubahan (saklar efek, preset,
+//! profil, slider) ditulis kembali ke berkas itu dan diterapkan APO saat
+//! stream berjalan (D34). Slider ditulis setelah jeda singkat agar tidak
+//! menulis puluhan kali per detik saat digeser. Bila Mic Studio belum
+//! terpasang atau akun ini tidak diberi hak, perubahan tetap di memori dan
+//! bilah status mengatakannya.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use preset::builtin::{builtin_presets, BuiltinPreset};
 use preset::schema::{Compressor, Preset};
-use slint::{ModelRc, SharedString, VecModel};
+use preset::settings::{ActiveConfig, Profile};
+use slint::{ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::model::{self, Plot};
+use crate::store::{self, Link, Loaded};
 
 slint::include_modules!();
 
@@ -22,6 +30,8 @@ const PLOT: Plot = Plot {
     height: 1000.0,
 };
 const CURVE_POINTS: usize = 160;
+/// Jeda tulis setelah slider terakhir digeser.
+const SLIDER_DELAY: Duration = Duration::from_millis(300);
 
 /// Tingkat kompresor di slider (D6): 0 mati, 1 ringan, 2 sedang, 3 kuat.
 const COMP_LABELS: [&str; 4] = ["Mati", "Ringan", "Sedang", "Kuat"];
@@ -52,10 +62,32 @@ fn apply_comp_level(c: &mut Compressor, level: usize) {
 
 struct State {
     builtins: Vec<BuiltinPreset>,
-    /// Salinan preset yang sedang dilihat (diubah di memori saja).
+    /// Preset yang ditampilkan dan ditulis ke APO.
     current: Preset,
+    effects_on: bool,
+    profile: Profile,
     /// Ukuran area grafik dalam piksel logis (dari Slint).
     plot: Plot,
+    /// `user\active.json`, atau `None` bila folder sistem tidak diketahui.
+    path: Option<PathBuf>,
+    link: Link,
+    /// Ada perubahan yang belum ditulis.
+    pending: bool,
+}
+
+impl State {
+    fn config(&self) -> ActiveConfig {
+        ActiveConfig::new(self.current.clone(), self.effects_on, self.profile)
+    }
+}
+
+type Shared = Rc<RefCell<State>>;
+
+/// Lokasi yang sama dengan pemasang dan APO: known folder ProgramData, bukan
+/// variabel lingkungan.
+fn active_path() -> Option<PathBuf> {
+    let p = micstudio_app::paths::system_paths()?;
+    Some(micstudio_apo::ffi::active_path(&p.data_dir))
 }
 
 /// Kurva digambar dalam piksel area grafik: Slint menskalakan `viewbox`
@@ -128,29 +160,125 @@ fn refresh_dynamics(ui: &AppWindow, p: &Preset) {
     ui.set_comp_text(COMP_LABELS[level].into());
 }
 
-fn show_preset(ui: &AppWindow, state: &mut State, index: usize) {
-    let Some(b) = state.builtins.get(index) else {
+fn show_link(ui: &AppWindow, link: &Link) {
+    let (ok, text) = link.status();
+    ui.set_link_ok(ok);
+    ui.set_link_text(text.into());
+}
+
+/// Tampilkan seluruh keadaan (dipakai saat jendela dibuka).
+fn show_all(ui: &AppWindow, s: &State) {
+    let sel = store::builtin_index(&s.current, &s.builtins).map_or(-1, |i| i as i32);
+    ui.set_selected_preset(sel);
+    ui.set_selected_band(-1);
+    ui.set_effects_on(s.effects_on);
+    ui.set_profile_quality(s.profile == Profile::Kualitas);
+    refresh_equalizer(ui, &s.current, s.plot);
+    refresh_dynamics(ui, &s.current);
+    show_link(ui, &s.link);
+}
+
+/// Tulis perubahan yang tertunda (bila ada).
+fn flush(ui: &AppWindow, s: &mut State) {
+    if !s.pending {
         return;
+    }
+    s.pending = false;
+    s.link = match &s.path {
+        None => Link::NotInstalled,
+        Some(p) => match store::save(p, &s.config()) {
+            Ok(()) => Link::Saved,
+            Err(e) => e.into(),
+        },
     };
-    state.current = b.preset.clone();
+    show_link(ui, &s.link);
+}
+
+/// Catat perubahan: langsung ditulis (`delay` = `None`, untuk klik) atau
+/// setelah jeda (slider). Jeda dimulai ulang setiap ada perubahan baru.
+fn changed(ui: &AppWindow, st: &Shared, timer: &Timer, delay: Option<Duration>) {
+    st.borrow_mut().pending = true;
+    match delay {
+        None => {
+            timer.stop();
+            flush(ui, &mut st.borrow_mut());
+        }
+        Some(d) => {
+            let weak = ui.as_weak();
+            let st = st.clone();
+            timer.start(TimerMode::SingleShot, d, move || {
+                if let Some(ui) = weak.upgrade() {
+                    flush(&ui, &mut st.borrow_mut());
+                }
+            });
+        }
+    }
+}
+
+fn select_builtin(ui: &AppWindow, s: &mut State, index: usize) -> bool {
+    let Some(b) = s.builtins.get(index) else {
+        return false;
+    };
+    s.current = b.preset.clone();
     ui.set_selected_preset(index as i32);
     ui.set_selected_band(-1);
-    refresh_equalizer(ui, &state.current, state.plot);
-    refresh_dynamics(ui, &state.current);
+    refresh_equalizer(ui, &s.current, s.plot);
+    refresh_dynamics(ui, &s.current);
+    true
+}
+
+/// Keadaan awal dari berkas. Bila tidak terbaca atau belum terpasang, efek
+/// ditampilkan mati (sama dengan yang dilakukan APO) dengan Voice Boost
+/// sebagai titik mulai; tidak ada yang ditulis sampai pengguna mengubah
+/// sesuatu.
+fn initial_state() -> State {
+    let builtins = builtin_presets();
+    let fallback = builtins
+        .iter()
+        .find(|b| b.id == "voice-boost")
+        .or(builtins.first())
+        .map(|b| b.preset.clone())
+        .unwrap_or_else(|| Preset::neutral("Flat"));
+    let path = active_path();
+    let loaded = path.as_deref().map_or(Loaded::NotInstalled, store::load);
+    let (current, effects_on, profile, link) = match loaded {
+        Loaded::Valid(a) => (a.preset, a.effects_enabled, a.profile, Link::Loaded),
+        Loaded::NotInstalled => (fallback, false, Profile::Hemat, Link::NotInstalled),
+        Loaded::Unreadable(_) => (fallback, false, Profile::Hemat, Link::Unreadable),
+    };
+    State {
+        builtins,
+        current,
+        effects_on,
+        profile,
+        plot: Plot {
+            width: 0.0,
+            height: 0.0,
+        },
+        path,
+        link,
+        pending: false,
+    }
 }
 
 /// Jalankan jendela sampai ditutup.
 pub fn run() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
-    let builtins = builtin_presets();
-    let items: Vec<PresetItem> = builtins
-        .iter()
-        .map(|b| PresetItem {
-            id: b.id.into(),
-            name: b.preset.name.as_str().into(),
-        })
-        .collect();
-    ui.set_presets(ModelRc::new(VecModel::from(items)));
+    let state: Shared = Rc::new(RefCell::new(initial_state()));
+    let timer = Rc::new(Timer::default());
+
+    {
+        let s = state.borrow();
+        let items: Vec<PresetItem> = s
+            .builtins
+            .iter()
+            .map(|b| PresetItem {
+                id: b.id.into(),
+                name: b.preset.name.as_str().into(),
+            })
+            .collect();
+        ui.set_presets(ModelRc::new(VecModel::from(items)));
+    }
     let ticks: Vec<TickData> = model::freq_ticks(PLOT)
         .into_iter()
         .map(|(x, label)| TickData {
@@ -159,33 +287,43 @@ pub fn run() -> Result<(), slint::PlatformError> {
         })
         .collect();
     ui.set_ticks(ModelRc::new(VecModel::from(ticks)));
-
-    let first = builtins
-        .iter()
-        .position(|b| b.id == "voice-boost")
-        .unwrap_or(0);
-    let state = Rc::new(RefCell::new(State {
-        current: builtins[first].preset.clone(),
-        builtins,
-        plot: Plot {
-            width: 0.0,
-            height: 0.0,
-        },
-    }));
-    show_preset(&ui, &mut state.borrow_mut(), first);
+    show_all(&ui, &state.borrow());
 
     let weak = ui.as_weak();
-    let st = state.clone();
+    let (st, tm) = (state.clone(), timer.clone());
     ui.on_select_preset(move |i| {
         if let (Some(ui), Ok(i)) = (weak.upgrade(), usize::try_from(i)) {
-            show_preset(&ui, &mut st.borrow_mut(), i);
+            if select_builtin(&ui, &mut st.borrow_mut(), i) {
+                changed(&ui, &st, &tm, None);
+            }
         }
     });
 
     let weak = ui.as_weak();
+    let (st, tm) = (state.clone(), timer.clone());
     ui.on_toggle_effects(move || {
         if let Some(ui) = weak.upgrade() {
-            ui.set_effects_on(!ui.get_effects_on());
+            let on = {
+                let mut s = st.borrow_mut();
+                s.effects_on = !s.effects_on;
+                s.effects_on
+            };
+            ui.set_effects_on(on);
+            changed(&ui, &st, &tm, None);
+        }
+    });
+
+    let weak = ui.as_weak();
+    let (st, tm) = (state.clone(), timer.clone());
+    ui.on_set_profile(move |q| {
+        if let Some(ui) = weak.upgrade() {
+            let profile = if q { Profile::Kualitas } else { Profile::Hemat };
+            if st.borrow().profile == profile {
+                return;
+            }
+            st.borrow_mut().profile = profile;
+            ui.set_profile_quality(q);
+            changed(&ui, &st, &tm, None);
         }
     });
 
@@ -199,32 +337,43 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
 
-    let st = state.clone();
+    let weak = ui.as_weak();
+    let (st, tm) = (state.clone(), timer.clone());
     ui.on_gate_moved(move |v| {
-        let mut s = st.borrow_mut();
-        s.current.gate.enabled = true;
-        s.current.gate.threshold_db = v.round().clamp(-90.0, 0.0);
+        if let Some(ui) = weak.upgrade() {
+            {
+                let mut s = st.borrow_mut();
+                s.current.gate.enabled = true;
+                s.current.gate.threshold_db = v.round().clamp(-90.0, 0.0);
+                ui.set_gate_on(true);
+            }
+            changed(&ui, &st, &tm, Some(SLIDER_DELAY));
+        }
     });
     let weak = ui.as_weak();
-    let st = state.clone();
+    let (st, tm) = (state.clone(), timer.clone());
     ui.on_ns_moved(move |v| {
-        let mut s = st.borrow_mut();
-        s.current.noise.enabled = v >= 1.0;
-        s.current.noise.strength = (v / 100.0).clamp(0.0, 1.0);
         if let Some(ui) = weak.upgrade() {
-            ui.set_ns_on(s.current.noise.enabled);
+            {
+                let mut s = st.borrow_mut();
+                s.current.noise.enabled = v >= 1.0;
+                s.current.noise.strength = (v / 100.0).clamp(0.0, 1.0);
+                ui.set_ns_on(s.current.noise.enabled);
+            }
+            changed(&ui, &st, &tm, Some(SLIDER_DELAY));
         }
     });
     let weak = ui.as_weak();
-    let st = state.clone();
+    let (st, tm) = (state.clone(), timer.clone());
     ui.on_comp_moved(move |v| {
-        let level = (v.round().clamp(0.0, 3.0)) as usize;
-        let mut s = st.borrow_mut();
-        apply_comp_level(&mut s.current.compressor, level);
         if let Some(ui) = weak.upgrade() {
+            let level = (v.round().clamp(0.0, 3.0)) as usize;
+            apply_comp_level(&mut st.borrow_mut().current.compressor, level);
             ui.set_comp_text(COMP_LABELS[level].into());
+            changed(&ui, &st, &tm, Some(SLIDER_DELAY));
         }
     });
+
     let weak = ui.as_weak();
     let st = state.clone();
     ui.on_plot_resized(move |w, h| {
@@ -238,12 +387,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
 
-    let weak = ui.as_weak();
-    ui.on_set_profile(move |q| {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_profile_quality(q);
-        }
-    });
-
-    ui.run()
+    let result = ui.run();
+    // Jendela ditutup sebelum jeda slider habis: tulis sekarang.
+    timer.stop();
+    flush(&ui, &mut state.borrow_mut());
+    result
 }

@@ -25,6 +25,7 @@ dsp-core = { path = "crates/dsp-core", default-features = false }
 preset = { path = "crates/preset" }
 backup = { path = "crates/backup" }
 micstudio-apo = { path = "windows/apo" }
+micstudio-app = { path = "windows/app" }
 nnnoiseless = { version = "0.5.2", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

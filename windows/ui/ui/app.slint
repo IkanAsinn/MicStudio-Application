@@ -1,5 +1,5 @@
 // Jendela Mic Studio, mengikuti docs/mockup/*.dc.html (D43).
-// Tahap pratinjau: tidak ada yang dikirim ke APO (jalur tulis D42 belum ada).
+// Setelan ditulis ke user\active.json oleh src/app.rs (D42); file ini hanya tampilan.
 
 import { Slider, ScrollView, AboutSlint } from "std-widgets.slint";
 
@@ -80,6 +80,8 @@ component Button inherits Rectangle {
     opacity: enabled ? 1 : 0.45;
     accessible-role: button;
     accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     label := Text {
         text: root.text;
         color: primary ? Theme.on-accent : warning ? Theme.warn-text : Theme.text;
@@ -108,6 +110,7 @@ component PowerToggle inherits Rectangle {
     accessible-role: switch;
     accessible-checked: on;
     accessible-label: on ? "Efek aktif" : "Efek mati";
+    accessible-action-default => { root.toggled(); }
     row := HorizontalLayout {
         padding-left: 10px;
         padding-right: 14px;
@@ -146,6 +149,7 @@ component NavItem inherits Rectangle {
     background: active ? Theme.selected : touch.has-hover ? #222428 : transparent;
     accessible-role: tab;
     accessible-label: text;
+    accessible-action-default => { root.clicked(); }
     Text {
         x: 12px;
         text: root.text;
@@ -438,6 +442,7 @@ component EqualizerPage inherits VerticalLayout {
             border-color: c.band >= 0 && c.band == root.selected-band ? Theme.accent : Theme.border;
             accessible-role: button;
             accessible-label: c.title + ", " + c.kind + ", " + c.freq + ", " + c.detail;
+            accessible-action-default => { if c.band >= 0 { root.select-band(c.band); } }
             VerticalLayout {
                 padding: 12px;
                 spacing: 4px;
@@ -687,8 +692,11 @@ export component AppWindow inherits Window {
     in-out property <int> page: 0;
     in property <[PresetItem]> presets;
     in-out property <int> selected-preset: 0;
-    in-out property <bool> effects-on: true;
+    in-out property <bool> effects-on: false;
     in-out property <bool> profile-quality: false;
+    // Bilah status: sambungan ke setelan yang dibaca APO.
+    in property <bool> link-ok;
+    in property <string> link-text;
     // Equalizer
     in property <string> preset-name;
     in property <string> curve;
@@ -777,6 +785,7 @@ export component AppWindow inherits Window {
                                     background: i == root.selected-preset ? Theme.selected : ta.has-hover ? #222428 : transparent;
                                     accessible-role: list-item;
                                     accessible-label: p.name;
+                                    accessible-action-default => { root.select-preset(i); }
                                     Text {
                                         x: 12px;
                                         height: parent.height;
@@ -808,6 +817,7 @@ export component AppWindow inherits Window {
                                     background: !root.profile-quality ? Theme.selected : transparent;
                                     accessible-role: button;
                                     accessible-label: "Profil Hemat";
+                                    accessible-action-default => { root.set-profile(false); }
                                     Text { text: "Hemat"; color: Theme.text; font-weight: !root.profile-quality ? 600 : 400; }
                                     TouchArea { clicked => { root.set-profile(false); } }
                                 }
@@ -815,6 +825,7 @@ export component AppWindow inherits Window {
                                     background: root.profile-quality ? Theme.selected : transparent;
                                     accessible-role: button;
                                     accessible-label: "Profil Kualitas";
+                                    accessible-action-default => { root.set-profile(true); }
                                     Text { text: "Kualitas"; color: Theme.text; font-weight: root.profile-quality ? 600 : 400; }
                                     TouchArea { clicked => { root.set-profile(true); } }
                                 }
@@ -887,10 +898,10 @@ export component AppWindow inherits Window {
                 padding-right: 16px;
                 spacing: 6px;
                 Dot {
-                    tone: Theme.warn;
+                    tone: root.link-ok ? Theme.good : Theme.warn;
                 }
                 Text {
-                    text: "Pratinjau: perubahan belum dikirim ke mic (jalur tulis setelan belum dibuat).";
+                    text: root.link-text;
                     font-size: 12px;
                     color: Theme.muted;
                     vertical-alignment: center;

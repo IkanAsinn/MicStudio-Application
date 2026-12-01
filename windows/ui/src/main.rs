@@ -1,5 +1,7 @@
-//! `MicStudioUi.exe`: jendela pratinjau Mic Studio (sementara terpisah dari
-//! `MicStudio.exe`, D43). Tidak memerlukan admin dan tidak mengubah apa pun.
+//! `MicStudioUi.exe`: jendela Mic Studio (sementara terpisah dari
+//! `MicStudio.exe`, D43). Tidak memerlukan admin; hanya menulis
+//! `ProgramData\MicStudio\user\active.json` bila folder itu sudah dibuat
+//! pemasang (D42).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
