@@ -1,26 +1,36 @@
-//! Jendela Slint (hanya Windows). **BELUM DIUJI DI WINDOWS** kecuali
-//! dicatat di PROGRESS.md.
+//! Aplikasi Mic Studio: tray dan jendela Slint (hanya Windows). **BELUM
+//! DIUJI DI WINDOWS** kecuali dicatat di PROGRESS.md.
 //!
-//! Saat dibuka, jendela membaca `ProgramData\MicStudio\user\active.json`
-//! (D42) dan menampilkan isinya. Setiap perubahan (saklar efek, preset,
-//! profil, slider) ditulis kembali ke berkas itu dan diterapkan APO saat
-//! stream berjalan (D34). Slider ditulis setelah jeda singkat agar tidak
-//! menulis puluhan kali per detik saat digeser. Bila Mic Studio belum
-//! terpasang atau akun ini tidak diberi hak, perubahan tetap di memori dan
-//! bilah status mengatakannya.
+//! Satu proses per sesi login (D46). Tray hidup selama aplikasi berjalan;
+//! jendela dibuat saat dibuka dan dilepas saat ditutup (PLAN.md: RAM kecil
+//! saat jendela tertutup). Keduanya mengubah setelan lewat
+//! [`Controller`], yang menulis `ProgramData\MicStudio\user\active.json`
+//! (D42); APO menerapkannya saat stream berjalan (D34).
+//!
+//! Slider ditulis setelah jeda singkat agar tidak menulis puluhan kali per
+//! detik. Bila Mic Studio belum terpasang, perubahan tetap di memori sebagai
+//! pratinjau. Bila akun ini tidak diberi hak atau penulisan gagal, tampilan
+//! kembali ke setelan yang terakhir diketahui ada di berkas (D44). Bilah
+//! status dan tooltip tray menjelaskan keadaannya.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use preset::builtin::{builtin_presets, BuiltinPreset};
 use preset::schema::{Compressor, Preset};
-use preset::settings::{ActiveConfig, Profile};
-use slint::{ModelRc, SharedString, Timer, TimerMode, VecModel};
+use preset::settings::Profile;
+use slint::{
+    CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel,
+};
 
+use crate::controller::{Commit, Controller};
+use crate::launch::Launch;
 use crate::model::{self, Plot};
-use crate::store::{self, Link, Loaded};
+use crate::screens::{self, Backups, Row};
+use crate::store::Link;
+use crate::tray::{self, Action, Menu, Tray};
 
 slint::include_modules!();
 
@@ -60,28 +70,24 @@ fn apply_comp_level(c: &mut Compressor, level: usize) {
     c.ratio = ratio;
 }
 
-struct State {
-    builtins: Vec<BuiltinPreset>,
-    /// Preset yang ditampilkan dan ditulis ke APO.
-    current: Preset,
-    effects_on: bool,
-    profile: Profile,
-    /// Ukuran area grafik dalam piksel logis (dari Slint).
-    plot: Plot,
-    /// `user\active.json`, atau `None` bila folder sistem tidak diketahui.
-    path: Option<PathBuf>,
-    link: Link,
-    /// Ada perubahan yang belum ditulis.
-    pending: bool,
+type Shared = Rc<RefCell<Controller>>;
+
+/// Keadaan proses. Tidak pernah dipinjam selama loop pesan berjalan di
+/// luar fungsi di bawah (callback Slint dan tray memakai `try_borrow`).
+struct App {
+    ctrl: Shared,
+    timer: Rc<Timer>,
+    window: Option<AppWindow>,
+    tray: Option<Tray>,
 }
 
-impl State {
-    fn config(&self) -> ActiveConfig {
-        ActiveConfig::new(self.current.clone(), self.effects_on, self.profile)
-    }
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    /// Ukuran area grafik jendela (piksel logis, dari Slint).
+    static PLOT_SIZE: Cell<Plot> = const { Cell::new(Plot { width: 0.0, height: 0.0 }) };
+    /// Aksi tray yang menunggu dijalankan di luar prosedur jendela Win32.
+    static ACTIONS: RefCell<VecDeque<Action>> = const { RefCell::new(VecDeque::new()) };
 }
-
-type Shared = Rc<RefCell<State>>;
 
 /// Lokasi yang sama dengan pemasang dan APO: known folder ProgramData, bukan
 /// variabel lingkungan.
@@ -90,19 +96,39 @@ fn active_path() -> Option<PathBuf> {
     Some(micstudio_apo::ffi::active_path(&p.data_dir))
 }
 
+/// Jeda autostart dari `settings.json` (PLAN.md: 10-15 detik), dibatasi.
+fn autostart_delay() -> Duration {
+    let settings = micstudio_app::paths::system_paths()
+        .and_then(|p| {
+            preset::fsio::read_limited_nofollow(
+                &p.data_dir.join("settings.json"),
+                preset::settings::MAX_SETTINGS_BYTES,
+            )
+            .ok()
+        })
+        .and_then(|b| preset::settings::parse_settings(&b).ok())
+        .unwrap_or_default();
+    Duration::from_secs(micstudio_app::autostart::startup_delay_secs(
+        &settings, true,
+    ))
+}
+
+// ---------------------------------------------------------------- tampilan
+
 /// Kurva digambar dalam piksel area grafik: Slint menskalakan `viewbox`
 /// secara seragam, jadi ruang tetap 1000x1000 akan terlihat menyempit.
-fn refresh_curve(ui: &AppWindow, p: &Preset, plot: Plot) {
+fn refresh_curve(ui: &AppWindow, p: &Preset) {
+    let plot = PLOT_SIZE.get();
     if plot.width >= 1.0 && plot.height >= 1.0 {
         let curve = model::eq_curve(p, plot, CURVE_POINTS);
         ui.set_curve(SharedString::from(curve.commands));
     }
 }
 
-fn refresh_equalizer(ui: &AppWindow, p: &Preset, plot: Plot) {
+fn refresh_equalizer(ui: &AppWindow, p: &Preset) {
     let curve = model::eq_curve(p, PLOT, 2);
     ui.set_preset_name(SharedString::from(p.name.as_str()));
-    refresh_curve(ui, p, plot);
+    refresh_curve(ui, p);
     let nodes: Vec<NodeData> = curve
         .nodes
         .iter()
@@ -166,111 +192,201 @@ fn show_link(ui: &AppWindow, link: &Link) {
     ui.set_link_text(text.into());
 }
 
-/// Tampilkan seluruh keadaan (dipakai saat jendela dibuka).
-fn show_all(ui: &AppWindow, s: &State) {
-    let sel = store::builtin_index(&s.current, &s.builtins).map_or(-1, |i| i as i32);
-    ui.set_selected_preset(sel);
+/// Tampilkan seluruh keadaan (jendela dibuka, atau setelan dikembalikan).
+fn show_all(ui: &AppWindow, c: &Controller) {
+    ui.set_selected_preset(c.selected_builtin().map_or(-1, |i| i as i32));
     ui.set_selected_band(-1);
-    ui.set_effects_on(s.effects_on);
-    ui.set_profile_quality(s.profile == Profile::Kualitas);
-    refresh_equalizer(ui, &s.current, s.plot);
-    refresh_dynamics(ui, &s.current);
-    show_link(ui, &s.link);
+    ui.set_effects_on(c.effects_on);
+    ui.set_profile_quality(c.profile == Profile::Kualitas);
+    refresh_equalizer(ui, &c.current);
+    refresh_dynamics(ui, &c.current);
+    show_link(ui, &c.link);
 }
 
-/// Tulis perubahan yang tertunda (bila ada).
-fn flush(ui: &AppWindow, s: &mut State) {
-    if !s.pending {
-        return;
+fn tray_tip(c: &Controller) -> String {
+    format!("Mic Studio: {}", c.tray_status())
+}
+
+/// Perbarui tooltip tray (bila tray ada dan tidak sedang dipinjam).
+fn update_tray(c: &Controller) {
+    APP.with(|a| {
+        if let Ok(a) = a.try_borrow() {
+            if let Some(t) = a.as_ref().and_then(|a| a.tray.as_ref()) {
+                t.set_tip(&tray_tip(c));
+            }
+        }
+    });
+}
+
+/// Setelah menulis: gambar ulang semua bila dikembalikan, selain itu cukup
+/// bilah status.
+fn after_commit(ui: Option<&AppWindow>, c: &Controller, r: Commit) {
+    if let Some(ui) = ui {
+        match r {
+            Commit::Reverted => show_all(ui, c),
+            _ => show_link(ui, &c.link),
+        }
     }
-    s.pending = false;
-    s.link = match &s.path {
-        None => Link::NotInstalled,
-        Some(p) => match store::save(p, &s.config()) {
-            Ok(()) => Link::Saved,
-            Err(e) => e.into(),
-        },
-    };
-    show_link(ui, &s.link);
+    update_tray(c);
 }
 
 /// Catat perubahan: langsung ditulis (`delay` = `None`, untuk klik) atau
 /// setelah jeda (slider). Jeda dimulai ulang setiap ada perubahan baru.
-fn changed(ui: &AppWindow, st: &Shared, timer: &Timer, delay: Option<Duration>) {
-    st.borrow_mut().pending = true;
+fn changed(ui: &AppWindow, ctrl: &Shared, timer: &Timer, delay: Option<Duration>) {
     match delay {
         None => {
             timer.stop();
-            flush(ui, &mut st.borrow_mut());
+            let mut c = ctrl.borrow_mut();
+            let r = c.commit();
+            after_commit(Some(ui), &c, r);
         }
         Some(d) => {
             let weak = ui.as_weak();
-            let st = st.clone();
+            let ctrl = ctrl.clone();
             timer.start(TimerMode::SingleShot, d, move || {
-                if let Some(ui) = weak.upgrade() {
-                    flush(&ui, &mut st.borrow_mut());
-                }
+                let mut c = ctrl.borrow_mut();
+                let r = c.commit();
+                after_commit(weak.upgrade().as_ref(), &c, r);
             });
         }
     }
 }
 
-fn select_builtin(ui: &AppWindow, s: &mut State, index: usize) -> bool {
-    let Some(b) = s.builtins.get(index) else {
-        return false;
-    };
-    s.current = b.preset.clone();
-    ui.set_selected_preset(index as i32);
-    ui.set_selected_band(-1);
-    refresh_equalizer(ui, &s.current, s.plot);
-    refresh_dynamics(ui, &s.current);
-    true
+// --------------------------------------------------------- status, cadangan
+
+/// Hasil pemeriksaan di thread latar.
+struct Checks {
+    status: Vec<Row>,
+    backups: Backups,
+    offset_secs: i64,
 }
 
-/// Keadaan awal dari berkas. Bila tidak terbaca atau belum terpasang, efek
-/// ditampilkan mati (sama dengan yang dilakukan APO) dengan Voice Boost
-/// sebagai titik mulai; tidak ada yang ditulis sampai pengguna mengubah
-/// sesuatu.
-fn initial_state() -> State {
-    let builtins = builtin_presets();
-    let fallback = builtins
-        .iter()
-        .find(|b| b.id == "voice-boost")
-        .or(builtins.first())
-        .map(|b| b.preset.clone())
-        .unwrap_or_else(|| Preset::neutral("Flat"));
-    let path = active_path();
-    let loaded = path.as_deref().map_or(Loaded::NotInstalled, store::load);
-    let (current, effects_on, profile, link) = match loaded {
-        Loaded::Valid(a) => (a.preset, a.effects_enabled, a.profile, Link::Loaded),
-        Loaded::NotInstalled => (fallback, false, Profile::Hemat, Link::NotInstalled),
-        Loaded::Unreadable(_) => (fallback, false, Profile::Hemat, Link::Unreadable),
-        Loaded::Denied => (fallback, false, Profile::Hemat, Link::Denied),
+/// Selisih zona waktu lokal saat ini (detik, termasuk musim panas).
+fn local_offset_secs() -> i64 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut tz = TIME_ZONE_INFORMATION::default();
+    // SAFETY: struktur keluaran milik kita.
+    let id = unsafe { GetTimeZoneInformation(&mut tz) };
+    let extra = match id {
+        2 => tz.DaylightBias, // TIME_ZONE_ID_DAYLIGHT
+        1 => tz.StandardBias, // TIME_ZONE_ID_STANDARD
+        _ => 0,
     };
-    State {
-        builtins,
-        current,
-        effects_on,
-        profile,
-        plot: Plot {
-            width: 0.0,
-            height: 0.0,
-        },
-        path,
-        link,
-        pending: false,
+    -i64::from(tz.Bias + extra) * 60
+}
+
+/// Hanya membaca. `DirStorage::open` membuat folder bila belum ada, jadi
+/// keberadaannya diperiksa dulu (aplikasi ini tidak membuat folder sistem).
+fn list_backups(dir: &std::path::Path) -> Backups {
+    use std::io::ErrorKind;
+    let denied_or = |e: std::io::Error| match e.kind() {
+        ErrorKind::PermissionDenied => Backups::Denied,
+        _ => Backups::Failed(e.to_string()),
+    };
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Backups::NotInstalled,
+        Err(e) => return denied_or(e),
+        Ok(m) if !m.is_dir() => return Backups::Failed("backups bukan folder".into()),
+        Ok(_) => {}
+    }
+    let storage = match backup::DirStorage::open(dir) {
+        Ok(s) => s,
+        Err(e) => return denied_or(e),
+    };
+    match backup::BackupStore::new(storage, env!("CARGO_PKG_VERSION")).list() {
+        Ok(l) => Backups::Listed(l),
+        Err(backup::BackupError::Io(e)) => denied_or(e),
+        Err(e) => Backups::Failed(e.to_string()),
     }
 }
 
-/// Jalankan jendela sampai ditutup.
-pub fn run() -> Result<(), slint::PlatformError> {
-    let ui = AppWindow::new()?;
-    let state: Shared = Rc::new(RefCell::new(initial_state()));
-    let timer = Rc::new(Timer::default());
-
+/// Dijalankan di thread latar: COM (MTA) dan registry tidak menyentuh loop
+/// Slint. Tidak ada yang ditulis.
+fn run_checks() -> Checks {
+    let offset_secs = local_offset_secs();
+    let Some(p) = micstudio_app::paths::system_paths() else {
+        return Checks {
+            status: screens::status_failed("folder sistem tidak diketahui"),
+            backups: Backups::Failed("folder sistem tidak diketahui".into()),
+            offset_secs,
+        };
+    };
+    let status = match micstudio_app::win::platform::WinPlatform::new()
+        .and_then(|pl| micstudio_app::health::check(&pl, &p))
     {
-        let s = state.borrow();
-        let items: Vec<PresetItem> = s
+        Ok(issues) => screens::status_rows(&issues),
+        Err(e) => screens::status_failed(&e.to_string()),
+    };
+    Checks {
+        status,
+        backups: list_backups(&p.backup_dir),
+        offset_secs,
+    }
+}
+
+fn rows_model(rows: Vec<Row>) -> ModelRc<RowData> {
+    let v: Vec<RowData> = rows
+        .into_iter()
+        .map(|r| RowData {
+            title: r.title.into(),
+            note: r.note.into(),
+            tone: r.tone.code(),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(v))
+}
+
+fn show_checks(ui: &AppWindow, c: Checks) {
+    ui.set_status_summary(screens::status_summary(&c.status).into());
+    ui.set_status_rows(rows_model(c.status));
+    match screens::backup_empty(&c.backups) {
+        Some((title, body)) => {
+            ui.set_backup_empty_title(title.into());
+            ui.set_backup_empty_body(body.into());
+            ui.set_backup_rows(rows_model(Vec::new()));
+        }
+        None => {
+            if let Backups::Listed(l) = &c.backups {
+                ui.set_backup_rows(rows_model(screens::backup_rows(l, c.offset_secs)));
+            }
+        }
+    }
+    ui.set_status_checking(false);
+}
+
+/// Mulai pemeriksaan (jendela dibuka atau "Periksa ulang").
+fn start_checks(ui: &AppWindow) {
+    if ui.get_status_checking() {
+        return;
+    }
+    ui.set_status_checking(true);
+    let weak = ui.as_weak();
+    let spawned = std::thread::Builder::new()
+        .name("micstudio-checks".into())
+        .spawn(move || {
+            let c = run_checks();
+            // Jendela sudah ditutup: hasil dibuang.
+            let _ = weak.upgrade_in_event_loop(move |ui| show_checks(&ui, c));
+        });
+    if let Err(e) = spawned {
+        show_checks(
+            ui,
+            Checks {
+                status: screens::status_failed(&e.to_string()),
+                backups: Backups::Failed(e.to_string()),
+                offset_secs: 0,
+            },
+        );
+    }
+}
+
+// ------------------------------------------------------------------ jendela
+
+fn build_window(ctrl: &Shared, timer: &Rc<Timer>) -> Result<AppWindow, slint::PlatformError> {
+    let ui = AppWindow::new()?;
+    {
+        let c = ctrl.borrow();
+        let items: Vec<PresetItem> = c
             .builtins
             .iter()
             .map(|b| PresetItem {
@@ -288,26 +404,38 @@ pub fn run() -> Result<(), slint::PlatformError> {
         })
         .collect();
     ui.set_ticks(ModelRc::new(VecModel::from(ticks)));
-    show_all(&ui, &state.borrow());
+    show_all(&ui, &ctrl.borrow());
 
     let weak = ui.as_weak();
-    let (st, tm) = (state.clone(), timer.clone());
+    let (st, tm) = (ctrl.clone(), timer.clone());
     ui.on_select_preset(move |i| {
         if let (Some(ui), Ok(i)) = (weak.upgrade(), usize::try_from(i)) {
-            if select_builtin(&ui, &mut st.borrow_mut(), i) {
+            let ok = {
+                let mut c = st.borrow_mut();
+                let ok = c.select_builtin(i);
+                if ok {
+                    ui.set_selected_preset(i as i32);
+                    ui.set_selected_band(-1);
+                    refresh_equalizer(&ui, &c.current);
+                    refresh_dynamics(&ui, &c.current);
+                }
+                ok
+            };
+            if ok {
                 changed(&ui, &st, &tm, None);
             }
         }
     });
 
     let weak = ui.as_weak();
-    let (st, tm) = (state.clone(), timer.clone());
+    let (st, tm) = (ctrl.clone(), timer.clone());
     ui.on_toggle_effects(move || {
         if let Some(ui) = weak.upgrade() {
             let on = {
-                let mut s = st.borrow_mut();
-                s.effects_on = !s.effects_on;
-                s.effects_on
+                let mut c = st.borrow_mut();
+                let on = !c.effects_on;
+                c.set_effects(on);
+                on
             };
             ui.set_effects_on(on);
             changed(&ui, &st, &tm, None);
@@ -315,21 +443,20 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
 
     let weak = ui.as_weak();
-    let (st, tm) = (state.clone(), timer.clone());
+    let (st, tm) = (ctrl.clone(), timer.clone());
     ui.on_set_profile(move |q| {
         if let Some(ui) = weak.upgrade() {
             let profile = if q { Profile::Kualitas } else { Profile::Hemat };
-            if st.borrow().profile == profile {
+            if !st.borrow_mut().set_profile(profile) {
                 return;
             }
-            st.borrow_mut().profile = profile;
             ui.set_profile_quality(q);
             changed(&ui, &st, &tm, None);
         }
     });
 
     let weak = ui.as_weak();
-    let st = state.clone();
+    let st = ctrl.clone();
     ui.on_select_band(move |b| {
         if let Some(ui) = weak.upgrade() {
             let next = if ui.get_selected_band() == b { -1 } else { b };
@@ -339,58 +466,281 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
 
     let weak = ui.as_weak();
-    let (st, tm) = (state.clone(), timer.clone());
+    let (st, tm) = (ctrl.clone(), timer.clone());
     ui.on_gate_moved(move |v| {
         if let Some(ui) = weak.upgrade() {
-            {
-                let mut s = st.borrow_mut();
-                s.current.gate.enabled = true;
-                s.current.gate.threshold_db = v.round().clamp(-90.0, 0.0);
-                ui.set_gate_on(true);
-            }
+            st.borrow_mut().edit(|p| {
+                p.gate.enabled = true;
+                p.gate.threshold_db = v.round().clamp(-90.0, 0.0);
+            });
+            ui.set_gate_on(true);
             changed(&ui, &st, &tm, Some(SLIDER_DELAY));
         }
     });
     let weak = ui.as_weak();
-    let (st, tm) = (state.clone(), timer.clone());
+    let (st, tm) = (ctrl.clone(), timer.clone());
     ui.on_ns_moved(move |v| {
         if let Some(ui) = weak.upgrade() {
-            {
-                let mut s = st.borrow_mut();
-                s.current.noise.enabled = v >= 1.0;
-                s.current.noise.strength = (v / 100.0).clamp(0.0, 1.0);
-                ui.set_ns_on(s.current.noise.enabled);
-            }
+            let on = v >= 1.0;
+            st.borrow_mut().edit(|p| {
+                p.noise.enabled = on;
+                p.noise.strength = (v / 100.0).clamp(0.0, 1.0);
+            });
+            ui.set_ns_on(on);
             changed(&ui, &st, &tm, Some(SLIDER_DELAY));
         }
     });
     let weak = ui.as_weak();
-    let (st, tm) = (state.clone(), timer.clone());
+    let (st, tm) = (ctrl.clone(), timer.clone());
     ui.on_comp_moved(move |v| {
         if let Some(ui) = weak.upgrade() {
             let level = (v.round().clamp(0.0, 3.0)) as usize;
-            apply_comp_level(&mut st.borrow_mut().current.compressor, level);
+            st.borrow_mut()
+                .edit(|p| apply_comp_level(&mut p.compressor, level));
             ui.set_comp_text(COMP_LABELS[level].into());
             changed(&ui, &st, &tm, Some(SLIDER_DELAY));
         }
     });
 
     let weak = ui.as_weak();
-    let st = state.clone();
+    let st = ctrl.clone();
     ui.on_plot_resized(move |w, h| {
-        let mut s = st.borrow_mut();
-        s.plot = Plot {
+        PLOT_SIZE.set(Plot {
             width: w.max(0.0),
             height: h.max(0.0),
-        };
+        });
         if let Some(ui) = weak.upgrade() {
-            refresh_curve(&ui, &s.current, s.plot);
+            refresh_curve(&ui, &st.borrow().current);
         }
     });
 
-    let result = ui.run();
-    // Jendela ditutup sebelum jeda slider habis: tulis sekarang.
-    timer.stop();
-    flush(&ui, &mut state.borrow_mut());
+    let weak = ui.as_weak();
+    ui.on_recheck(move || {
+        if let Some(ui) = weak.upgrade() {
+            start_checks(&ui);
+        }
+    });
+    start_checks(&ui);
+
+    ui.window().on_close_requested(|| {
+        close_window();
+        CloseRequestResponse::HideWindow
+    });
+    Ok(ui)
+}
+
+/// Buka jendela, atau munculkan bila sudah ada.
+fn open_window() {
+    APP.with(|a| {
+        let Ok(mut a) = a.try_borrow_mut() else {
+            return;
+        };
+        let Some(app) = a.as_mut() else {
+            return;
+        };
+        if let Some(w) = &app.window {
+            w.window().set_minimized(false);
+            let _ = w.show();
+            return;
+        }
+        app.ctrl.borrow_mut().reload();
+        match build_window(&app.ctrl, &app.timer) {
+            Ok(ui) => {
+                let _ = ui.show();
+                app.window = Some(ui);
+            }
+            Err(e) => {
+                if let Some(t) = &app.tray {
+                    t.set_tip(&format!("Mic Studio: jendela gagal dibuka ({e})"));
+                }
+            }
+        }
+    });
+}
+
+/// Jendela ditutup: tulis sisa perubahan, lalu lepas jendela setelah
+/// callback ini selesai. Tanpa tray, aplikasi ikut keluar.
+fn close_window() {
+    let has_tray = APP.with(|a| {
+        let Ok(a) = a.try_borrow() else {
+            return true;
+        };
+        let Some(app) = a.as_ref() else {
+            return false;
+        };
+        app.timer.stop();
+        let mut c = app.ctrl.borrow_mut();
+        c.commit();
+        if let Some(t) = &app.tray {
+            t.set_tip(&tray_tip(&c));
+        }
+        app.tray.is_some()
+    });
+    Timer::single_shot(Duration::ZERO, move || {
+        APP.with(|a| {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                if let Some(app) = a.as_mut() {
+                    app.window = None;
+                }
+            }
+        });
+        if !has_tray {
+            let _ = slint::quit_event_loop();
+        }
+    });
+}
+
+// --------------------------------------------------------------------- tray
+
+fn tray_menu() -> Menu {
+    let autostart_on = micstudio_app::win::autostart::is_enabled().unwrap_or(false);
+    APP.with(|a| {
+        let fallback = || Menu {
+            status: "sibuk".into(),
+            presets: Vec::new(),
+            effects_on: false,
+            autostart_on,
+        };
+        let Ok(a) = a.try_borrow() else {
+            return fallback();
+        };
+        let Some(app) = a.as_ref() else {
+            return fallback();
+        };
+        let Ok(mut c) = app.ctrl.try_borrow_mut() else {
+            return fallback();
+        };
+        c.reload();
+        let sel = c.selected_builtin();
+        Menu {
+            status: c.tray_status(),
+            presets: c
+                .builtins
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (b.preset.name.clone(), sel == Some(i)))
+                .collect(),
+            effects_on: c.effects_on,
+            autostart_on,
+        }
+    })
+}
+
+/// Dipanggil dari prosedur jendela tray: simpan aksinya, jalankan setelah
+/// prosedur itu selesai (di loop Slint, tanpa masuk ulang).
+fn queue_action(a: Action) {
+    ACTIONS.with(|q| q.borrow_mut().push_back(a));
+    let _ = slint::invoke_from_event_loop(run_actions);
+}
+
+fn run_actions() {
+    while let Some(a) = ACTIONS.with(|q| q.borrow_mut().pop_front()) {
+        handle(a);
+    }
+}
+
+fn handle(a: Action) {
+    match a {
+        Action::Open => open_window(),
+        Action::Quit => {
+            close_window();
+            let _ = slint::quit_event_loop();
+        }
+        Action::ToggleAutostart => {
+            let on = micstudio_app::win::autostart::is_enabled().unwrap_or(false);
+            if let Err(e) = micstudio_app::win::autostart::set_enabled(!on) {
+                with_app(|app| {
+                    if let Some(t) = &app.tray {
+                        t.set_tip(&format!("Mic Studio: autostart gagal diubah ({e})"));
+                    }
+                });
+            }
+        }
+        Action::SelectPreset(_) | Action::ToggleEffects => with_app(|app| {
+            app.timer.stop();
+            let mut c = app.ctrl.borrow_mut();
+            let applied = match a {
+                Action::SelectPreset(i) => c.select_builtin(i),
+                _ => {
+                    let on = !c.effects_on;
+                    c.set_effects(on);
+                    true
+                }
+            };
+            if !applied {
+                return;
+            }
+            c.commit();
+            if let Some(ui) = &app.window {
+                // Perubahan dari tray: jendela digambar ulang seluruhnya.
+                show_all(ui, &c);
+            }
+            if let Some(t) = &app.tray {
+                t.set_tip(&tray_tip(&c));
+            }
+        }),
+    }
+}
+
+fn with_app(f: impl FnOnce(&App)) {
+    APP.with(|a| {
+        if let Ok(a) = a.try_borrow() {
+            if let Some(app) = a.as_ref() {
+                f(app);
+            }
+        }
+    });
+}
+
+// ------------------------------------------------------------------ mulai
+
+/// Jalankan aplikasi sampai keluar dari menu tray (atau jendela ditutup
+/// bila tray tidak bisa dipasang).
+pub fn run(launch: Launch) -> Result<(), String> {
+    let Some(_instance) = tray::Instance::acquire() else {
+        // Sudah berjalan: dari menu Start, munculkan jendela yang ada.
+        if launch == Launch::Open {
+            tray::signal_open();
+        }
+        return Ok(());
+    };
+    if launch == Launch::Autostart {
+        std::thread::sleep(autostart_delay());
+    }
+    let ctrl: Shared = Rc::new(RefCell::new(Controller::load(active_path())));
+    let tip = tray_tip(&ctrl.borrow());
+    let tray = Tray::install(
+        tray::Handler {
+            menu: Box::new(tray_menu),
+            action: Box::new(queue_action),
+        },
+        &tip,
+    )
+    .ok();
+    if tray.is_none() && launch == Launch::Autostart {
+        // Tanpa tray dan tanpa jendela, aplikasi tidak terlihat sama sekali.
+        return Err("ikon tray tidak bisa dipasang".into());
+    }
+    let open = launch == Launch::Open || tray.is_none();
+    APP.with(|a| {
+        *a.borrow_mut() = Some(App {
+            ctrl,
+            timer: Rc::new(Timer::default()),
+            window: None,
+            tray,
+        })
+    });
+    if open {
+        open_window();
+    }
+    let result = slint::run_event_loop_until_quit().map_err(|e| e.to_string());
+    // Keluar: tulis sisa perubahan, lepas jendela, lalu ikon tray.
+    let app = APP.with(|a| a.borrow_mut().take());
+    if let Some(app) = app {
+        app.timer.stop();
+        let _ = app.ctrl.borrow_mut().commit();
+        drop(app.window);
+        drop(app.tray);
+    }
     result
 }

@@ -81,12 +81,12 @@ fn process_path_does_not_allocate() {
     let (mut tx, mut rx) = exchange::channel(neutral);
     let mut buf = vec![0.1f32; 4096];
 
-    // Pemanasan: frame pertama RNNoise di thread ini membuat rencana FFT
-    // thread-local (alokasi sekali, tercatat di DECISIONS.md).
+    // Frame pertama juga bebas alokasi: rencana FFT RNNoise dibuat saat
+    // `Processor::new` (salinan nnnoiseless, D8), bukan thread-local.
     proc.apply_compiled(&full);
     proc.set_effects_enabled(true);
-    let warm = watched(|| proc.process(&mut buf[..960]));
-    eprintln!("alokasi saat pemanasan (frame pertama): {warm}");
+    let first = watched(|| proc.process(&mut buf[..960]));
+    assert_eq!(first, 0, "frame pertama melakukan {first} alokasi");
 
     tx.publish(full);
     let n = watched(|| {
@@ -110,6 +110,32 @@ fn process_path_does_not_allocate() {
         }
     });
     assert_eq!(n, 0, "jalur proses melakukan {n} alokasi");
+}
+
+/// audiodg bisa memindahkan stream ke thread lain: frame pertama di thread
+/// baru pun tidak boleh mengalokasikan (D8).
+#[test]
+fn new_audio_thread_does_not_allocate() {
+    let mut proc = Processor::new(48_000, NsProfile::Hemat).unwrap();
+    proc.apply_compiled(&CompiledParams::compile(&full_params(), 48_000));
+    proc.set_effects_enabled(true);
+    let mut buf = vec![0.2f32; 2048];
+    proc.process(&mut buf);
+    for _ in 0..2 {
+        let (p, b, n) = std::thread::scope(|s| {
+            s.spawn(move || {
+                let mut p = proc;
+                let mut b = buf;
+                let n = watched(|| p.process(&mut b));
+                (p, b, n)
+            })
+            .join()
+            .unwrap()
+        });
+        assert_eq!(n, 0, "thread baru melakukan {n} alokasi");
+        proc = p;
+        buf = b;
+    }
 }
 
 #[test]

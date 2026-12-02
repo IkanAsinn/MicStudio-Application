@@ -23,6 +23,7 @@ export global Theme {
     out property <color> warn-text: #f0c46a;
     out property <color> warn-bg: #2a2518;
     out property <color> warn-border: #5a4a22;
+    out property <color> bad: #e5736b;
     out property <length> radius: 10px;
 }
 
@@ -50,6 +51,14 @@ export struct NodeData {
 export struct TickData {
     x: float,
     label: string,
+}
+
+// Baris layar Status/Cadangan (src/screens.rs). tone: 0 baik, 1 peringatan,
+// 2 masalah, 3 netral.
+export struct RowData {
+    title: string,
+    note: string,
+    tone: int,
 }
 
 // Titik status 8px. Lebarnya tetap, tingginya mengikuti baris, dan
@@ -595,7 +604,45 @@ component EmptyState inherits Card {
     }
 }
 
+// Daftar baris bertitik warna, digulir bila panjang.
+component RowList inherits Card {
+    in property <[RowData]> rows;
+    ScrollView {
+        VerticalLayout {
+            padding: 8px;
+            alignment: start;
+            for r[i] in root.rows: Rectangle {
+                height: line.preferred-height;
+                accessible-role: list-item;
+                accessible-label: r.title;
+                accessible-description: r.note;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: i == 0 ? transparent : Theme.border;
+                }
+                line := HorizontalLayout {
+                    padding: 10px;
+                    spacing: 12px;
+                    Dot {
+                        tone: r.tone == 0 ? Theme.good : r.tone == 1 ? Theme.warn : r.tone == 2 ? Theme.bad : Theme.off-icon;
+                    }
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: r.title; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                        Text { text: r.note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component BackupPage inherits VerticalLayout {
+    in property <[RowData]> rows;
+    // Dipakai bila daftar kosong (memuat, belum terpasang, atau gagal dibaca).
+    in property <string> empty-title;
+    in property <string> empty-body;
     spacing: 16px;
     HorizontalLayout {
         spacing: 16px;
@@ -610,32 +657,49 @@ component BackupPage inherits VerticalLayout {
             Button { text: "Cadangkan sekarang"; primary: true; enabled: false; }
         }
     }
-    EmptyState {
+    if root.rows.length == 0: EmptyState {
         vertical-stretch: 1;
-        title: "Daftar cadangan belum tersambung";
-        body: "Layar ini akan membaca cadangan di ProgramData\\MicStudio\\backups. Pemulihan registri meminta izin admin.";
+        title: root.empty-title;
+        body: root.empty-body;
+    }
+    if root.rows.length > 0: RowList {
+        vertical-stretch: 1;
+        rows: root.rows;
     }
     Text {
-        text: "Menyimpan 10 cadangan terbaru, ditambah terakhir baik dan sebelum pemasangan.";
+        text: "Menyimpan 10 cadangan terbaru, ditambah terakhir baik dan sebelum pemasangan. Membuat dan memulihkan cadangan butuh admin: MicStudio.exe --restore-last-good.";
         font-size: 12px;
         color: Theme.muted;
+        wrap: word-wrap;
     }
 }
 
 component StatusPage inherits VerticalLayout {
+    in property <[RowData]> rows;
+    in property <string> summary;
+    in property <bool> checking;
     callback disable-effects;
+    callback recheck;
     spacing: 16px;
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
             title: "Status dan Perbaikan";
-            subtitle: "Pemeriksaan saat start, tombol Perbaiki, dan langkah darurat.";
+            subtitle: root.checking ? "Memeriksa..." : root.summary != "" ? root.summary : "Pemeriksaan pemasangan dan langkah darurat.";
+        }
+        HorizontalLayout {
+            alignment: end;
+            Button { text: "Periksa ulang"; enabled: !root.checking; clicked => { root.recheck(); } }
         }
     }
-    EmptyState {
+    if root.rows.length == 0: EmptyState {
         vertical-stretch: 1;
-        title: "Pemeriksaan saat start belum tersambung";
-        body: "Nanti di sini tampil hasil health check: APO terpasang di Cloud 3, preset terbaca, mode fail-open siap, efek dinonaktifkan otomatis (dengan tombol Perbaiki), dan peringatan Voice Focus.";
+        title: root.checking ? "Memeriksa pemasangan" : "Pemeriksaan belum berjalan";
+        body: "Membaca registrasi APO, penanda inisialisasi, dan setelan aktif. Tidak ada yang diubah.";
+    }
+    if root.rows.length > 0: RowList {
+        vertical-stretch: 1;
+        rows: root.rows;
     }
     Card {
         height: col.preferred-height;
@@ -644,9 +708,10 @@ component StatusPage inherits VerticalLayout {
             spacing: 10px;
             Text { text: "Darurat"; font-size: 14px; font-weight: 600; color: Theme.text; }
             Text {
-                text: "Jika suara bermasalah, matikan efek dulu, lalu reset device.";
+                text: "Jika suara bermasalah, matikan efek dulu. Perintah perbaikan di atas dijalankan sebagai admin dari folder Mic Studio.";
                 font-size: 13px;
                 color: Theme.muted;
+                wrap: word-wrap;
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -713,6 +778,13 @@ export component AppWindow inherits Window {
     in property <string> comp-text;
     in property <bool> gate-on;
     in property <bool> ns-on;
+    // Cadangan dan Status (hanya baca, src/screens.rs).
+    in property <[RowData]> backup-rows;
+    in property <string> backup-empty-title: "Membaca cadangan";
+    in property <string> backup-empty-body;
+    in property <[RowData]> status-rows;
+    in property <string> status-summary;
+    in property <bool> status-checking;
 
     callback select-preset(int);
     callback toggle-effects;
@@ -722,6 +794,7 @@ export component AppWindow inherits Window {
     callback comp-moved(float);
     callback set-profile(bool);
     callback plot-resized(float, float);
+    callback recheck;
 
     VerticalLayout {
         HorizontalLayout {
@@ -878,8 +951,16 @@ export component AppWindow inherits Window {
                         ns-moved(v) => { root.ns-moved(v); }
                         comp-moved(v) => { root.comp-moved(v); }
                     }
-                    if root.page == 2: BackupPage { }
+                    if root.page == 2: BackupPage {
+                        rows: root.backup-rows;
+                        empty-title: root.backup-empty-title;
+                        empty-body: root.backup-empty-body;
+                    }
                     if root.page == 3: StatusPage {
+                        rows: root.status-rows;
+                        summary: root.status-summary;
+                        checking: root.status-checking;
+                        recheck => { root.recheck(); }
                         disable-effects => {
                             if root.effects-on { root.toggle-effects(); }
                         }

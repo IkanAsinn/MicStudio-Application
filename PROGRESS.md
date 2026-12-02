@@ -49,7 +49,7 @@ Tes Rust: `fsio::tests::nofollow_*`, `write_new_then_rename_*`, `ffi::tests::act
 
 ### Terverifikasi (Linux; tes portabel juga lolos di CI windows-latest)
 
-- `dsp-core`: rantai lengkap, biquad RBJ dan stabilitas, smoothing, gate/kompresor/limiter (tanpa overshoot), RNNoise (latensi 480 terukur), FIFO frame, crossfade saklar, NaN/Inf/denormal. Tes unit 44, golden WAV 5, properti/proptest 6, tanpa alokasi 3.
+- `dsp-core`: rantai lengkap, biquad RBJ dan stabilitas, smoothing, gate/kompresor/limiter (tanpa overshoot), RNNoise (latensi 480 terukur), FIFO frame, crossfade saklar, NaN/Inf/denormal. Tes unit 44, golden WAV 5, properti/proptest 6, tanpa alokasi 4 (`no_alloc`: termasuk frame pertama dan thread baru, sejak salinan `third_party/nnnoiseless`, D8), kesamaan keluaran salinan dengan `nnnoiseless` 0.5.2 asli (`rnnoise_vendored`).
 - `preset`: 9 preset bawaan, parser ketat (duplikat field, field tak dikenal, rentang, ukuran, nama), pustaka preset, pengaturan, `decide_active` fail-open. Tes 27 + fuzz proptest 4 + cargo-fuzz.
 - `backup`: kontainer ber-SHA-256, retensi 10, pre-install terkunci, terakhir-baik, pemulihan diverifikasi utuh sebelum menulis (isi tidak sah = tidak ada yang diubah); penulisan berurutan tanpa rollback, kegagalan sebagian dilaporkan dan snapshot "Sebelum pemulihan" dibuat lebih dulu; disk penuh. Tes 8 + 13 + cargo-fuzz.
 - `dsp-cli`: proses WAV, evaluasi objektif (`docs/EVAL_SYNTHETIC.txt`).
@@ -74,9 +74,11 @@ Tes Rust: `fsio::tests::nofollow_*`, `write_new_then_rename_*`, `ffi::tests::act
   - setelah hak dikembalikan, perubahan tertulis lagi;
   - pelepasan bersih, crash 0.
 - Kontrol buatan sendiri kini punya aksi aksesibel (bisa dipakai pembaca layar).
-- Temuan: saat penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan.
+- Temuan uji VM (saat penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan) diperbaiki 2026-12-02: tampilan kembali ke setelan terakhir yang ada di berkas (D44). Hanya dicek kompilasi; belum diuji di VM.
+- Tray dan proses aplikasi (D46, 2026-12-02): satu instance per sesi, ikon tray dengan menu (preset, efek, autostart, buka, keluar), jendela dibuat saat dibuka dan dilepas saat ditutup, autostart menunjuk `MicStudioUi.exe --autostart`. **Belum dijalankan sama sekali**; hanya dicek kompilasi dan clippy.
+- Layar Status dan Cadangan (D46): hasil health check dan daftar cadangan dibaca di thread latar saat jendela dibuka, tombol Periksa ulang. Teks perbaikan menyebut perintah admin. **Belum dijalankan.**
 
-Model tampilan portabel: `model::tests::*` (6). Bagian lain belum diuji di Windows.
+Bagian portabel yang diuji: `model::tests::*` (6), `controller::tests::*` (5), `launch::tests::*`, `screens::tests::*` (7), `store::tests::*`. Bagian Windows (`app`, `tray`) belum diuji di Windows.
 
 - **Perbaikan review PR #5 (D45, 2026-12-02), belum diuji di VM:** lolos `cargo test --workspace`, `clippy -D warnings`, dan `fmt --check` di laptop Windows. Tes baru atau berubah:
   - `ffi::tests::missing_or_bad_config_is_effects_off_but_recoverable`;
@@ -92,12 +94,11 @@ Model tampilan portabel: `model::tests::*` (6). Bagian lain belum diuji di Windo
 
 ### Belum dikerjakan
 
-- UI: tray (termasuk memanggil pemasang dengan `--user-sid`), data layar Cadangan dan Status, meter, gain mic (IAudioEndpointVolume), deteksi izin mic per aplikasi. Kerangka sudah diputuskan: Slint (D43).
+- UI: tombol Perbaiki/Pulihkan dengan elevasi (sekarang hanya teks perintah admin, D46), cadangan manual dan ekspor, meter, gain mic (IAudioEndpointVolume), deteksi izin mic per aplikasi. Kerangka sudah diputuskan: Slint (D43).
 - Harness L1 yang memuat DLL; uji L2/L3.
 - IPC dari aplikasi ke APO (sementara: APO memantau `active.json`, D34, `ffi::tests::active_json_changes_apply_while_open`; belum diuji di Windows); terapkan ulang gain setelah resume.
 - Profil Kualitas dengan model lebih kuat (sekarang fallback ke RNNoise).
 - Hotkey global.
-- Fork `nnnoiseless` untuk menghapus alokasi frame pertama (DECISIONS D8).
 - Tuning preset dengan rekaman asli mic Cloud III.
 
 ## Benchmark rantai DSP

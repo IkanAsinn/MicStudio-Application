@@ -21,7 +21,7 @@ Sesi sebelumnya berjalan di cloud; uji Windows dijalankan pemilik repo di VM. Se
 4. ~~Empat uji singkat dengan headset~~ **Selesai** 2026-12-01 (`docs/research/fase4/micstudio-apo-vm.md`): saklar efek di audiodg lolos; CPU di VM efek mati 3,12% dan rantai penuh Hemat 3,23% satu core (pembanding tanpa APO belum valid); cabut-colok USB lolos; `--restart-audio` dengan dependen aktif lolos. Untuk uji berikutnya: izinkan mic untuk `mic_hold.exe` di VM (`ConsentStore\microphone\NonPackaged\C:#Users#Public#ms#mic_hold.exe` = `Allow`), atau semua tangkapan sunyi.
 5. Lapisan 2 nomor 4 (soak 8 jam) terakhir; pantau juga aliran Cloud III yang macet tanpa error (terjadi beberapa kali di VM, juga tanpa APO) dan mic diam setelah pemasangan.
 6. Lapisan 1 (harness Windows di CI) dan pekerjaan di bagian "Yang juga masih harus dikerjakan".
-7. UI (D43, Slint): pratinjau `MicStudioUi.exe` sudah jalan di host (`cargo run -p micstudio-ui`, aman, tidak menulis apa pun). Jalur tulis folder pengguna D42 selesai dan terbukti di VM (2026-12-01: pengguna tanpa admin menulis `user\active.json`, APO menerapkannya, hardlink/symlink diabaikan; `docs/research/fase4/micstudio-apo-vm.md`). Jendela kini membaca dan menulis berkas itu (D44), terbukti di VM: akun tanpa admin mengubah suara lewat jendela, dan akun yang ditolak tidak bisa menulis. Berikutnya: tray, data Cadangan/Status, meter, gain mic, dan deteksi izin mic per aplikasi.
+7. UI (D43, Slint): pratinjau `MicStudioUi.exe` sudah jalan di host (`cargo run -p micstudio-ui`, aman, tidak menulis apa pun). Jalur tulis folder pengguna D42 selesai dan terbukti di VM (2026-12-01: pengguna tanpa admin menulis `user\active.json`, APO menerapkannya, hardlink/symlink diabaikan; `docs/research/fase4/micstudio-apo-vm.md`). Jendela kini membaca dan menulis berkas itu (D44), terbukti di VM: akun tanpa admin mengubah suara lewat jendela, dan akun yang ditolak tidak bisa menulis. Tray dan layar Status/Cadangan sudah ditulis (D46, belum dijalankan). Uji di VM saat headset tersedia: (a) jalankan `MicStudioUi.exe` dua kali, yang kedua hanya memunculkan jendela; (b) menu tray: pilih preset, saklar efek, Mulai bersama Windows (cek nilai Run HKCU), Keluar; (c) restart Explorer, ikon kembali; (d) tutup jendela, proses tetap di tray dengan RAM turun; (e) layar Status: terpasang sehat, headset dicabut, guard menonaktifkan efek; layar Cadangan menampilkan pre-install dan last-good; (f) akun yang ditolak: tampilan kembali ke setelan di berkas (D44); (g) login ulang, tray muncul setelah jeda autostart. Berikutnya: meter, gain mic, dan deteksi izin mic per aplikasi.
 
 ## 0. Persiapan (laptop, tanpa menyentuh audio)
 
@@ -98,8 +98,8 @@ Ikuti "Risiko dan pemulihan" di `docs/PLAN.md`: saklar Efek Mati, `Restart-Servi
 
 ## Yang juga masih harus dikerjakan
 
-- UI tray dan jendela EQ (setelah keputusan kerangka UI).
+- ~~UI tray dan jendela EQ~~ Ditulis 2026-12-02 (D43, D46); uji di VM menyusul (nomor 7 di atas).
 - Reload konfigurasi di APO tanpa restart stream (IPC aman); sekarang APO membaca `active.json` hanya saat `LockForProcess`.
 - Terapkan ulang gain setelah resume dari sleep (notifikasi perangkat sudah ada, resume belum).
-- Fork `nnnoiseless` agar tidak ada alokasi di frame pertama (DECISIONS D8).
+- ~~Fork `nnnoiseless` agar tidak ada alokasi di frame pertama (DECISIONS D8).~~ Selesai 2026-12-02 (`third_party/nnnoiseless`).
 - Rekaman asli mic Cloud III untuk tuning preset (Fase 1).
