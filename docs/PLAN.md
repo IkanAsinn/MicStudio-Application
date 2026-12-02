@@ -36,7 +36,7 @@ Preset terakhir dibaca APO langsung dari file saat mulai. Perubahan langsung dar
 **Komponen**
 
 - `dsp-core` (Rust): chain DSP tanpa alokasi memori, dipakai sama di app uji, harness, dan APO.
-- APO: shim C++ tipis untuk COM ditambah `dsp-core`, terpasang di endpoint mic sebagai efek stream (SFX, `,5`, mode pemrosesan Default), fail-open. Riset Fase 4 membuktikan SFX bekerja di Cloud III tanpa test-signing; EFX belum terbukti untuk mic USB dengan driver bawaan (DECISIONS D26).
+- APO: shim C++ tipis untuk COM ditambah `dsp-core`, terpasang di endpoint mic sebagai efek endpoint (EFX, `,7`, dengan daftar mode pemrosesan EFX berisi mode Default), fail-open. Riset Fase 4 di VM membuktikan EFX dimuat di Cloud III tanpa test-signing dan berlaku juga untuk aplikasi yang membuka mic dalam mode RAW (Edge), yang melewati SFX (DECISIONS D35).
 - Aplikasi pengendali: tray dan UI native ringan; preset, grafik EQ, gate, gain lewat `IAudioEndpointVolume`, saklar Efek Aktif/Mati dan tombol Perbaiki, health check saat start.
 - File preset di `ProgramData`: sumber kebenaran saat boot.
 - Jalur cadangan: Equalizer APO (EQ via konfigurasi) atau virtual cable.
@@ -224,7 +224,7 @@ Penyebab dicari di Event Viewer (Application, faulting application `audiodg.exe`
 
 **Hal yang belum pasti (diverifikasi di Fase 4)**
 
-- Apakah APO di posisi SFX berlaku untuk semua aplikasi di mic ini, terutama yang membuka mic dalam mode RAW atau Communications (Discord, Teams, Zoom). Browser (WebRTC) sudah terbukti. Bila tidak, coba EFX di VM.
+- Apakah APO di posisi EFX berlaku di Discord, Teams, dan Zoom seperti di Edge, dan bagaimana AGC aplikasi tersebut berinteraksi dengan gain Mic Studio. Edge (mode RAW, tanpa AGC browser) dan Voice Recorder sudah terbukti di VM.
 - Persyaratan penandatanganan DLL APO untuk pemakaian pribadi, dan apakah registry endpoint bisa dipulihkan dari cadangan tanpa menurunkan keamanan.
 - Interaksi dengan Voice Focus Windows 11 dan perilaku setelah update besar Windows.
 - Apakah parameter plugin VST di Equalizer APO bisa diatur dari luar (disimpan sebagai data biner di editornya).

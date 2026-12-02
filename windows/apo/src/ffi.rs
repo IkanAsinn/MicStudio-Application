@@ -38,6 +38,10 @@ pub const MSAPO_E_INVALID: i32 = -1;
 pub const MSAPO_E_PANIC: i32 = -2;
 
 pub const ACTIVE_FILE: &str = "active.json";
+/// Subfolder yang bisa ditulis satu akun pengguna (aplikasi tray tanpa
+/// admin), berisi [`ACTIVE_FILE`] (D42). Isinya tidak tepercaya: dibaca
+/// dengan batas ukuran dan tanpa mengikuti tautan.
+pub const USER_DIR: &str = "user";
 pub const GUARD_FILE: &str = "apo-guard.json";
 /// Subfolder penanda inisialisasi. Hanya folder ini yang boleh ditulisi
 /// `audiodg.exe` (LOCAL SERVICE); sisanya hanya-baca baginya. Dibuat oleh
@@ -63,6 +67,33 @@ pub fn guard_path(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join(GUARD_DIR).join(GUARD_FILE)
 }
 
+/// Lokasi konfigurasi aktif: `<data>\user\active.json` (D42).
+pub fn active_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(USER_DIR).join(ACTIVE_FILE)
+}
+
+/// Baca konfigurasi aktif dari folder pengguna: batas ukuran, dan tautan,
+/// hardlink, atau bukan-berkas dianggap tidak ada (efek mati, fail-open).
+pub(crate) fn read_active(path: &Path) -> Option<Vec<u8>> {
+    preset::fsio::read_limited_nofollow(path, preset::settings::MAX_ACTIVE_BYTES).ok()
+}
+
+/// **Hanya build debug** (CLSID debug), untuk uji penanda inisialisasi di VM
+/// (NEXT_STEPS_WINDOWS.md, Lapisan 2 nomor 5): bila berkas ini ada di folder
+/// `guard`, `msapo_open` menghentikan `audiodg.exe` tepat setelah penanda
+/// dinaikkan, meniru crash. Setelah [`crate::init_guard::MAX_PENDING`] crash,
+/// penanda memberi bypass sebelum titik ini, jadi crash berhenti sendiri.
+/// Hanya admin (dan LOCAL SERVICE) yang bisa menulis di `guard`. Tidak ada di
+/// build rilis.
+#[cfg(debug_assertions)]
+pub const DEBUG_CRASH_FILE: &str = "debug-crash-on-open";
+
+/// Pemicu crash uji ada (berkas biasa, bukan tautan). Hanya build debug.
+#[cfg(debug_assertions)]
+fn debug_crash_requested(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(GUARD_DIR).join(DEBUG_CRASH_FILE)).is_ok_and(|m| m.is_file())
+}
+
 /// State milik thread audio.
 struct RtState {
     processor: Processor,
@@ -78,10 +109,15 @@ pub struct MsApo {
     latency_frames: u32,
     /// Saklar Efek Aktif/Mati yang diminta (dibaca thread audio tiap blok).
     effects_wanted: AtomicBool,
-    /// Bila false (init guard/konfigurasi rusak), efek tidak pernah aktif.
+    /// Bila false (penanda inisialisasi memberi bypass), efek tidak pernah
+    /// aktif dan audio disalin tanpa tunda. Konfigurasi hilang/rusak tidak
+    /// mengubah ini: efek mati, tapi instance tetap dipantau agar perbaikan
+    /// `active.json` berlaku tanpa membuka ulang stream.
     effects_allowed: bool,
     poisoned: AtomicBool,
     guard_path: Option<PathBuf>,
+    /// Terdaftar di pemantau `active.json` (`reload`), hanya dari `msapo_open`.
+    reloading: bool,
 }
 
 // SAFETY: `rt` hanya diakses dari thread audio (msapo_process/msapo_reset,
@@ -103,8 +139,10 @@ impl MsApo {
             (_, GuardDecision::Bypass(_)) => {
                 (ChainParams::default(), false, NsProfile::Hemat, false)
             }
-            (ActiveDecision::Bypass(_), _) => {
-                (ChainParams::default(), false, NsProfile::Hemat, false)
+            // Konfigurasi hilang/rusak: efek mati (fail-open), tapi perubahan
+            // `active.json` berikutnya tetap diterapkan.
+            (ActiveDecision::Bypass(_), GuardDecision::Proceed) => {
+                (ChainParams::default(), false, NsProfile::Hemat, true)
             }
             (
                 ActiveDecision::Apply {
@@ -138,6 +176,7 @@ impl MsApo {
             effects_allowed: allowed,
             poisoned: AtomicBool::new(false),
             guard_path: None,
+            reloading: false,
         })
     }
 
@@ -176,7 +215,12 @@ impl MsApo {
         MSAPO_OK
     }
 
-    fn apply_config(&self, bytes: &[u8]) -> i32 {
+    /// Berkas konfigurasi hilang saat stream berjalan: efek dimatikan.
+    pub(crate) fn disable_effects(&self) {
+        self.effects_wanted.store(false, Ordering::Relaxed);
+    }
+
+    pub(crate) fn apply_config(&self, bytes: &[u8]) -> i32 {
         match decide_active(Some(bytes)) {
             ActiveDecision::Apply {
                 params,
@@ -288,12 +332,30 @@ pub unsafe extern "C" fn msapo_open(
         let marker = InitGuard::new(FileMarker { path: gp.clone() });
         let guard = with_process_guard(|p| marker.begin(p));
         let counted = guard == GuardDecision::Proceed;
-        let config = read_opt(&dir.join(ACTIVE_FILE), preset::settings::MAX_ACTIVE_BYTES);
+        #[cfg(debug_assertions)]
+        if counted && debug_crash_requested(&dir) {
+            // Uji: proses berhenti setelah penanda dinaikkan, tanpa penutupan bersih.
+            std::process::abort();
+        }
+        let active = active_path(&dir);
+        // Cap diambil sebelum isi dibaca: perubahan sesudahnya tetap diterapkan.
+        let st = crate::reload::stamp(&active);
+        let config = read_active(&active);
         match MsApo::new(sample_rate, channels, config.as_deref(), guard) {
             Some(mut a) => {
                 // Hanya instance yang dihitung `begin` yang wajib memanggil `end`.
                 a.guard_path = counted.then_some(gp);
-                Box::into_raw(Box::new(a))
+                // Instance bypass karena penanda tidak dipantau: fail-open
+                // sampai stream dibuka ulang. Konfigurasi rusak tetap dipantau.
+                a.reloading = a.effects_allowed;
+                let h = Box::into_raw(Box::new(a));
+                // SAFETY: baru dibuat; tidak ada thread lain yang menulisnya.
+                if unsafe { (*h).reloading } {
+                    // SAFETY: `h` hidup sampai msapo_close, yang melepasnya
+                    // dari daftar lebih dulu.
+                    unsafe { crate::reload::register(h, active, st) };
+                }
+                h
             }
             None => {
                 if counted {
@@ -343,6 +405,11 @@ pub unsafe extern "C" fn msapo_close(h: *mut MsApo, clean: i32) {
         return;
     }
     guarded((), || {
+        // Lepas dari pemantau `active.json` sebelum objek dibebaskan.
+        // SAFETY: kontrak fungsi; `h` masih hidup.
+        if unsafe { (*h).reloading } {
+            crate::reload::unregister(h);
+        }
         // SAFETY: kontrak fungsi; kepemilikan dikembalikan ke Rust.
         let a = unsafe { Box::from_raw(h) };
         if let Some(p) = &a.guard_path {
@@ -477,17 +544,21 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_bad_config_is_bypass() {
+    fn missing_or_bad_config_is_effects_off_but_recoverable() {
         for cfg in [None, Some(b"{rusak".to_vec()), Some(Vec::new())] {
             let a = MsApo::new(48_000, 1, cfg.as_deref(), GuardDecision::Proceed).unwrap();
-            assert!(!a.effects_allowed);
+            // Masih boleh dipulihkan oleh `active.json` yang diperbaiki.
+            assert!(a.effects_allowed);
+            assert!(!a.effects_wanted.load(Ordering::Relaxed));
             let input: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
             let mut out = vec![0.0f32; 4800];
-            let r = unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 4800) };
-            assert_eq!(r, MSAPO_PASSTHROUGH);
-            assert_eq!(a.latency_frames, 0);
-            // Benar-benar apa adanya: tanpa tunda, identik bit-per-bit.
-            assert_eq!(out, input);
+            unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 4800) };
+            // Efek mati = suara asli, identik bit-per-bit setelah tunda tetap.
+            let d = a.latency_frames as usize;
+            assert_eq!(out[d..], input[..4800 - d]);
+            // Konfigurasi yang benar lalu menyalakan efek.
+            assert_eq!(a.apply_config(&active(true)), MSAPO_OK);
+            assert!(a.effects_wanted.load(Ordering::Relaxed));
         }
     }
 
@@ -552,15 +623,73 @@ mod tests {
         }
     }
 
+    /// Tulis `user\active.json` (membuat folder `user` bila belum ada).
+    fn write_active(d: &Path, bytes: impl AsRef<[u8]>) {
+        std::fs::create_dir_all(d.join(USER_DIR)).unwrap();
+        std::fs::write(active_path(d), bytes).unwrap();
+    }
+
+    /// D42: hanya `user\active.json` yang dibaca. Berkas di lokasi lama
+    /// (folder data) diabaikan, dan hardlink di folder pengguna = efek mati.
+    #[test]
+    fn active_only_from_user_dir_and_never_hardlink() {
+        let _lock = open_test_lock();
+        let d = std::env::temp_dir().join(format!("micstudio-apo-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
+        let ep = "{0.0.1.00000000}.{cloud3}";
+        write_install_state(&d, ep);
+        let ds = d.to_str().unwrap();
+        let allowed = || unsafe {
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
+            assert!(!h.is_null());
+            let a = (*h).effects_wanted.load(Ordering::Relaxed);
+            msapo_close(h, 1);
+            a
+        };
+        std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+        assert!(!allowed(), "lokasi lama tidak dibaca");
+        write_active(&d, active(true));
+        assert!(allowed());
+        // Pengguna mengganti active.json dengan hardlink ke berkas lain.
+        std::fs::remove_file(active_path(&d)).unwrap();
+        std::fs::hard_link(d.join(ACTIVE_FILE), active_path(&d)).unwrap();
+        assert!(!allowed(), "hardlink ditolak");
+        // Terlalu besar.
+        std::fs::remove_file(active_path(&d)).unwrap();
+        write_active(&d, vec![b' '; preset::settings::MAX_ACTIVE_BYTES + 1]);
+        assert!(!allowed());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     fn write_install_state(d: &Path, endpoint: &str) {
         let st = InstallState {
             format: crate::install_state::INSTALL_FORMAT.into(),
             version: crate::install_state::INSTALL_VERSION,
             endpoint_id: endpoint.into(),
             clsid: crate::clsid::current().into(),
-            created_sfx_modes: true,
+            created_modes: true,
         };
         std::fs::write(d.join(INSTALL_STATE_FILE), serde_json::to_vec(&st).unwrap()).unwrap();
+    }
+
+    /// Pemicu crash uji hanya berkas biasa di `guard`; folder atau berkas di
+    /// tempat lain tidak memicu. (`abort` sendiri tidak dites di sini.)
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_crash_trigger_only_regular_file_in_guard() {
+        let d = std::env::temp_dir().join(format!("micstudio-apo-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
+        assert!(!debug_crash_requested(&d));
+        std::fs::write(d.join(DEBUG_CRASH_FILE), b"").unwrap();
+        assert!(!debug_crash_requested(&d), "di luar guard tidak memicu");
+        std::fs::create_dir(d.join(GUARD_DIR).join(DEBUG_CRASH_FILE)).unwrap();
+        assert!(!debug_crash_requested(&d), "folder tidak memicu");
+        std::fs::remove_dir(d.join(GUARD_DIR).join(DEBUG_CRASH_FILE)).unwrap();
+        std::fs::write(d.join(GUARD_DIR).join(DEBUG_CRASH_FILE), b"").unwrap();
+        assert!(debug_crash_requested(&d));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -576,7 +705,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("micstudio-apo-ep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
-        std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+        write_active(&d, active(true));
         let ds = d.to_str().unwrap();
         let open = |endpoint: &str| unsafe {
             msapo_open(
@@ -618,7 +747,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("micstudio-apo-open-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join(ACTIVE_FILE), active(true)).unwrap();
+        write_active(&d, active(true));
         let ep = "{0.0.1.00000000}.{cloud3}";
         write_install_state(&d, ep);
         let ds = d.to_str().unwrap();
@@ -669,6 +798,66 @@ mod tests {
             let h = open(ep);
             assert!((*h).effects_allowed);
             msapo_close(h, 1);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn active_json_changes_apply_while_open() {
+        let _lock = open_test_lock();
+        let d = std::env::temp_dir().join(format!("micstudio-apo-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
+        write_active(&d, active(false));
+        let ep = "{0.0.1.00000000}.{cloud3}";
+        write_install_state(&d, ep);
+        let ds = d.to_str().unwrap();
+        let wait_for = |h: *mut MsApo, want: bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while unsafe { (*h).effects_wanted.load(Ordering::Relaxed) } != want {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "perubahan tidak diterapkan"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        unsafe {
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
+            assert!((*h).effects_allowed && (*h).reloading);
+            assert!(!(*h).effects_wanted.load(Ordering::Relaxed));
+            assert_eq!(crate::reload::status(), (1, true));
+            // Pengguna menyalakan efek tanpa membuka ulang aplikasi.
+            write_active(&d, active(true));
+            wait_for(h, true);
+            // Berkas rusak: fail-open, efek mati.
+            write_active(&d, b"{rusak");
+            wait_for(h, false);
+            write_active(&d, active(true));
+            wait_for(h, true);
+            // Berkas dihapus: efek mati.
+            std::fs::remove_file(active_path(&d)).unwrap();
+            wait_for(h, false);
+            msapo_close(h, 1);
+            // Instance terakhir ditutup: thread pemantau berhenti.
+            assert_eq!(crate::reload::status(), (0, false));
+            // Dibuka lagi: thread baru dibuat.
+            write_active(&d, active(false));
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
+            assert_eq!(crate::reload::status(), (1, true));
+            msapo_close(h, 1);
+            assert_eq!(crate::reload::status(), (0, false));
+            // Dibuka saat berkas rusak lalu hilang (efek mati): tetap dipantau,
+            // jadi perbaikan dari jendela UI berlaku tanpa membuka ulang stream.
+            write_active(&d, b"{rusak");
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
+            assert!((*h).effects_allowed && (*h).reloading);
+            assert!(!(*h).effects_wanted.load(Ordering::Relaxed));
+            std::fs::remove_file(active_path(&d)).unwrap();
+            write_active(&d, active(true));
+            wait_for(h, true);
+            msapo_close(h, 1);
+            assert_eq!(crate::reload::status(), (0, false));
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

@@ -63,12 +63,35 @@ const DATA_SDDL: &str =
 /// sehingga tidak ada izin yang dirambatkan ke entri lama sebelum entri itu
 /// diperiksa, dan pengguna biasa tidak bisa menambah entri selama pemeriksaan.
 const LOCKDOWN_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+/// Berkas langsung di folder data (mis. `install.json`): izin yang sama
+/// dengan yang diwariskan `DATA_SDDL`, dipasang per berkas karena DACL folder
+/// data tidak dirambatkan (lihat [`prepare`]).
+const DATA_FILE_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;LS)(A;;0x1200a9;;;BU)";
 /// Cadangan: SYSTEM, Administrators penuh; Users baca. Tanpa LOCAL SERVICE.
 const BACKUP_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 /// Penanda: LOCAL SERVICE pada folder: baca + tambah berkas (0x1200ab, tanpa
 /// tambah subfolder dan tanpa hapus folder); pada berkas di dalamnya (warisan
 /// saja): ubah (0x1301bf), agar penulisan atomik (rename) bisa berjalan.
 const GUARD_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;LS)(A;OICIIO;0x1301bf;;;LS)(A;OICI;0x1200a9;;;BU)";
+
+/// Folder pengguna `user\` tahap pertama (D42): SYSTEM/Administrators penuh,
+/// LOCAL SERVICE baca (diwariskan ke berkas, agar APO bisa membaca
+/// `active.json` yang ditulis admin). Belum ada hak pengguna.
+const USER_STAGING_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;LS)";
+
+/// DACL akhir folder pengguna: tahap pertama ditambah satu SID pengguna.
+/// Pada folder: baca + tambah berkas (0x1200ab), tanpa tambah subfolder
+/// (junction) dan tanpa hapus/ganti folder itu sendiri. Pada berkas di
+/// dalamnya (warisan saja): ubah (0x1301bf), agar penulisan atomik (rename)
+/// bisa berjalan. `sid` sudah divalidasi (`user_sid`), sehingga aman
+/// disisipkan.
+fn user_sddl(sid: &str) -> String {
+    format!("{USER_STAGING_SDDL}(A;;0x1200ab;;;{sid})(A;OIIO;0x1301bf;;;{sid})")
+}
+
+/// Folder program (`Program Files\MicStudio`): SYSTEM, Administrators penuh;
+/// Users baca dan jalankan. DLL APO di dalamnya mewarisi izin ini (D37).
+const PROGRAM_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 
 fn denied(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, msg)
@@ -208,6 +231,12 @@ fn open_nofollow(path: &Path, access: u32, hold: bool) -> io::Result<Handle> {
 /// untuk folder yang baru saja dibuat oleh panggilan ini: bila kebijakan
 /// "default owner = object creator" aktif, pemiliknya akun admin itu sendiri.
 fn set_owner_administrators(h: &Handle) -> io::Result<()> {
+    set_owner_administrators_raw(h.0)
+}
+
+/// Seperti [`set_owner_administrators`], untuk handle milik pemanggil
+/// (mis. dari `std::fs::File`), yang harus dibuka dengan `WRITE_OWNER`.
+pub(crate) fn set_owner_administrators_raw(h: HANDLE) -> io::Result<()> {
     use windows::Win32::Security::{CreateWellKnownSid, SECURITY_MAX_SID_SIZE};
     let mut buf = [0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
     let mut size = std::mem::size_of_val(&buf) as u32;
@@ -218,7 +247,7 @@ fn set_owner_administrators(h: &Handle) -> io::Result<()> {
     // SAFETY: handle valid dengan WRITE_OWNER; `sid` valid.
     let rc = unsafe {
         SetSecurityInfo(
-            h.0,
+            h,
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
             Some(sid),
@@ -292,6 +321,39 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Buat folder program dengan DACL aman secara atomik (pemilik
+/// Administrators), atau periksa folder yang sudah ada: bukan link, pemilik
+/// admin/SYSTEM/TrustedInstaller, dan tidak bisa ditulis non-admin (D36).
+/// Izin folder yang sudah ada **tidak pernah diubah**: folder yang terlalu
+/// longgar mungkin sudah berisi berkas tanaman, jadi ditolak dengan pesan.
+pub(crate) fn ensure_program_dir(path: &Path) -> Result<(), String> {
+    let name = wide(&path.to_string_lossy());
+    let sd = Sd::from_sddl(PROGRAM_SDDL).map_err(|e| e.to_string())?;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0 .0,
+        bInheritHandle: false.into(),
+    };
+    // SAFETY: nama berakhiran nol; `sa` dan `sd` hidup selama panggilan.
+    let created = match unsafe { CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&sa)) } {
+        Ok(()) => true,
+        Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => false,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if created {
+        let h = open_nofollow(path, WRITE_OWNER.0, false)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        set_owner_administrators(&h).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    let sec = super::dll_acl::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::dll_acl::check(&sec).map_err(|e| {
+        format!(
+            "{}: {e}; perbaiki sebagai admin: icacls \"{0}\" /setowner *S-1-5-32-544 /T, lalu icacls \"{0}\" /reset /T",
+            path.display()
+        )
+    })
+}
+
 /// Folder yang sudah dibuat/dibuka dan diverifikasi, belum diberi DACL.
 struct OpenDir {
     handle: Handle,
@@ -347,11 +409,11 @@ fn apply_dacl(h: &Handle, sd: &Sd) -> io::Result<()> {
     Ok(())
 }
 
-/// Pasang DACL tahap pertama lewat handle **tanpa merambat** ke entri lama
+/// Pasang DACL lewat handle **tanpa merambat** ke entri di dalamnya
 /// (`SetKernelObjectSecurity`, berbeda dengan `SetSecurityInfo`), sehingga
-/// izin berkas target hardlink tanaman tidak tersentuh sebelum ditolak.
-/// Bit "protected" ikut dari descriptor (SDDL `D:P`).
-fn apply_lockdown(h: &Handle, sd: &Sd) -> io::Result<()> {
+/// izin berkas target hardlink tanaman tidak pernah tersentuh. Bit
+/// "protected" ikut dari descriptor (SDDL `D:P`).
+fn apply_dacl_here(h: &Handle, sd: &Sd) -> io::Result<()> {
     use windows::Win32::Security::SetKernelObjectSecurity;
     sd.dacl()?;
     // SAFETY: handle valid dengan WRITE_DAC; `sd` hidup selama panggilan.
@@ -381,39 +443,29 @@ fn verify_entries(dir: &Path, skip: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
-/// Amankan folder data, cadangan, dan penanda. Dipanggil oleh setiap perintah
-/// admin sebelum menyentuh berkas di sana. Tahan nilai kembaliannya sampai
-/// perintah selesai.
-pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
-    // Urutan:
-    // 1. Tiap folder dibuka/dibuat dan diverifikasi, lalu dikunci dengan DACL
-    //    tahap pertama (admin saja, tanpa warisan, tanpa perambatan): pengguna
-    //    biasa tidak bisa lagi menambah entri, dan izin isi lama belum diubah.
-    // 2. Semua isi yang sudah ada diperiksa (pemilik, link, hardlink); entri
-    //    tanaman lama ditolak.
-    // 3. Baru DACL akhir (dengan warisan) dipasang.
-    let lockdown = Sd::from_sddl(LOCKDOWN_SDDL)?;
-    let data = open_dir(&p.data_dir, DATA_SDDL)?;
-    apply_lockdown(&data.handle, &lockdown)?;
-    let backups = open_dir(&p.backup_dir, BACKUP_SDDL)?;
-    apply_lockdown(&backups.handle, &lockdown)?;
-    let guard_dir = p.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
-    let guard = open_dir(&guard_dir, GUARD_SDDL)?;
-    apply_lockdown(&guard.handle, &lockdown)?;
+/// Pasang [`DATA_FILE_SDDL`] pada setiap berkas langsung di folder data,
+/// lewat handle yang sama dengan pemeriksaannya (folder data sudah terkunci,
+/// jadi entrinya tidak bisa ditukar). Folder di dalamnya tidak disentuh:
+/// `backups` dan `guard` diurus [`prepare`], `user\` oleh
+/// [`open_user_dir`].
+fn secure_data_files(data_dir: &Path) -> io::Result<()> {
+    let sd = Sd::from_sddl(DATA_FILE_SDDL)?;
+    for e in std::fs::read_dir(data_dir)? {
+        let path = e?.path();
+        if std::fs::symlink_metadata(&path)?.is_dir() {
+            continue;
+        }
+        let h = open_nofollow(&path, WRITE_DAC.0, false)?;
+        verify(&h, &path, false)?;
+        apply_dacl_here(&h, &sd)?;
+    }
+    Ok(())
+}
 
-    let backup_name = p
-        .backup_dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    verify_entries(
-        &p.data_dir,
-        &[backup_name.as_str(), micstudio_apo::ffi::GUARD_DIR],
-    )?;
-    verify_entries(&p.backup_dir, &[])?;
-    // Isi `guard` boleh milik LOCAL SERVICE (ditulis APO); cukup bukan link
-    // dan bukan hardlink.
-    for e in std::fs::read_dir(&guard_dir)? {
+/// Isi `guard` boleh milik LOCAL SERVICE (ditulis APO); cukup bukan link,
+/// bukan hardlink, dan bukan folder.
+fn verify_guard_entries(guard_dir: &Path) -> io::Result<()> {
+    for e in std::fs::read_dir(guard_dir)? {
         let path = e?.path();
         let h = open_nofollow(&path, 0, false)?;
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -429,8 +481,161 @@ pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
             )));
         }
     }
+    Ok(())
+}
 
-    apply_dacl(&data.handle, &data.sd)?;
+/// Pemeriksaan baca-saja untuk `--status`: folder data dan cadangan bukan
+/// link, dimiliki admin/SYSTEM, dan tidak bisa ditulis non-admin (sehingga
+/// isinya tidak bisa ditukar setelah diperiksa); `guard` bukan link dan
+/// dimiliki admin/SYSTEM; semua isi lolos pemeriksaan yang sama dengan
+/// [`prepare`]. Tidak mengubah apa pun. Folder data yang belum ada: `Ok`.
+pub fn check_readonly(p: &Paths) -> Result<(), String> {
+    use super::dll_acl::read;
+    use crate::dll_acl::check;
+    let err = |path: &Path, e: String| format!("{}: {e}", path.display());
+    match std::fs::symlink_metadata(&p.data_dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(err(&p.data_dir, e.to_string())),
+        Ok(_) => {}
+    }
+    let backups_exist = std::fs::symlink_metadata(&p.backup_dir).is_ok();
+    let dirs: &[&Path] = if backups_exist {
+        &[&p.data_dir, &p.backup_dir]
+    } else {
+        &[&p.data_dir]
+    };
+    for &dir in dirs {
+        let sec = read(dir).map_err(|e| err(dir, e.to_string()))?;
+        check(&sec).map_err(|e| err(dir, e))?;
+    }
+    let guard_dir = p.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
+    if std::fs::symlink_metadata(&guard_dir).is_ok() {
+        let mut sec = read(&guard_dir).map_err(|e| err(&guard_dir, e.to_string()))?;
+        // LOCAL SERVICE memang boleh menambah berkas di `guard`.
+        sec.dacl = Some(Vec::new());
+        check(&sec).map_err(|e| err(&guard_dir, e))?;
+        verify_guard_entries(&guard_dir).map_err(|e| e.to_string())?;
+    }
+    let backup_name = p
+        .backup_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    verify_entries(
+        &p.data_dir,
+        &[backup_name.as_str(), micstudio_apo::ffi::GUARD_DIR],
+    )
+    .map_err(|e| e.to_string())?;
+    if backups_exist {
+        verify_entries(&p.backup_dir, &[]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Folder pengguna `user\` yang sedang disiapkan pemasang (D42).
+pub struct UserDir {
+    handle: Handle,
+    /// Dibuat oleh panggilan ini (baru berisi berkas tulisan admin).
+    created: bool,
+    final_sd: Sd,
+}
+
+/// Buat atau buka folder pengguna. Panggil sesudah [`prepare`] (folder data
+/// sudah terkunci, jadi hanya admin yang bisa membuat `user` di sana).
+///
+/// - Baru dibuat: DACL tahap pertama (admin saja) terpasang sejak dibuat;
+///   pemasang menulis `active.json` awal, lalu [`UserDir::grant`] memasang
+///   hak pengguna.
+/// - Sudah ada: harus folder biasa (bukan link) milik Administrators/SYSTEM.
+///   DACL akhir dipasang pada folder itu saja, **tanpa merambat** ke isinya:
+///   isinya bisa berupa hardlink tanaman, dan perambatan akan mengubah izin
+///   berkas targetnya. Berkas yang ditulis admin sesudahnya mewarisi DACL
+///   baru (mis. bila SID pengguna berganti).
+pub fn open_user_dir(p: &Paths, sid: &str) -> io::Result<UserDir> {
+    let path = p.data_dir.join(micstudio_apo::ffi::USER_DIR);
+    let staging = Sd::from_sddl(USER_STAGING_SDDL)?;
+    let final_sd = Sd::from_sddl(&user_sddl(sid))?;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: staging.0 .0,
+        bInheritHandle: false.into(),
+    };
+    let name = wide(&path.to_string_lossy());
+    // SAFETY: nama berakhiran nol; `sa` dan `staging` hidup selama panggilan.
+    let created = match unsafe { CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&sa)) } {
+        Ok(()) => true,
+        Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => false,
+        Err(e) => return Err(io::Error::other(e)),
+    };
+    // Tanpa `hold`: pelepasan (juga rollback) harus bisa menghapus folder ini.
+    // Penggantian tidak mungkin: pengguna tidak punya hak hapus pada folder
+    // ini maupun hak tulis pada folder data.
+    let handle = open_nofollow(&path, WRITE_DAC.0 | WRITE_OWNER.0, false)?;
+    if created {
+        set_owner_administrators(&handle)?;
+    }
+    verify(&handle, &path, true)?;
+    if !created {
+        apply_dacl_here(&handle, &final_sd)?;
+    }
+    Ok(UserDir {
+        handle,
+        created,
+        final_sd,
+    })
+}
+
+impl UserDir {
+    /// Pasang hak pengguna pada folder yang baru dibuat. Merambat ke isinya
+    /// aman di sini: hanya admin yang bisa menulis ke folder itu sejak dibuat,
+    /// jadi isinya hanya `active.json` tulisan pemasang.
+    pub fn grant(self) -> io::Result<()> {
+        if self.created {
+            apply_dacl(&self.handle, &self.final_sd)?;
+        }
+        Ok(())
+    }
+}
+
+/// Amankan folder data, cadangan, dan penanda. Dipanggil oleh setiap perintah
+/// admin sebelum menyentuh berkas di sana. Tahan nilai kembaliannya sampai
+/// perintah selesai.
+pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
+    // Urutan:
+    // 1. Tiap folder dibuka/dibuat dan diverifikasi, lalu dikunci dengan DACL
+    //    tahap pertama (admin saja, tanpa warisan, tanpa perambatan): pengguna
+    //    biasa tidak bisa lagi menambah entri, dan izin isi lama belum diubah.
+    // 2. Semua isi yang sudah ada diperiksa (pemilik, link, hardlink); entri
+    //    tanaman lama ditolak.
+    // 3. Baru DACL akhir dipasang. Folder data TIDAK dirambatkan: `user\`
+    //    di dalamnya bisa ditulis pengguna (D42) dan isinya tidak diperiksa,
+    //    jadi perambatan bisa mengenai berkas target hardlink tanaman di sana.
+    //    Berkas langsung di folder data diberi izin satu per satu lewat
+    //    handle yang sudah diverifikasi; `backups` dan `guard` (isinya sudah
+    //    diperiksa) mendapat DACL sendiri dengan perambatan.
+    let lockdown = Sd::from_sddl(LOCKDOWN_SDDL)?;
+    let data = open_dir(&p.data_dir, DATA_SDDL)?;
+    apply_dacl_here(&data.handle, &lockdown)?;
+    let backups = open_dir(&p.backup_dir, BACKUP_SDDL)?;
+    apply_dacl_here(&backups.handle, &lockdown)?;
+    let guard_dir = p.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
+    let guard = open_dir(&guard_dir, GUARD_SDDL)?;
+    apply_dacl_here(&guard.handle, &lockdown)?;
+
+    let backup_name = p
+        .backup_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    verify_entries(
+        &p.data_dir,
+        &[backup_name.as_str(), micstudio_apo::ffi::GUARD_DIR],
+    )?;
+    verify_entries(&p.backup_dir, &[])?;
+    verify_guard_entries(&guard_dir)?;
+
+    apply_dacl_here(&data.handle, &data.sd)?;
+    secure_data_files(&p.data_dir)?;
     apply_dacl(&backups.handle, &backups.sd)?;
     apply_dacl(&guard.handle, &guard.sd)?;
     // Handle penanda tidak ditahan: pelepas menghapus folder itu.

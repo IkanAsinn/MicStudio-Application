@@ -1,8 +1,13 @@
 //! `MicStudio.exe`: titik masuk aplikasi.
 //!
 //! Perintah (tahap kerangka; UI tray belum dibuat):
-//! - `--install [--endpoint ID]`  pasang APO (admin, mode bypass)
-//! - `--uninstall`                lepas APO, pulihkan registry dari pre-install
+//! - `--install [--endpoint ID] [--user-sid SID] [--restart-audio]`  pasang APO
+//!   (admin, mode bypass). `--user-sid`: akun yang boleh mengubah setelan
+//!   tanpa admin (D42); bawaan: akun yang menjalankan pemasang.
+//! - `--uninstall [--restart-audio]`  lepas APO, pulihkan registry dari pre-install
+//!
+//! `--restart-audio` me-restart layanan audio Windows setelahnya agar
+//! perubahan langsung berlaku (suara semua aplikasi terputus beberapa detik).
 //! - `--restore-last-good`        pulihkan titik terakhir baik
 //! - `--repair`                   reset penanda inisialisasi APO
 //! - `--status`                   tampilkan status
@@ -15,8 +20,14 @@ use std::process::ExitCode;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    Install { endpoint: Option<String> },
-    Uninstall,
+    Install {
+        endpoint: Option<String>,
+        user_sid: Option<String>,
+        restart_audio: bool,
+    },
+    Uninstall {
+        restart_audio: bool,
+    },
     RestoreLastGood,
     Repair,
     Status,
@@ -24,21 +35,53 @@ enum Command {
     Help,
 }
 
+const RESTART_AUDIO: &str = "--restart-audio";
+const INSTALL_USAGE: &str =
+    "pemakaian: --install [--endpoint ID] [--user-sid SID] [--restart-audio]";
+
+/// Nilai opsi: tidak kosong, bukan opsi lain, dan dibatasi panjangnya.
+fn option_value(v: Option<&str>, max: usize) -> Option<String> {
+    v.filter(|s| !s.is_empty() && !s.starts_with("--") && s.len() <= max)
+        .map(str::to_string)
+}
+
 fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut it = args.iter().map(String::as_str);
     let cmd = match it.next() {
         None | Some("--help") | Some("-h") => Command::Help,
         Some("--install") => {
-            let endpoint = match (it.next(), it.next()) {
-                (None, _) => None,
-                (Some("--endpoint"), Some(id)) if !id.is_empty() && id.len() <= 256 => {
-                    Some(id.to_string())
+            let mut endpoint = None;
+            let mut user_sid = None;
+            let mut restart_audio = false;
+            while let Some(a) = it.next() {
+                match a {
+                    "--endpoint" if endpoint.is_none() => {
+                        endpoint =
+                            Some(option_value(it.next(), 256).ok_or(INSTALL_USAGE.to_string())?)
+                    }
+                    // Divalidasi ketat (akun pengguna, kanonis) di `win::user_sid`.
+                    "--user-sid" if user_sid.is_none() => {
+                        user_sid =
+                            Some(option_value(it.next(), 184).ok_or(INSTALL_USAGE.to_string())?)
+                    }
+                    RESTART_AUDIO if !restart_audio => restart_audio = true,
+                    _ => return Err(INSTALL_USAGE.into()),
                 }
-                _ => return Err("pemakaian: --install [--endpoint ID]".into()),
-            };
-            Command::Install { endpoint }
+            }
+            Command::Install {
+                endpoint,
+                user_sid,
+                restart_audio,
+            }
         }
-        Some("--uninstall") => Command::Uninstall,
+        Some("--uninstall") => {
+            let restart_audio = match it.next() {
+                None => false,
+                Some(RESTART_AUDIO) => true,
+                Some(_) => return Err("pemakaian: --uninstall [--restart-audio]".into()),
+            };
+            Command::Uninstall { restart_audio }
+        }
         Some("--restore-last-good") => Command::RestoreLastGood,
         Some("--repair") => Command::Repair,
         Some("--status") => Command::Status,
@@ -52,8 +95,15 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
 }
 
 const HELP: &str = "Mic Studio (kerangka; BELUM DIUJI DI WINDOWS)
-  --install [--endpoint ID]   pasang APO pada mic HyperX Cloud III (mode bypass)
-  --uninstall                 lepas APO dan pulihkan registry dari cadangan pre-install
+  --install [--endpoint ID] [--user-sid SID] [--restart-audio]
+                              pasang APO pada mic HyperX Cloud III (mode bypass)
+  --user-sid SID              akun yang boleh mengubah setelan tanpa admin
+                              (bawaan: akun yang menjalankan pemasang)
+  --uninstall [--restart-audio]
+                              lepas APO dan pulihkan registry dari cadangan pre-install
+  --restart-audio             sesudahnya restart layanan audio Windows agar
+                              perubahan langsung berlaku (suara semua aplikasi
+                              terputus beberapa detik)
   --restore-last-good         pulihkan titik terakhir baik
   --repair                    aktifkan kembali APO setelah dinonaktifkan otomatis
   --status                    tampilkan status";
@@ -78,8 +128,12 @@ fn main() -> ExitCode {
 fn run(cmd: Command) -> ExitCode {
     use micstudio_app::win::cli;
     let r = match cmd {
-        Command::Install { endpoint } => cli::install(endpoint.as_deref()),
-        Command::Uninstall => cli::uninstall(),
+        Command::Install {
+            endpoint,
+            user_sid,
+            restart_audio,
+        } => cli::install(endpoint.as_deref(), user_sid.as_deref(), restart_audio),
+        Command::Uninstall { restart_audio } => cli::uninstall(restart_audio),
         Command::RestoreLastGood => cli::restore_last_good(),
         Command::Repair => cli::repair(),
         Command::Status => cli::status(),
@@ -114,15 +168,28 @@ mod tests {
         assert_eq!(parse_args(&a(&[])), Ok(Command::Help));
         assert_eq!(
             parse_args(&a(&["--install"])),
-            Ok(Command::Install { endpoint: None })
+            Ok(Command::Install {
+                endpoint: None,
+                user_sid: None,
+                restart_audio: false
+            })
         );
         assert_eq!(
             parse_args(&a(&["--install", "--endpoint", "{x}"])),
             Ok(Command::Install {
-                endpoint: Some("{x}".into())
+                endpoint: Some("{x}".into()),
+                user_sid: None,
+                restart_audio: false
             })
         );
         assert!(parse_args(&a(&["--install", "--endpoint"])).is_err());
+        assert!(parse_args(&a(&["--install", "--endpoint", ""])).is_err());
+        assert_eq!(
+            parse_args(&a(&["--uninstall"])),
+            Ok(Command::Uninstall {
+                restart_audio: false
+            })
+        );
         assert!(parse_args(&a(&["--uninstall", "x"])).is_err());
         assert!(parse_args(&a(&["--hapus-semua"])).is_err());
         assert_eq!(
@@ -130,5 +197,67 @@ mod tests {
             Ok(Command::RestoreLastGood)
         );
         assert_eq!(parse_args(&a(&["--autostart"])), Ok(Command::Autostart));
+    }
+
+    #[test]
+    fn parses_user_sid() {
+        assert_eq!(
+            parse_args(&a(&[
+                "--install",
+                "--user-sid",
+                "S-1-5-21-1-2-3-1001",
+                "--restart-audio"
+            ])),
+            Ok(Command::Install {
+                endpoint: None,
+                user_sid: Some("S-1-5-21-1-2-3-1001".into()),
+                restart_audio: true
+            })
+        );
+    }
+
+    #[test]
+    fn parses_restart_audio() {
+        let both = Ok(Command::Install {
+            endpoint: Some("{x}".into()),
+            user_sid: None,
+            restart_audio: true,
+        });
+        assert_eq!(
+            parse_args(&a(&["--install", "--endpoint", "{x}", "--restart-audio"])),
+            both
+        );
+        assert_eq!(
+            parse_args(&a(&["--install", "--restart-audio", "--endpoint", "{x}"])),
+            both
+        );
+        assert_eq!(
+            parse_args(&a(&["--uninstall", "--restart-audio"])),
+            Ok(Command::Uninstall {
+                restart_audio: true
+            })
+        );
+        // Opsi ganda, nilai yang hilang, dan opsi di perintah lain ditolak.
+        for bad in [
+            &["--install", "--restart-audio", "--restart-audio"][..],
+            &["--install", "--endpoint", "{x}", "--endpoint", "{y}"],
+            &["--install", "--endpoint", "--restart-audio"],
+            &["--uninstall", "--restart-audio", "--restart-audio"],
+            &["--uninstall", "--endpoint", "{x}"],
+            &["--install", "--user-sid"],
+            &["--install", "--user-sid", "--restart-audio"],
+            &[
+                "--install",
+                "--user-sid",
+                "S-1-5-21-1",
+                "--user-sid",
+                "S-1-5-21-2",
+            ],
+            &["--uninstall", "--user-sid", "S-1-5-21-1"],
+            &["--status", "--restart-audio"],
+            &["--repair", "--restart-audio"],
+        ] {
+            assert!(parse_args(&a(bad)).is_err(), "{bad:?}");
+        }
     }
 }

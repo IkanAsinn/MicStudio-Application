@@ -16,7 +16,7 @@ Prioritas, berurutan: **aman, hasil suara bagus, hemat daya**. Waktu pengembanga
 
 ## Arsitektur singkat
 
-- Pengiriman suara: **APO (Audio Processing Object)** sebagai stream effect (SFX, `,5`) pada endpoint mic Cloud 3 (hasil riset Fase 4, DECISIONS D26), berjalan di `audiodg.exe` mode user. Tanpa virtual cable, tanpa driver kernel. Equalizer APO hanya jalur sementara/cadangan.
+- Pengiriman suara: **APO (Audio Processing Object)** sebagai endpoint effect (EFX, `,7`, beserta daftar mode EFX) pada endpoint mic Cloud 3 (hasil riset Fase 4, DECISIONS D35), berjalan di `audiodg.exe` mode user. Tanpa virtual cable, tanpa driver kernel. Equalizer APO hanya jalur sementara/cadangan.
 - Inti DSP di Rust (`dsp-core`), dipakai app uji, harness, dan APO. Shim C++ tipis untuk COM.
 - Rantai: gain, high-pass, noise suppression, gate, EQ, kompresor, limiter. Noise suppression modular (RNNoise untuk profil Hemat, model lebih kuat untuk Kualitas).
 - Format mic: mono, 24-bit, 48 kHz, frame 10 ms.

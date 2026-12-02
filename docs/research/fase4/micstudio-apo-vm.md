@@ -1,0 +1,397 @@
+# APO Mic Studio di VM (langkah 7)
+
+Tanggal: 2026-11-30. VM yang sama dengan `equalizer-apo-vm.md` (VMware Workstation Pro, Windows 11, UEFI + Secure Boot + vTPM, Cloud III lewat USB passthrough). Endpoint Cloud III: `{0.0.1.00000000}.{57fa6f1c-586a-4314-9726-cac1db286f11}`, format "1 channels, 24 bit, 48000 Hz".
+
+Percobaan ini **tidak** dimulai dari snapshot bersih (APO dipasang-lepas beberapa kali), jadi perbandingan registry sebelum-sesudah belum dilakukan.
+
+## Kronologi
+
+1. **Build awal (main, PR #4).** `--install` berhasil. `tasklist /m MicStudioApo.dll` menunjukkan DLL dimuat `audiodg.exe`, tanpa crash di log Application. Tetapi Audio enhancements selalu kembali ke **Off** saat diubah ke Device Default Effects, folder `guard` kosong, dan `gain_db` tidak berpengaruh. Artinya efek gagal dibuat sebelum `LockForProcess`.
+2. **`Initialize` tanpa kelas basis** (commit `c1ccfe1`), meniru SwapAPO (`swapaposfx.cpp` tidak memanggil `CBaseAudioProcessingObject::Initialize` dan mengisi `m_bIsInitialized` sendiri). Gejala sama. Tidak diketahui apakah perubahan ini perlu; perubahan ini tidak diuji terpisah.
+3. **Log diagnosis** `guard\apo-trace.log` (D32, commit `9d57f54`). Isi:
+   ```
+   DllGetClassObject OK
+   CreateInstance CLASS_E_NOAGGREGATION
+   ```
+   audiodg membuat APO lewat **agregasi COM** (objek luar), dan class factory kita menolaknya.
+4. **Dukungan agregasi COM** (D33, commit `401f12c`). Hasil:
+   - log: `CreateInstance agregasi=ya ... hr=0x00000000` → `Initialize cb=88` (= `sizeof(APOInitSystemEffects2)`) `S_OK endpoint=` sama dengan `install.json` → `IsInputFormatSupported req=float/4b/32v/1ch/48000Hz` → `LockForProcess S_OK ch=1 rate=48000 rust=aktif`;
+   - Audio enhancements tetap di Device Default Effects;
+   - `gain_db` -20 dan +20 di `active.json` terdengar berbeda di Voice Recorder (penilaian telinga pemilik repo, bukan pengukuran);
+   - `guard\apo-guard.json`: `{"pending":0,"disabled":false}` (ditulis audiodg, jadi izin tulis LOCAL SERVICE di `guard` bekerja);
+   - `--status`: health check kosong, APO tidak dinonaktifkan.
+
+## Pengamatan lain dari log
+
+- audiodg membuat banyak instance per stream dan menanyakan puluhan antarmuka opsional per instance (`{00000003-…}` = `IMarshal`, dan lainnya). Semua dijawab `E_NOINTERFACE` tanpa masalah. Pencatatannya dihapus karena memenuhi batas log 64 KiB.
+- Sekali audiodg menanyakan `IsOutputFormatSupported` dengan 2 kanal; kelas basis menjawab `S_FALSE` (0x1, menyarankan format lain) dan grafik tetap memakai 1 kanal.
+- Setelah pengujian, `--status` menunjukkan endpoint mic HD Audio lain punya nilai mode SFX `{d3993a3f-…},5` sendiri. Nilai itu bukan milik kita dan tidak disentuh.
+
+## Edge
+
+- Edge awalnya tidak menerima suara sama sekali, juga tanpa Mic Studio: Input volume Cloud III menjadi 0 (dipulihkan lewat `mmsys.cpl`), lalu izin/perangkat default perlu dibetulkan setelah kamera USB dicolok. Masalah VM/Edge, bukan APO.
+- Setelah itu stream Edge **melewati APO kita** (`LockForProcess ... rust=aktif`), tetapi `gain_db` baru tidak berpengaruh, juga tanpa AGC browser (`getUserMedia` dengan `autoGainControl:false`). Log hanya berisi dua `LockForProcess` untuk beberapa kali Edge dibuka, dan yang terakhir tanpa `UnlockForProcess`: audiodg memakai ulang instance yang sudah terkunci, sedangkan APO hanya membaca `active.json` di `LockForProcess`. Equalizer APO (registrasi sama) membaca ulang berkasnya saat berubah. Perbaikan: D34 (belum diuji di Windows).
+
+### SFX dan mode RAW (dokumentasi, belum dibuktikan di VM)
+
+- Live reload (D34) terbukti di Voice Recorder (gain berubah tanpa membuka ulang aplikasi), tetapi tidak di Edge. Dugaan: Edge membuka mic dalam mode RAW.
+- Microsoft Learn, "Audio processing object architecture": "Stream effects are not used for raw streams." dan "An endpoint effect is always applied, even to raw streams." (https://learn.microsoft.com/windows-hardware/drivers/audio/audio-processing-object-architecture)
+- "Audio signal processing modes": aplikasi hanya bisa meminta RAW bila `System.Devices.AudioDevice.RawProcessingSupported` bernilai true (https://learn.microsoft.com/windows-hardware/drivers/audio/audio-signal-processing-modes).
+- Chromium (`media/audio/win/audio_low_latency_input_win.cc`): bila perangkat mendukung RAW, capture dibuka dengan `AUDCLNT_STREAMOPTIONS_RAW` (kategori Communications), kecuali AEC sistem diminta. Nama flag dan versi Chromium belum dipastikan.
+- Akibat: SFX dilewati oleh Edge dan kemungkinan aplikasi berbasis Chromium lain (Discord, Teams). EFX (`,7`) seharusnya tetap berjalan. Belum dijelaskan kenapa Equalizer APO (SFX) dulu berefek di Edge.
+
+### EFX terbukti (2026-11-30)
+
+Uji manual di VM, dengan Mic Studio terpasang (SFX) lalu nilai registry diubah tangan:
+
+1. `reg add` ke `FxProperties` ditolak ("Access is denied") walau admin; `reg.exe` meminta hak lebih luas dari `SetValue` + `ReadKey` (D16). Berhasil lewat .NET `OpenSubKey(..., RegistryRights.SetValue | ReadKey)`.
+2. CLSID kita dipindah dari `{d04e05a6-…},5` ke `{d04e05a6-…},7` (EFX), `,5` dihapus. Hasil: **APO tidak dimuat sama sekali** (tanpa `apo-trace.log`), gain tidak berubah di Voice Recorder.
+3. Ditambah `{d3993a3f-99c2-4402-b5ec-a92a0367664b},7` (REG_MULTI_SZ) = `{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}` (mode Default), lalu Audiosrv direstart. Audio enhancements tetap Device Default Effects. Log: `CreateInstance` → `Initialize` (endpoint benar) → `IsInputFormatSupported float/4b/32v/1ch/48000Hz` → **satu** `LockForProcess S_OK ch=1 rate=48000 rust=aktif` (satu instance per endpoint, bukan per aplikasi).
+4. **`gain_db` berubah di Edge** tanpa membuka ulang Edge (live reload D34), dengan `getUserMedia({audio:{autoGainControl:false, noiseSuppression:false, echoCancellation:false}})` dari console. Penilaian telinga pemilik repo. Dengan pemrosesan WebRTC bawaan (AGC aktif) belum diuji; AGC browser bisa menormalkan perubahan gain.
+
+Kesimpulan: untuk mic Cloud III dengan driver kelas USB bawaan, EFX dimuat **asalkan** daftar mode EFX `{d3993a3f-…},7` ada; tanpa nilai itu EFX diabaikan diam-diam. EFX berlaku untuk stream yang dilewati SFX (Edge, kemungkinan RAW), sesuai dokumentasi. Riset Fase 4 sebelumnya menyimpulkan "EFX belum terbukti" karena nilai mode ini tidak ditulis.
+
+Belum (saat itu): Discord, Teams, Zoom; beberapa aplikasi sekaligus dengan EFX; pemasang/pelepas yang menulis dan menghapus `,7` beserta daftar modenya. Pemasang/pelepas EFX dan beberapa aplikasi sekaligus kini sudah diuji, lihat bagian berikut.
+
+### Langkah 7 resmi dengan pemasang EFX (2026-11-30)
+
+Dari snapshot "clean", memakai build commit 757bdf1 (pemasang EFX, D35). Ekspor registry diambil dengan fungsi `snap` (`MMDevices\Audio\Capture`, `MMDevices\Audio\Render`, `Classes\AudioEngine\AudioProcessingObjects`, `Classes\CLSID\{c064b6b4-…}`) pada tiga titik: before, during, after.
+
+1. `--uninstall` sebelum pemasangan: no-op.
+2. `--install`, `--status`: `{d04e05a6-…},7 = {c064b6b4-…}` dan `{d3993a3f-…},7 = {C18E2F7E-…}` pada endpoint Cloud III saja.
+3. `gain_db` di `active.json` terdengar berubah di Voice Recorder dan di Edge (halaman sampel WebRTC getUserMedia/audio dengan kode console AGC/NS/AEC mati), tanpa membuka ulang aplikasi (D34). Penilaian telinga pemilik repo.
+4. E4: beberapa aplikasi membuka mic bergantian dan bersamaan, Audiosrv direstart, `active.json` diedit dengan Notepad. `--status`: `APO dinonaktifkan otomatis: false`, health check kosong.
+5. `--uninstall`: `registry_restored: true`, `com_unregistered: true`, berkas dihapus `install.json`, `active.json`, `guard/apo-guard.json`. Lalu Audiosrv direstart.
+
+Perbandingan ekspor (dibandingkan byte per byte di Linux):
+
+| Ekspor | before vs during | before vs after |
+|---|---|---|
+| Capture | `,7` EFX + mode `,7` ditambahkan di endpoint Cloud III; cache format milik Windows (`{3d6e1656-…}`, `{33b83365-…}`, `{624f56de-…}`, `{e4870e26-…},0`, `{3f777207-…},0`, `{c876062a-…},3`) berubah karena pemakaian | **identik byte per byte** |
+| AudioProcessingObjects | entri `{c064b6b4-…}` "Mic Studio APO" ditambahkan | **identik** |
+| CLSID | `InprocServer32` = `C:\Program Files\MicStudio\MicStudioApo.dll`, `ThreadingModel` Both | **identik** (key tidak ada) |
+| Render | hanya `{1e94c58f-…},2` di `Properties` dua endpoint render | hanya `{1e94c58f-…},2` di `Properties` satu endpoint render |
+
+Nilai render `{1e94c58f-…},2` ada di `Properties` (bukan `FxProperties`) dan berubah juga tanpa Mic Studio (sudah berbeda antara during dan after, setelah pelepasan). Kemungkinan besar status yang ditulis Windows sendiri; Mic Studio tidak pernah menulis `Properties` atau endpoint render. Nilai mode `,5` milik endpoint HD Audio (bukan Cloud III) tidak disentuh, sesuai rancangan. Cache format di `Properties` capture yang muncul saat during hilang lagi setelah restart Audiosrv; itu bukan hasil pelepas (pelepas hanya menyentuh `FxProperties`).
+
+`apo-trace.log` (copy saat during, 156 baris): semua `CreateInstance agregasi=ya ... hr=0x00000000`, semua `Initialize cb=88 S_OK` dengan endpoint Cloud III saja, semua negosiasi format float32 mono 48 kHz, 11 pasang `LockForProcess S_OK ... rust=aktif` / `UnlockForProcess`, tanpa satu pun kegagalan. Setiap pembukaan stream membuat dua instance sebelum satu yang dikunci (instance sementara, lihat `init_guard.rs`); `UnlockForProcess` kadang dipanggil dari thread lain dibanding `LockForProcess` (normal untuk audiodg, tidak ada state per thread di APO).
+
+Setelah pelepasan (konfirmasi pemilik repo): suara di Voice Recorder normal, dan `Test-Path C:\ProgramData\MicStudio\guard` = False.
+
+## Catatan
+
+- Suara "kurang jernih" yang sempat dilaporkan ternyata karena mic yang dipilih salah, bukan karena APO (konfirmasi pemilik repo).
+
+## Pelajaran
+
+- Audio enhancements yang selalu kembali ke Off adalah tanda efek gagal dibuat, bukan crash.
+- Tanpa log, kegagalan di audiodg tidak terlihat sama sekali (fail-open bekerja "terlalu baik"). Log D32 dipertahankan sampai APO stabil.
+
+## Belum
+
+- ~~Ulangi langkah 7 dari snapshot bersih dengan ekspor registry before/during/after.~~ Selesai (lihat atas).
+- ~~E4: beberapa aplikasi sekaligus; `--status` tidak boleh `disabled`.~~ Selesai.
+- ~~Edge dengan AGC/NS/AEC browser aktif~~ Selesai (lihat bawah).
+- ~~Discord~~ Selesai (lihat bawah). Teams dan Zoom tidak diuji atas keputusan pemilik repo (2026-11-30).
+
+## Edge dengan pemrosesan WebRTC bawaan (2026-11-30)
+
+Setelah pemasangan ulang (EFX, `--status` bersih), halaman sampel WebRTC getUserMedia/audio dibuka tanpa kode console, jadi AGC/NS/AEC browser memakai default (aktif).
+
+- Sebelum `Restart-Service Audiosrv`, perubahan `gain_db` tidak terdengar di Edge. Sesudah restart, suara Edge berubah, dan perubahan `gain_db` berikutnya (-20, +20, 0) **langsung terdengar** tanpa restart lagi (live reload D34). Penilaian telinga pemilik repo.
+- Penjelasan paling mungkin: stream mic Edge sudah ada sebelum `--install`; Windows hanya memasang efek saat graf stream dibangun ulang. Ini perilaku Windows, bukan kegagalan APO. Akibatnya untuk pemasang final: setelah memasang (dan melepas), aplikasi yang sedang memakai mic harus membuka ulang stream, atau Audiosrv direstart. Dicatat di NEXT_STEPS.
+- AGC browser tidak menghapus efek gain secara nyata dalam uji singkat ini. Input volume Cloud III di `mmsys.cpl` tidak berubah selama uji (AGC Edge tidak menggeser volume mic Windows kali ini, berbeda dengan kejadian volume 0 sebelumnya). Belum diukur apakah AGC menormalkan gain dalam sesi panjang.
+
+## Discord (2026-11-30)
+
+Mic Studio terpasang (EFX), Discord desktop dengan pengaturan suara default (noise suppression bawaan Discord tidak diubah). Perubahan `gain_db` di `active.json` terdengar lewat Mic Test Discord: "aman" menurut pemilik repo (penilaian telinga). Detail versi Discord dan mode suara tidak dicatat.
+
+## Izin folder data dan DLL (2026-11-30, Fase 4 nomor 4)
+
+`icacls` dan pemilik (PowerShell admin):
+
+- `C:\ProgramData\MicStudio`: SYSTEM dan Administrators `(OI)(CI)(F)`, LOCAL SERVICE dan Users `(OI)(CI)(RX)`. Sesuai `DATA_SDDL`.
+- `guard`: LOCAL SERVICE `(RX,WD)` pada folder (tambah berkas saja) dan `(OI)(CI)(IO)(M)` pada isinya. Sesuai `GUARD_SDDL`.
+- `backups`: tanpa LOCAL SERVICE; Users `(RX)`. Sesuai `BACKUP_SDDL`.
+- Pemilik `active.json`, `install.json`, `backups\pre-install.mss`, dan folder: Administrators. `guard\apo-guard.json` dan `guard\apo-trace.log`: LOCAL SERVICE, yang menunjukkan audiodg berjalan sebagai LOCAL SERVICE.
+- **`C:\Program Files\MicStudio`: `BUILTIN\Users:(OI)(CI)(F)` eksplisit**, dan DLL mewarisi `Users:(F)` plus ACE penuh untuk akun pengguna (CREATOR OWNER). Izin ini ditambahkan pemilik repo secara manual agar bisa menyalin DLL, tetapi pemasang tidak memeriksanya. Diperbaiki dengan D36: `--install` kini menolak DLL seperti itu, `--status` melaporkannya.
+
+Uji tulis sebagai LOCAL SERVICE (tugas terjadwal, `whoami` = `nt authority\local service`):
+
+| Uji | Hasil |
+|---|---|
+| baca `active.json` | boleh (benar) |
+| buka-tulis `active.json`, `install.json` | ditolak (benar) |
+| buat berkas di folder data, di `backups` | ditolak (benar) |
+| buat berkas di `guard`, buka-tulis `apo-guard.json` | boleh (benar) |
+| buat folder, junction, hardlink `active.json` di `guard` | ditolak (benar) |
+| buka-tulis DLL | ditolak, tetapi kemungkinan karena DLL sedang dimuat audiodg (sharing violation), **bukan** karena ACL; bukan bukti |
+| buat berkas di `Program Files\MicStudio` | **boleh (salah)**, akibat izin manual di atas |
+
+Pemeriksaan D36 di VM (build `MicStudio.exe` dengan f1af664):
+
+1. Dengan izin manual: `--status` → `Izin DLL: TIDAK AMAN: ...MicStudioApo.dll: pemiliknya S-1-5-21-…-1001 (bukan admin/SYSTEM)`. Pemilik DLL adalah akun pengguna karena DLL disalin dari proses tanpa elevasi.
+2. `icacls /reset /T` saja tidak cukup: ACE `CREATOR OWNER:(OI)(CI)(IO)(F)` warisan Program Files menjadi ACE penuh untuk pemilik (akun pengguna), dan `--status` tetap `TIDAK AMAN`.
+3. `icacls "C:\Program Files\MicStudio" /setowner *S-1-5-32-544 /T` lalu `/reset /T`: DLL hanya SYSTEM/Administrators `(F)`, Users dan paket aplikasi `(RX)`; `--status` → `Izin DLL: aman`.
+
+Jadi pembacaan ACL Windows (`win/dll_acl.rs`) terbukti menolak dan meloloskan dengan benar pada kasus ini. `--install` yang menolak belum dijalankan langsung (memakai fungsi yang sama).
+
+Uji LOCAL SERVICE diulang setelah perbaikan izin: **12 dari 12 OK**, termasuk "buat berkas di Program Files\MicStudio" kini ditolak.
+
+Uji tulis sebagai pengguna biasa: percobaan pertama ternyata berjalan dengan token admin penuh (`BUILTIN\Administrators` Enabled, Group owner), jadi semua "boleh" dan hasilnya tidak berlaku. Diulang dengan akun lokal standar sementara (`runas /user:mstest`, grup hanya `BUILTIN\Users`): **12 dari 12 OK**: hanya baca `active.json` yang boleh; semua tulis ditolak, termasuk berkas, folder, junction, dan hardlink di `guard`, DLL, dan `Program Files\MicStudio`. Buka-tulis DLL di sini sah sebagai bukti ACL hanya sebagian (DLL juga sedang dimuat), tetapi `icacls` DLL sudah menunjukkan Users hanya `(RX)`.
+
+Sisa poin Fase 4 nomor 4 yang belum diuji: kebijakan "default owner = object creator".
+
+## Uji serangan: folder data ditanam pengguna biasa (2026-11-30)
+
+Dari snapshot "clean". `MicStudio.exe` dan DLL disalin ke `C:\Program Files\MicStudio` dari PowerShell admin (pemilik Administrators, `Izin DLL: aman`). Target serangan `C:\canary` (hanya admin yang boleh menulis, berisi `rahasia.txt`); ACL-nya disimpan dengan `icacls /save` dan dibandingkan dengan hash setelah tiap langkah. Penyerang: akun lokal standar `mstest`.
+
+| Skenario | Yang ditanam `mstest` | Hasil `--install` | canary |
+|---|---|---|---|
+| 1 | `C:\ProgramData\MicStudio` = junction ke canary | gagal: "adalah link/junction"; registry tidak berubah | SAMA |
+| 2 | folder `MicStudio` milik `mstest` + `active.json` | gagal: "dimiliki pengguna non-admin"; ACL folder itu tidak diubah sama sekali (hanya warisan) | - |
+| 3 | folder milik admin (warisan ProgramData: Users boleh menambah isi), berisi junction `backups` dan `guard` ke canary + `install.json` | gagal: "`backups` adalah link/junction"; folder data tertinggal terkunci SYSTEM/Administrators saja | SAMA |
+| 3b | seperti 3, junction `backups` dihapus | gagal: "`guard` adalah link/junction" | SAMA |
+
+`--uninstall` di skenario 3: tidak ada berkas yang disentuh, registry/COM memang belum terpasang, canary SAMA.
+
+Dua kekurangan kecil yang ditemukan dan diperbaiki (belum diuji ulang di Windows):
+- Pesan `--uninstall` menyebut "registry dan COM dibersihkan" walau tidak ada yang terpasang. Kini "tidak ada pemasangan di registry/COM" bila laporan menunjukkan tidak ada yang dipulihkan.
+- `--status` membaca `install.json` tanaman (melaporkan `InstallStateCorrupt`). Tidak berbahaya (parser ketat, keluaran hanya label), tetapi `--status` kini memanggil `secure_dir::check_readonly` lebih dulu: folder data dan `backups` harus bukan link, milik admin/SYSTEM, dan tidak bisa ditulis non-admin; isinya lolos pemeriksaan yang sama dengan `prepare`. Bila tidak, `--status` mencetak "Folder data TIDAK AMAN, isinya tidak dibaca" dan tidak membaca `install.json` maupun penanda.
+
+Uji ulang `--status` dengan `check_readonly` (build 355d38e, dari snapshot clean, DLL dan exe di `Program Files\MicStudio`): sebelum pemasangan `Health check: [NotInstalled]`; setelah `--install` `Health check: []`, `Izin DLL: aman`, tanpa baris "Folder data TIDAK AMAN". Pemeriksaan tidak terlalu ketat untuk pemasangan normal. Kasus negatif (folder tanaman) untuk `--status` belum dijalankan ulang dengan build ini.
+
+## Kebijakan "default owner = object creator" (2026-11-30): tidak bisa direproduksi
+
+`HKLM\SYSTEM\CurrentControlSet\Control\Lsa\nodefaultadminowner` di-set `1` lalu VM direstart. Berkas baru yang dibuat dari PowerShell admin tetap dimiliki `BUILTIN\Administrators`. Di `secpol.msc` (Security Options) build Windows 11 di VM ini, opsi "System objects: Default owner for objects created by members of the Administrators group" **tidak ada** lagi (yang ada hanya "Require case insensitivity…" dan "Strengthen default permissions…"; UAC juga menampilkan opsi baru "Configure type of Admin Approval Mode: Legacy"). Jadi kebijakan ini tampaknya tidak berlaku di build ini dan skenarionya tidak bisa diuji di VM. Kode tetap menangani kemungkinan itu: `DataDirLock` menjadikan Administrators pemilik berkas data setelah tiap perintah, dan folder yang baru dibuat diberi pemilik Administrators (`secure_dir.rs`). Nilai registry uji dikembalikan dengan revert snapshot.
+
+## Voice Clarity (Fase 4 nomor 5, 2026-11-30)
+
+Endpoint Cloud III di VM punya paket efek Windows **Voice Clarity** (perangkat `SWD\DRIVERENUM\{96BEDF2C-…}#VOCAEFFECTPACK…`, kelas `AudioProcessingObject`, DLL `voiceclaritycpuapo.dll`). Di `FxProperties` ia tercatat lewat `{9e6136e0-…},100` (penunjuk paket) dan subkey `{ec58d46d-…}\Default` (efek "Voice Focus": `{c050f28d-…},1 = 0xFFFFFFFF`, `,2` = deskripsi). Mic Studio tidak menyentuh nilai-nilai itu. `voiceclaritycpuapo.dll` sudah dimuat audiodg sejak Audiosrv mulai (juga tanpa mic dipakai), jadi keberadaan modul tidak menunjukkan efek sedang bekerja.
+
+Settings → Sound → Cloud III → **Audio enhancements**:
+
+- Tanpa Mic Studio: pilihan **Off / Voice Clarity** (terpilih: Voice Clarity, dengan sub-pengaturan Voice Focus = Automatic).
+- Setelah `--install` + restart Audiosrv: otomatis **Device Default Effects**; Voice Clarity dan Voice Focus tidak lagi ditampilkan. Jadi Windows memperlakukan efek perangkat (EFX Mic Studio) dan Voice Clarity sebagai pilihan yang saling menggantikan: tidak ada pemrosesan ganda, tetapi pemasangan Mic Studio **menggantikan** Voice Clarity. Perlu dijelaskan ke pengguna (noise suppression Mic Studio menjadi penggantinya).
+- **Masalah:** tepat setelah pemasangan, mic tidak menghasilkan suara sampai pilihan diubah ke Off lalu kembali ke Device Default Effects. Setelah itu `LockForProcess S_OK ch=1 rate=48000 rust=aktif` muncul saat merekam dan suara normal.
+
+Perbandingan ekspor endpoint (`ae-1` clean, `ae-2` setelah pasang, `ae-4` setelah Off → Default), selain nilai FxProperties milik kita dan cache format milik Windows:
+
+| Nilai `Properties` | clean | setelah pasang (tanpa suara) | setelah Off → Default |
+|---|---|---|---|
+| `{c876062a-a276-4ed6-b15b-3962e69007f8},3` | GUID `{348C62B2-0B77-466D-A7DB-E2AB84498212}`, lalu 1, 2, 1 | GUID `{00D5B26C-4D0F-4A83-BB69-C2F12DC5FB10}`, lalu 0, 0, 1 | sama dengan clean |
+| `{c876062a-…},2` | tidak ada | tidak ada | `"{348C62B2-…}"` |
+| `{3f777207-7e55-4a2a-8a26-39e31d49bdc1},0` | (blok A) | (blok B) | blok A |
+
+Nilai-nilai ini ditulis Windows sendiri, bukan pemasang. Arti GUID dan propertinya belum diketahui (belum ditemukan di dokumentasi; jangan ditebak). Blok B yang sama juga muncul pada snapshot "during" langkah 7. Belum dipastikan apakah mic juga diam waktu itu sebelum pengguna mengubah pilihan.
+
+Percobaan ulang (tanpa revert snapshot): `--uninstall` + restart Audiosrv mengembalikan pilihan ke **Voice Clarity** (pelepasan memulihkan pilihan pengguna). Lalu `--install` + restart Audiosrv: suara **langsung terdeteksi** di Voice Recorder dan meter `mmsys.cpl`, log menunjukkan siklus normal sampai `LockForProcess S_OK … rust=aktif`. Mic diam **tidak terulang**. Penyebab kejadian pertama belum diketahui: mungkin transisi pertama dari Voice Clarity ke efek perangkat pada endpoint yang belum pernah punya efek perangkat (`{c876062a-…},3` = `{00D5B26C-…}`), mungkin urutan langkah. Perlu diulang dari snapshot clean (pemasangan pertama) sebelum menyimpulkan; bila terulang, installer perlu menangani transisi ini (mis. restart Audiosrv kedua atau mengikuti cara Settings menulis pilihan).
+
+Percobaan ketiga dari snapshot **clean** (pemasangan pertama, salin exe/DLL dari PowerShell admin, `--install`, restart Audiosrv): Audio enhancements otomatis menjadi Device Default Effects dan suara **langsung masuk** (pemilik repo: "aman"). Mic diam tidak terulang dalam dua percobaan, termasuk pemasangan pertama dari snapshot clean. Kejadian pertama dianggap belum terjelaskan dan tidak bisa direproduksi; kemungkinan terkait urutan langkah saat itu (mis. aplikasi perekam sudah terbuka sebelum restart Audiosrv). Dicatat sebagai risiko untuk soak test Lapisan 2; tidak ada perubahan kode.
+
+## Pemasang menyalin DLL sendiri (D37, 2026-11-30)
+
+Build 55c69f4, dari snapshot clean. `MicStudio.exe` dan `MicStudioApo.dll` di Desktop; tidak ada salinan manual ke Program Files.
+
+- `--install` (PowerShell admin): `DLL disalin: …\Desktop\MicStudioApo.dll -> C:\Program Files\MicStudio\MicStudioApo.dll`, lalu pemasangan normal dalam mode bypass.
+  - `icacls` folder: `SYSTEM:(OI)(CI)(F)`, `Administrators:(OI)(CI)(F)`, `Users:(OI)(CI)(RX)`, tanpa `(I)`: DACL terlindung, persis `PROGRAM_SDDL`.
+  - `icacls` DLL: tiga ACE yang sama, diwarisi `(I)` dari folder.
+  - Pemilik DLL: `BUILTIN\Administrators`.
+  - Isi folder hanya `MicStudioApo.dll`; tidak ada berkas `.new`.
+  - `--status`: `Health check: []`, `Izin DLL: aman`.
+- Restart Audiosrv lalu rekam: suara normal.
+- Mengganti DLL yang sedang dimuat (DLL di Desktop ditambah satu byte, Voice Recorder merekam, `--install` lagi): gagal dengan `… tidak bisa diganti (Access is denied. (0x80070005)); kemungkinan masih dimuat audiodg: …`. DLL lama tetap (ukuran dan waktu sama), tidak ada `.new` tertinggal. Catatan: Windows melaporkan akses ditolak, bukan sharing violation, saat mengganti image yang sedang dimuat; pesan kita tetap menyebut kemungkinan penyebab dan langkahnya.
+- `--uninstall` + restart Audiosrv: registry dipulihkan, COM dicabut, berkas data dihapus; `Test-Path` DLL `True` (sengaja, D37).
+
+- Menimpa DLL yang tidak dimuat (setelah `--uninstall` + restart Audiosrv; `--status`: `[NotInstalled]`, DLL Program Files 1822208 byte, DLL Desktop 1822209 byte): `--install` menghasilkan `DLL disalin`, DLL Program Files menjadi 1822209 byte, tidak ada `.new`, ACE tetap `SYSTEM/Administrators (I)(F)`, `Users (I)(RX)`, pemilik Administrators, `--status` `Health check: []`, `Izin DLL: aman`.
+
+- `--install` lagi dengan isi DLL identik: `DLL dipakai apa adanya`, `already_installed: true`.
+- Kembali ke DLL asli: `--uninstall` + restart Audiosrv, DLL asli ke Desktop, `--install`: `DLL disalin`, 1822208 byte; restart Audiosrv, `--status` `Health check: []`, `Izin DLL: aman`. `files_removed` pada pelepasan ini tanpa `guard/apo-guard.json`: wajar, penanda itu ditulis APO saat dimuat (`windows/apo/src/init_guard.rs`), dan di antara pemasangan dan pelepasan itu Audiosrv tidak direstart sehingga APO belum pernah dimuat.
+
+Kesimpulan: semua jalur D37 terbukti di VM: pemasangan pertama, penimpaan DLL yang tidak dimuat, penolakan penggantian DLL yang dimuat, isi identik dipakai apa adanya, dan pelepasan. Belum diuji: exe dijalankan langsung dari `Program Files\MicStudio` (berkas yang sama; jalur kode yang sama dengan isi identik).
+
+## Opsi `--restart-audio` (D38, 2026-11-30)
+
+Build 5de11e0, DLL sama dengan sebelumnya, mulai dari kondisi terpasang.
+
+- `Get-Service Audiosrv -DependentServices`: `AarSvc` dan `AarSvc_<id>` (Agent Activation Runtime), keduanya **Stopped**; jadi tidak ada dependen aktif yang perlu dihentikan/dijalankan ulang di VM ini.
+- `--status --restart-audio`: ditolak (`argumen berlebih`) beserta bantuan.
+- `--uninstall --restart-audio`: pelepasan normal, lalu `Me-restart layanan audio Windows…` / `Layanan audio sudah berjalan kembali.`; `Audiosrv` dan `AudioEndpointBuilder` Running; `tasklist /m MicStudioApo.dll`: tidak ada proses (DLL dilepas tanpa restart manual).
+- Voice Recorder sedang merekam, lalu `--install --restart-audio`: `DLL dipakai apa adanya`, pemasangan, restart berhasil. Voice Recorder menampilkan **"audio disconnected"** dan rekaman harus dilanjutkan manual. `tasklist` tepat setelah perintah: belum ada proses yang memuat DLL (belum ada stream mic setelah restart). Beberapa saat kemudian dan saat merekam lagi: `audiodg.exe` memuat `MicStudioApo.dll`.
+- `--install` tanpa opsi (sudah terpasang): mencetak petunjuk, tanpa restart.
+
+Kesimpulan: D38 terbukti di VM. Untuk UI: peringatan sebelum restart harus menyebut bahwa aplikasi yang sedang memakai audio bisa terputus dan mungkin perlu dilanjutkan manual (Voice Recorder tidak menyambung sendiri). Belum diuji: restart dengan layanan dependen yang sedang berjalan.
+
+## Log trace opsional (D39, 2026-11-30)
+
+Build 1fc26c7 (DLL dan exe baru). `--uninstall --restart-audio` lalu `--install --restart-audio`: `DLL disalin` (DLL lama dilepas audiodg oleh restart, jadi penggantian berhasil tanpa langkah manual; D37 + D38 bekerja bersama).
+
+- Tanpa berkas log: setelah merekam, `apo-trace.log` tidak ada, `audiodg.exe` memuat `MicStudioApo.dll`. Build rilis tidak menulis apa pun.
+- `New-Item` berkas kosong (PowerShell admin): ACL diwarisi dari `guard`: `SYSTEM (I)(F)`, `Administrators (I)(F)`, `LOCAL SERVICE (I)(M)`, `Users (I)(RX)`. Setelah Voice Recorder dibuka ulang dan merekam, log terisi oleh audiodg (pid sama dengan `tasklist`): `IsInput/OutputFormatSupported` float32 mono 48 kHz `hr=0`, `LockForProcess S_OK ch=1 rate=48000 rust=aktif`, `UnlockForProcess`.
+- `Remove-Item` mematikan lagi.
+
+Kesimpulan: D39 terbukti di VM.
+
+## Gagal di tengah dan pemulihan tanpa headset (Lapisan 2 nomor 3 dan 6, 2026-12-01)
+
+Build 1fc26c7 (exe dan DLL). Otomatis lewat `vmrun` dari host: setiap skenario dimulai dengan revert ke snapshot **Clean**, lalu skrip di VM merekam kondisi sebelum dan sesudah (ekspor `MMDevices\Audio\Capture`, `AudioEngine\AudioProcessingObjects`, `reg query` `Classes\CLSID\{c064b6b4-…}`, daftar berkas `ProgramData\MicStudio` dan `Program Files\MicStudio`) dan membandingkan hash-nya. **Headset tidak tersambung ke VM.** UAC aktif (`EnableLUA=1`, `ConsentPromptBehaviorAdmin=5`).
+
+| Skenario | Hasil | Registry (3 ekspor) | Berkas |
+| --- | --- | --- | --- |
+| B: `--install` elevated, DLL tidak ada di samping exe | `gagal: DLL APO tidak ada …`, exit 1 | identik | identik (tidak ada folder dibuat) |
+| A: `--install` tanpa admin (token Basic User, `isAdmin=False`) | `gagal: C:\Program Files\MicStudio: Access is denied. (0x80070005)`, exit 1 | identik | identik |
+| R: `--restore-last-good` elevated, tanpa `last-good.mss` | `gagal: cadangan "last-good.mss" tidak ditemukan`, exit 1 | identik | **berbeda**: `ProgramData\MicStudio\backups` dan `guard` (kosong) dibuat |
+| (tidak sengaja) `--install` elevated, mic Cloud III tidak ada | `DLL disalin …` lalu `gagal: mic HyperX Cloud III tidak ditemukan`, exit 1 | identik | **berbeda**: DLL tertinggal di `Program Files\MicStudio`, `ProgramData\MicStudio\backups` dan `guard` dibuat |
+
+Temuan:
+
+- Registry tidak pernah berubah pada kegagalan apa pun di atas.
+- **Sisa berkas saat gagal sebelum pemeriksaan endpoint.** `cli::install` menjalankan `deploy_dll` dan `secure_dir::prepare` sebelum `install::install` memeriksa endpoint, jadi kegagalan "mic tidak ditemukan" meninggalkan DLL di Program Files (izin aman, tidak terdaftar, tidak dimuat) dan folder data kosong. `--restore-last-good` juga membuat folder data kosong lewat `secure_dir::prepare`. Tidak berbahaya (tidak ada registrasi, ACL sesuai rancangan), tetapi melanggar harapan "gagal tanpa mengubah apa pun". Diperbaiki di D40 (lihat di bawah).
+- Cara menjalankan tanpa admin dari `vmrun` (yang selalu elevated, High, session 0): scheduled task S4U `RunLevel Limited` untuk akun admin **tetap** memberi token admin; task S4U untuk akun standar baru tidak berjalan sama sekali; `runas /trustlevel:0x20000` (Basic User) berhasil dan tanpa password.
+- Argumen `vmrun runProgramInGuest` yang memuat tanda kutip rusak di jalan; kirim skrip `.ps1` lalu jalankan dengan `-File`.
+
+### Uji ulang setelah D40 (2026-12-01)
+
+Exe baru (pemeriksaan awal sebelum penyalinan DLL; `--restore-last-good` tidak membuat folder data), DLL sama (1fc26c7), tanpa headset, dari snapshot Clean:
+
+| Skenario | Hasil | Registry (3 ekspor) | Berkas |
+| --- | --- | --- | --- |
+| N: `--install` elevated, DLL ada, mic tidak ada | `gagal: mic HyperX Cloud III tidak ditemukan`, exit 1 | identik | identik (`Program Files\MicStudio` dan `ProgramData\MicStudio` tidak ada) |
+| R: `--restore-last-good` tanpa cadangan | `gagal: cadangan "last-good.mss" tidak ditemukan (C:\ProgramData\MicStudio belum ada)`, exit 1 | identik | identik |
+
+Catatan: satu percobaan N pertama gagal di skrip host karena VMware Tools tidak aktif dalam 4 menit setelah revert (sebelumnya selalu < 1 menit); VM kemudian mati. Percobaan ulang normal. Penyebab tidak diketahui.
+
+Akibat D40, `--install` tanpa admin (A) dan tanpa DLL (B) kini gagal di pemeriksaan mic bila headset tidak ada, sehingga hasil A/B di atas (exe lama) tidak lagi mewakili urutan baru. Diulang dengan headset di bawah.
+
+## Lapisan 2 nomor 3 dengan headset (2026-12-01)
+
+Exe dengan D40 (92b8ffc), DLL 1fc26c7. Revert ke Clean, headset Cloud III dipindah ke VM, lalu B, A, C berurutan dalam satu boot (A dan B tidak mengubah apa pun, dibuktikan per langkah). `--status` awal: Cloud III terlihat di endpoint `{57fa6f1c-…}`.
+
+| Skenario | Hasil | Registry | Berkas |
+| --- | --- | --- | --- |
+| B: DLL tidak ada di samping exe | `gagal: DLL APO tidak ada …`, exit 1 | identik dengan awal | identik |
+| A: tanpa admin (`runas /trustlevel:0x20000`, `isAdmin=False`) | `gagal: C:\Program Files\MicStudio: Access is denied`, exit 1 | identik | identik |
+| C: key `AudioProcessingObjects\{CLSID}` dibuat lebih dulu dengan ACE tolak `SetValue` untuk Administrators | `DLL disalin …`, lalu `gagal: langkah registrasi COM gagal (Access is denied); rollback berhasil`, exit 1 | `MMDevices\Audio\Capture` (termasuk `FxProperties`) **identik**; key `Classes\CLSID\{…}` tidak ada; key yang ditanam **ikut dihapus** rollback | `install.json` dan `active.json` tidak ada; tersisa `Program Files\MicStudio\MicStudioApo.dll` dan `ProgramData\MicStudio\backups\pre-install.mss` |
+
+Setelah C: ACE tolak dan key dihapus (key sudah tidak ada), `--uninstall` (exit 0, tidak ada yang perlu dibersihkan), `--status`: kedua mic tanpa nilai efek, `Health check: [NotInstalled]`, `Izin DLL: aman`. Dibanding kondisi awal: ketiga ekspor registry **identik**; berkas berbeda hanya pada DLL di Program Files (sesuai D37: `--uninstall` tidak menghapus DLL) dan `pre-install.mss` (sesuai rancangan: cadangan disimpan, pelepas tidak pernah menulis dari snapshot dan hanya memakainya untuk mengetahui endpoint; lihat `install::tests::install_then_uninstall_restores_registry_exactly`).
+
+Kesimpulan: Lapisan 2 nomor 3 **lolos** untuk tiga skenario. Catatan: rollback menghapus key `AudioProcessingObjects\{CLSID}` yang sudah ada sebelum pemasangan (ACE tolak hanya untuk `SetValue`, bukan hapus). Karena key itu memakai CLSID Mic Studio, ini diterima.
+
+## Penanda inisialisasi di audiodg (Lapisan 2 nomor 5, 2026-12-01)
+
+Paket **debug** (D41): `MicStudio.exe` debug, `MicStudioApo-debug.dll` (CLSID debug, log trace selalu aktif), `mic_hold.exe`. Dari snapshot Clean, headset Cloud III di VM, `--install --endpoint {57fa6f1c-…} --restart-audio`. Mic dibuka dengan `mic_hold` (WASAPI shared) lewat `vmrun` (session 0); log trace menunjukkan `LockForProcess ... rust=aktif` dan `UnlockForProcess` dari proses itu.
+
+| Langkah | `apo-guard.json` | Pengamatan |
+| --- | --- | --- |
+| Satu stream dibuka lalu ditutup | `pending` 0 | `audiodg` sama |
+| 5 stream bersamaan (saat terbuka) | `pending` 1, `disabled` false | satu proses audiodg, dihitung sekali (D30) |
+| 5 stream ditutup | `pending` 0, `disabled` false | kelima `mic_hold` exit 0 |
+| Pemicu `guard\debug-crash-on-open`, buka mic ke-1, 2, 3 | `pending` 1, 2, 3 | tiap kali audiodg berhenti, `mic_hold` gagal; Application log: 3 event 1000 `AUDIODG.EXE`, modul `MicStudioApo-debug.dll`, kode `0xc0000409` (abort) |
+| Buka mic ke-4, 5, 6 (pemicu masih ada) | `pending` 3, **`disabled` true** | **tanpa crash**, audiodg baru stabil, `mic_hold` membaca audio normal (APO bypass); `--status`: `APO dinonaktifkan otomatis: true` |
+| Hapus pemicu, `--repair` | `pending` 0, `disabled` false | buka mic: exit 0, `tasklist /m`: audiodg memuat `MicStudioApo-debug.dll`; `--status`: `false` |
+| **D30**: `mic_hold` terbuka (`pending` 1), lalu `shutdown /r` | setelah restart, sebelum mic dibuka: **`pending` 1** | restart Windows dengan mic terbuka **dihitung sebagai satu crash** (UnlockForProcess tidak dipanggil) |
+| `--uninstall --restart-audio` | (folder `guard` dihapus) | `--status`: `NotInstalled`, tanpa nilai efek |
+
+Kesimpulan: penanda inisialisasi bekerja di `audiodg.exe` sesuai rancangan: crash berulang mematikan efek tanpa memutus audio, banyak stream bersamaan tidak dianggap crash, `--repair` memulihkan. Pertanyaan D30 terjawab: restart/shutdown saat mic sedang dipakai dihitung crash, jadi tiga kali berturut-turut (tanpa satu pun penutupan stream yang bersih di antaranya) akan menonaktifkan efek. Butuh keputusan pemilik repo (DECISIONS P8).
+
+Catatan: percobaan pertama berhenti di skrip uji (exit code `Start-Process` tidak terbaca), bukan di Mic Studio; diulang dari Clean.
+
+## Empat uji singkat dengan headset (2026-12-01)
+
+Paket **rilis** (`MicStudio.exe`, `MicStudioApo.dll`, `mic_hold.exe` dengan level RMS per detik dan hitungan paket SILENT). Dari snapshot Clean, headset Cloud III di VM, `--install --endpoint {57fa6f1c-…} --restart-audio`. Mic dibuka dengan `mic_hold` lewat `vmrun`. VM 2 core. Selama uji, pemilik repo bersuara atau memutar musik di dekat mic.
+
+### Mic sunyi: izin mic per aplikasi desktop
+
+Semua tangkapan awal bernilai −inf dBFS, baik sebelum maupun sesudah pemasangan, di session 0 maupun desktop pengguna (scheduled task interaktif, token Limited). Hampir semua paket (sekitar 100 per detik) bertanda `AUDCLNT_BUFFERFLAGS_SILENT`. Izin privasi global dan `NonPackaged` bernilai Allow, endpoint tidak di-mute, volume 100%, dan Voice Recorder di VM merekam normal dari Cloud III (perangkat default). Penyebabnya: Windows 11 versi ini membuat entri per aplikasi `ConsentStore\microphone\NonPackaged\C:#Users#Public#ms#mic_hold.exe` tanpa nilai (aplikasi paket lain bernilai `Prompt`). Selama izin per aplikasi belum diberikan, Windows mengirim paket diam tanpa error. Setelah entri itu diberi `Allow` (hanya di VM), level normal.
+
+Akibat untuk produk: APO tidak terpengaruh, karena berjalan di `audiodg.exe`. Aplikasi tray yang membuka mic sendiri (meter level, uji suara) akan membaca sunyi sampai pengguna memberi izin. UI harus mendeteksi paket SILENT yang terus-menerus dan memberi tahu pengguna, bukan menampilkan meter kosong.
+
+### CPU dan saklar efek
+
+Diukur setelah `Restart-Service Audiosrv` (lihat aliran macet di bawah). `TotalProcessorTime` `audiodg.exe` selama 30 detik saat satu stream terbuka.
+
+| Kondisi | CPU audiodg (satu core) | Level `mic_hold` |
+| --- | --- | --- |
+| APO, efek mati (`effects_enabled` false) | 3,12% | sekitar −48 dBFS |
+| APO, rantai penuh profil Hemat | 3,23% | −50 sampai −150 dBFS (NS dan gate bekerja; −150 saat gate menutup) |
+| Tanpa APO (setelah pelepasan) | **tidak valid** | aliran macet setelah 3,3 detik |
+
+Selisih rantai penuh terhadap efek mati sekitar 0,1% satu core. Angka ini angka **VM** (2 core, VMware), bukan angka laptop. Pembanding tanpa APO belum ada: pengukuran sebelum pemasangan juga terganggu aliran macet dan sinyal sunyi. Angka final tetap dari Lapisan 3.
+
+Saklar efek saat stream berjalan (`active.json` diganti, D34): efek mati sekitar −50 dBFS, gain +12 dB aktif −42 sampai −34 dBFS, mati lagi −51 dBFS. Perubahan terlihat dalam selang satu detik pengukuran, tanpa membuka ulang stream. Guard `pending` 0, tanpa crash.
+
+### Cabut-colok USB
+
+Mic dibuka 150 detik (gain +12 dB aktif), lalu pemilik repo memilih **VM → Removable Devices → HyperX Cloud III → Disconnect**, menunggu sekitar 10 detik, lalu **Connect**.
+
+- Stream yang terbuka berhenti dengan `AUDCLNT_E_DEVICE_INVALIDATED` (0x88890004), reaksi normal Windows.
+- `audiodg.exe` tetap proses yang sama, tanpa event crash, `apo-guard.json` kembali `pending` 0 (penutupan bersih).
+- Setelah sambung ulang: ID endpoint sama, nilai EFX `,7` dan daftar mode utuh, `APO dinonaktifkan otomatis: false`. Stream baru membaca audio normal (sekitar −40 dBFS) dan `tasklist /m` menunjukkan `audiodg.exe` memuat `MicStudioApo.dll`.
+
+Catatan: `pnputil /restart-device` pada perangkat USB HyperX saat stream terbuka tidak menggantikan cabut-colok: Windows menjawab "System reboot is needed" dan perangkat tidak di-restart.
+
+### `--restart-audio` dengan layanan dependen aktif
+
+Dependen `Audiosrv` di VM: `AarSvc` dan instance per pengguna `AarSvc_47b42`. `AarSvc_47b42` dijalankan lebih dulu (`AarSvc` induk tidak bisa dijalankan langsung, wajar untuk templat layanan per pengguna). `--uninstall --restart-audio`: exit 0, laporan `registry_restored: true`, `com_unregistered: true`, berkas data dihapus, "Layanan audio sudah berjalan kembali". Sesudahnya `AudioEndpointBuilder`, `Audiosrv`, dan `AarSvc_47b42` berjalan. `--status`: `NotInstalled`, tanpa nilai efek. Tanpa event crash `audiodg` sepanjang uji.
+
+### Temuan terbuka: aliran Cloud III macet
+
+Aliran capture Cloud III beberapa kali berhenti di tengah stream tanpa error ke aplikasi:
+- tiga kali di awal (7,3 s, 3,6 s, dan 1,4 s) setelah `--install --restart-audio`;
+- satu kali dengan rantai penuh di detik ke-26. Sesudahnya stream baru tidak menerima frame sama sekali (LockForProcess S_OK, nol frame), padahal mic virtual VMware di `audiodg.exe` yang sama tetap mengalir dan CPU `audiodg` diam. Pulih setelah `Restart-Service Audiosrv`.
+- satu kali **tanpa APO** (setelah pelepasan dan restart audio, DLL tidak termuat): macet setelah 3,3 detik.
+
+Banyak stream lain normal, termasuk tiga stream 15 detik berturut-turut, stream 50 detik efek mati dan rantai penuh, dan stream 40 detik untuk ukur CPU. Karena macet juga terjadi tanpa APO, dugaan terkuat adalah passthrough USB VMware atau audio di VM 2 core, bukan APO. Belum terbukti. Perlu dipantau di soak test (Lapisan 2 nomor 4) dan di Lapisan 3 (host tanpa VM).
+
+## Folder pengguna D42 (2026-12-01, build rilis e8a9e46)
+
+Paket rilis (`MicStudio.exe`, `MicStudioApo.dll`) dari snapshot bersih, headset Cloud III tersambung ke VM. Aksi "pengguna" dijalankan sebagai BINTANGH tanpa hak admin (`runas /trustlevel:0x20000`, `IsInRole(Administrator)` = false).
+
+**Validasi SID sebelum apa pun berubah.** `--install --user-sid` dengan `S-1-5-32-544`, `S-1-5-18`, `S-1-5-21-1)(A;;FA;;;WD)` (sisipan SDDL), dan `S-1-5-21-1-2-3-999999` (akun tidak ada): semuanya exit 1, folder `ProgramData\MicStudio` tidak dibuat, `FxProperties` identik dengan sebelumnya.
+
+**Pemasangan.** Tanpa `--user-sid`, pemasang memakai akun token: "Setelan bisa diubah tanpa admin oleh BINTANGH-VM\BINTANGH (…-1001)". Folder `user` milik `BUILTIN\Administrators`; `icacls`: SYSTEM (OI)(CI)(F), Administrators (OI)(CI)(F), LOCAL SERVICE (OI)(CI)(RX), BINTANGH `(RX,WD)` pada folder dan `(OI)(IO)(M)` untuk berkas. `active.json` mewarisi `(I)(M)` untuk BINTANGH. `active.json` lama di folder data tidak ada; health check `[]`.
+
+**Serangan pengguna tanpa admin, semua ditolak:** membuat subfolder, junction `mklink /J`, mengganti nama folder `user`, menulis ke folder data, menulis `install.json`, menulis ke `guard`, mengubah ACL folder `user`. Isi `user` tetap hanya `active.json`.
+
+**Audio (APO di `audiodg.exe`, `mic_hold`, rata-rata RMS per jendela detik):**
+
+| Uji | Sebelum | Sesudah | Arti |
+| --- | --- | --- | --- |
+| Pengguna menulis +12 dB (temp lalu rename) saat stream berjalan | −53,5 dBFS (efek mati) | −40,8 dBFS | Setelan pengguna diterapkan langsung |
+| Kontrol: pengguna menulis −24 dB | −50,3 | −72,4 | Sasaran −24 dB jelas terdengar bila diterapkan |
+| Pengguna mengganti `active.json` dengan **hardlink** ke berkas miliknya berisi −24 dB | −49,1 | −49,4 | Hardlink ditolak (efek mati), bukan −24 dB |
+| Admin mengganti `active.json` dengan **symlink** ke berkas berisi −24 dB | −49,6 | −49,8 | Symlink ditolak (efek mati), bukan −24 dB |
+
+Per detik, kedua uji link datar dalam ±0,6 dB selama 22 detik. Percobaan pertama memakai sasaran +12 dB; hasilnya tidak bisa disimpulkan karena suara ruangan naik sampai −23 dBFS di tengah rekaman. Karena itu uji diulang dengan sasaran −24 dB dan kontrol positif.
+
+**Pemasangan ulang di atas link.** Setelah hardlink ditanam (`fsutil hardlink list` = 2 nama), `--install` exit 0. Isi berkas sasaran milik pengguna tetap utuh (hash sama), `active.json` kembali menjadi berkas tersendiri (1 nama), efek mati. Setelah symlink, `--install` mengganti tautannya (LinkType kosong), dan sasarannya juga utuh.
+
+**Ganti akun.** `--install --user-sid` untuk akun lain `msd42test` (…-1002) berhasil; BINTANGH tidak bisa lagi menulis (`.active.json.new` ditolak). Setelah `--install` tanpa opsi, BINTANGH bisa menulis lagi.
+
+**Pelepasan.** `--uninstall --restart-audio` exit 0, folder `user` hilang (tersisa `backups`, sesuai rancangan), ekspor `FxProperties` akhir identik dengan awal. Crash `audiodg` 0 sepanjang uji, guard `pending` 0, `disabled` false.
+
+Belum: memeriksa bahwa akun SID sedang login (DECISIONS D42), symlink yang dibuat pengguna sendiri (butuh Developer Mode; di sini dibuat admin), dan aplikasi tray yang menulis berkas ini.
+
+### Catatan lingkungan VM
+
+- **Sesi terkunci = mic sunyi.** Setelah VM tidur lalu bangun, Windows di VM kembali ke layar login. Selama terkunci, semua stream capture (Cloud III maupun mic virtual VMware) hanya menerima paket `AUDCLNT_BUFFERFLAGS_SILENT`, padahal endpoint tidak mute dan izin mic Allow. Setelah login, audio normal kembali. Untuk diagnosis, `vmrun captureScreen` menunjukkan layar guest walau konsol VMware hitam.
+- **Jendela VMware ditutup = VM ter-suspend**, lalu headset USB tidak tersambung lagi setelah resume (endpoint absen, `mic_hold` 0x88890004). Headset harus disambungkan ulang lewat VM → Removable Devices.
+- **`vmrun start ... gui`** membuat proses VMware mewarisi pipa keluaran, dan PowerShell menunggu selamanya. Jalankan lewat `cmd /c "... >NUL 2>&1"`.
+
+## Jendela Mic Studio menulis setelan (D44, 2026-12-01)
+
+Paket rilis dari snapshot bersih, Cloud III di VM. `MicStudio.exe --install --restart-audio` (admin, SID bawaan BINTANGH), lalu `MicStudioUi.exe` dijalankan di sesi interaktif dengan token terbatas (`runas /trustlevel:0x20000`, pemilik proses BINTANGH). Klik mouse dari host tidak sampai ke dalam VM (VMware mengabaikan input sintetis), jadi jendela dikendalikan dari dalam VM lewat **UI Automation**. Jalurnya sama dengan pembaca layar; untuk itu tombol, tab, item preset, saklar efek, dan tombol profil diberi `accessible-action-default`.
+
+| Langkah lewat jendela | `active.json` | Level mic |
+| --- | --- | --- |
+| Jendela dibuka | tidak berubah (pemilik Administrators, waktu ubah sama); tampil Flat, efek mati, status hijau "Tersambung" | −56 dBFS |
+| Pindah ke layar Noise dan Gate | tidak berubah | – |
+| Slider gate ke 0 dB (efek masih mati) | ditulis sekitar 0,3 s kemudian: `gate=true/0`, **pemilik BINTANGH** | −56 dBFS (efek mati) |
+| Saklar Efek → aktif | `effects_enabled=true` | **−136 dBFS** (gate menutup penuh) |
+| Saklar Efek → mati | `effects_enabled=false` | −56 dBFS |
+| Hak dipindah ke akun lain (`--install --user-sid`), lalu pilih preset Siaran | tidak berubah (tetap Voice Boost, pemilik Administrators) | – |
+| Hak dikembalikan (`--install`), lalu saklar efek | ditulis lagi (preset Siaran dari memori, pemilik BINTANGH) | – |
+
+Saat ditolak, bilah status kuning menulis "Akun Windows ini tidak diizinkan mengubah setelan. Pasang ulang Mic Studio dari akun ini." Hanya `active.json` yang ada di folder `user`, tanpa berkas sementara yang tertinggal. Pelepasan: exit 0, folder `user` hilang, `FxProperties` identik dengan awal, crash `audiodg` 0.
+
+Temuan (dicatat di D44): selama penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan (misalnya Siaran dan "Efek aktif"), sedangkan APO masih memakai setelan lama; peringatan hanya ada di bilah status.

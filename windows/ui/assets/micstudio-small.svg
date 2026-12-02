@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <!-- Varian 16-32 px: tanpa bar EQ dan garis lebih tebal agar tetap terbaca. -->
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#1d1f24"/>
+  <rect x="84" y="24" width="88" height="132" rx="44" fill="#4cc2b0"/>
+  <rect x="118" y="62" width="20" height="56" rx="10" fill="#1d1f24"/>
+  <path d="M 52 116 A 76 76 0 0 0 204 116" fill="none" stroke="#4cc2b0" stroke-width="24" stroke-linecap="round"/>
+  <path d="M 128 196 L 128 226" fill="none" stroke="#4cc2b0" stroke-width="24" stroke-linecap="round"/>
+</svg>

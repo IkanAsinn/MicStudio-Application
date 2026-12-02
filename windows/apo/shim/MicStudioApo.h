@@ -27,13 +27,30 @@
 extern LONG g_objects;
 extern LONG g_locks;
 
+// Log diagnosis `<ProgramData>\MicStudio\guard\apo-trace.log` (DECISIONS D32):
+// satu baris per panggilan Windows ke APO (bukan thread audio), tanpa data
+// audio, maksimal 64 KiB. Gagal menulis diabaikan. Build rilis hanya menulis
+// bila berkas sudah ada (D39); build debug selalu. BELUM DIUJI DI WINDOWS.
+void ApoTrace(const char* fmt, ...);
+
 class CMicStudioApo
     : public CBaseAudioProcessingObject,
       public IAudioSystemEffects2 {
 public:
-    CMicStudioApo();
+    // `outer` = IUnknown pengendali bila audiodg meminta agregasi COM, atau
+    // null. Uji VM: audiodg SELALU membuat APO lewat agregasi (log
+    // "CreateInstance CLASS_E_NOAGGREGATION"), seperti APO berbasis ATL
+    // (SwapAPO memakai CComCoClass yang mendukung agregasi).
+    // https://learn.microsoft.com/windows/win32/com/aggregation
+    explicit CMicStudioApo(IUnknown* outer);
     virtual ~CMicStudioApo();
 
+    // IUnknown non-delegasi: milik pembuat objek (factory, atau objek luar
+    // saat agregasi). Hitungan referensi objek ini ada di sini.
+    IUnknown* NonDelegatingUnknown() { return &m_inner; }
+
+    // IUnknown yang diwarisi antarmuka APO: selalu diteruskan ke m_outer
+    // (objek luar saat agregasi, atau m_inner bila tidak).
     // IUnknown
     STDMETHOD_(ULONG, AddRef)() override;
     STDMETHOD_(ULONG, Release)() override;
@@ -44,6 +61,9 @@ public:
     STDMETHOD(IsInputFormatSupported)(IAudioMediaType* pOppositeFormat,
                                       IAudioMediaType* pRequestedInputFormat,
                                       IAudioMediaType** ppSupportedInputFormat) override;
+    STDMETHOD(IsOutputFormatSupported)(IAudioMediaType* pOppositeFormat,
+                                       IAudioMediaType* pRequestedOutputFormat,
+                                       IAudioMediaType** ppSupportedOutputFormat) override;
 
     // IAudioProcessingObjectConfiguration
     STDMETHOD(LockForProcess)(UINT32 u32NumInputConnections,
@@ -70,6 +90,14 @@ public:
     static const CRegAPOProperties<1> sm_RegProperties;
 
 private:
+    struct InnerUnknown : public IUnknown {
+        CMicStudioApo* self = nullptr;
+        STDMETHOD(QueryInterface)(REFIID riid, void** ppv) override;
+        STDMETHOD_(ULONG, AddRef)() override;
+        STDMETHOD_(ULONG, Release)() override;
+    };
+    InnerUnknown m_inner;
+    IUnknown* m_outer = nullptr;
     LONG m_refCount = 1;
     MsApo* m_rust = nullptr;  // null = salin apa adanya
     UINT32 m_channels = 0;

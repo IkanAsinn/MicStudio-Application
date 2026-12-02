@@ -6,21 +6,35 @@ Status jujur per gerbang pengujian di `docs/PLAN.md` (bagian Testing). Tiga kate
 - **Ditulis, belum diuji**: kode ada, belum dijalankan di lingkungan yang dimaksud. Semua kode khusus Windows ada di sini: **belum diuji di Windows**.
 - **Belum dikerjakan**.
 
-Terakhir diperbarui: 2026-11-30.
+Terakhir diperbarui: 2026-12-01.
 
 ## Gerbang sebelum menyentuh laptop
 
 | Gerbang (PLAN.md) | Status | Bukti / keterangan |
 | --- | --- | --- |
-| Semua test, fuzz, dan benchmark deadline hijau di cloud dan CI | **Terverifikasi (Lapisan 0)** | `cargo test --workspace` (156 tes) lolos di Linux dan di CI `windows-latest`; `cargo test --workspace --release`; clippy `-D warnings`; `cargo fmt --check`; miri (`cargo +nightly miri test -p dsp-core --no-default-features --lib exchange`); cargo-fuzz `preset_parse` 2,54 jt run, `settings_parse` 1,81 jt, `backup_container` 2,64 jt (dengan segel ulang checksum sehingga parser entri dan validasi isi ikut di-fuzz; versi sebelumnya praktis berhenti di checksum), `snapshot_items` 2,68 jt, tanpa crash; korpus awal `cargo run -p preset --example fuzz_seeds -- fuzz/seeds` dan `cargo run -p backup --example fuzz_seeds -- fuzz/seeds`; `cargo bench -p dsp-core --bench deadline`. CI: job `linux`, `miri`, `fuzz`, `windows` di `.github/workflows/ci.yml`. |
+| Semua test, fuzz, dan benchmark deadline hijau di cloud dan CI | **Terverifikasi (Lapisan 0)** | `cargo test --workspace` (165 tes) lolos di Linux dan di CI `windows-latest`; `cargo test --workspace --release`; clippy `-D warnings`; `cargo fmt --check`; miri (`cargo +nightly miri test -p dsp-core --no-default-features --lib exchange`); cargo-fuzz `preset_parse` 2,54 jt run, `settings_parse` 1,81 jt, `backup_container` 2,64 jt (dengan segel ulang checksum sehingga parser entri dan validasi isi ikut di-fuzz; versi sebelumnya praktis berhenti di checksum), `snapshot_items` 2,68 jt, tanpa crash; korpus awal `cargo run -p preset --example fuzz_seeds -- fuzz/seeds` dan `cargo run -p backup --example fuzz_seeds -- fuzz/seeds`; `cargo bench -p dsp-core --bench deadline`. CI: job `linux`, `miri`, `fuzz`, `windows` di `.github/workflows/ci.yml`. |
 | Harness lolos di runner Windows untuk semua format dan siklus | **Belum** | Yang ada: harness tiruan `crates/harness-stub` (158 skenario lewat C ABI Rust, lolos di Linux dan di runner Windows lewat `cargo test`). Harness yang memuat **DLL COM sungguhan** belum ditulis; shim C++ belum pernah dijalankan. |
-| Installer dan uninstaller lolos uji registry sebelum-sesudah | **Sebagian: logika terverifikasi dengan registry palsu; registry sungguhan belum** | `install::tests::install_then_uninstall_restores_registry_exactly`, `failure_mid_install_rolls_back`, `uninstall_without_install_is_noop`, `foreign_effect_is_never_overwritten`, `exactly_one_endpoint` (Linux + Windows CI, platform palsu). Implementasi registry/COM nyata (`windows/app/src/win/platform.rs`) belum diuji di Windows. |
-| Soak 8 jam dan uji cabut-colok lolos di lingkungan terisolasi | **Belum** (tidak bisa di cloud) | Butuh Windows asli + Cloud III. `win/notify.rs` (IMMNotificationClient) ditulis, belum diuji di Windows. |
-| Fail-open, penanda inisialisasi, dan saklar Efek Aktif/Mati sudah ada dan teruji | **Logika terverifikasi; di audiodg belum** | Fail-open: `ffi::tests::missing_or_bad_config_is_bypass`, harness `konfigurasi rusak: *` (25 kasus), `chain::tests::nan_and_inf_input_never_leak`. Penanda (dihitung per proses `audiodg.exe`, banyak stream bersamaan tidak dianggap crash; D30): `init_guard::tests::*` (7), `ffi::tests::open_uses_dir_and_guard`. Saklar: tes bypass bit-exact di `dsp-core` dan `golden_sweep_bypass_is_identity`, harness "saklar efek + preset berganti". Perilaku di dalam `audiodg.exe` belum diuji. |
+| Installer dan uninstaller lolos uji registry sebelum-sesudah | **Terverifikasi di VM (satu mesin, Windows 11 + Secure Boot, Cloud III)** | `install::tests::install_then_uninstall_restores_registry_exactly`, `failure_mid_install_rolls_back`, `uninstall_without_install_is_noop`, `foreign_effect_is_never_overwritten`, `exactly_one_endpoint` (Linux + Windows CI, platform palsu). Implementasi registry/COM nyata (`windows/app/src/win/platform.rs`): `--install`, `--status`, `--uninstall` berjalan di VM dan APO termuat (lihat Riset Fase 4). Dari snapshot bersih (2026-11-30, build 757bdf1): ekspor `MMDevices\Audio\Capture`, `AudioEngine\AudioProcessingObjects`, dan `Classes\CLSID\{c064b6b4-…}` sesudah `--uninstall` identik byte per byte dengan sebelum `--install`; render hanya berbeda pada `Properties` `{1e94c58f-…},2` yang juga berubah tanpa Mic Studio (`docs/research/fase4/micstudio-apo-vm.md`). Setelah pelepasan, folder `guard` hilang dan suara normal. Belum: mesin lain dan Cloud III fisik tanpa VM. |
+| Soak 8 jam dan uji cabut-colok lolos di lingkungan terisolasi | **Cabut-colok tunggal lolos di VM (2026-12-01); soak 8 jam belum** | Cabut-colok lewat VMware saat mic terbuka: audiodg tidak crash, guard `pending` 0, endpoint dan registrasi utuh, APO termuat lagi dan audio normal (`docs/research/fase4/micstudio-apo-vm.md`, "Empat uji singkat"). Temuan terbuka: aliran Cloud III sesekali macet di VM, juga tanpa APO. `win/notify.rs` (IMMNotificationClient) ditulis, belum diuji di Windows. |
+| Fail-open, penanda inisialisasi, dan saklar Efek Aktif/Mati sudah ada dan teruji | **Logika terverifikasi; penanda terbukti di audiodg (VM, build debug); saklar terbukti di audiodg (VM, build rilis, 2026-12-01)** | Saklar saat stream berjalan: efek mati −50 dBFS, +12 dB aktif sekitar −40 dBFS, mati lagi −51 dBFS (`mic_hold`, "Empat uji singkat"). Penanda di `audiodg.exe` (2026-12-01, D41, `docs/research/fase4/micstudio-apo-vm.md`): 3 crash nyata lalu bypass tanpa crash dengan audio tetap lewat, 5 stream bersamaan tidak menonaktifkan, `--repair` memulihkan; restart dengan mic terbuka dihitung crash (DECISIONS P8). Fail-open: `ffi::tests::missing_or_bad_config_is_bypass`, harness `konfigurasi rusak: *` (25 kasus), `chain::tests::nan_and_inf_input_never_leak`. Penanda (dihitung per proses `audiodg.exe`, banyak stream bersamaan tidak dianggap crash; D30): `init_guard::tests::*` (7), `ffi::tests::open_uses_dir_and_guard`. Saklar: tes bypass bit-exact di `dsp-core` dan `golden_sweep_bypass_is_identity`, harness "saklar efek + preset berganti". |
 
 ## Riset Fase 4 (VM)
 
-`docs/research/fase4/equalizer-apo-vm.md`: APO pihak ketiga (Equalizer APO 1.4.2) memproses mic Cloud III di VM dengan Secure Boot aktif dan tanpa test-signing, lewat SFX `,5`; berlaku di Voice Recorder dan WebRTC (Edge). Administrators cukup `SetValue` pada `FxProperties`; Users juga bisa menulis. Equalizer APO juga mendaftar di `AudioEngine\AudioProcessingObjects`; pemasang Mic Studio kini meniru itu (D29). Discord/Teams/Zoom dan APO Mic Studio sendiri belum diuji.
+`docs/research/fase4/equalizer-apo-vm.md`: APO pihak ketiga (Equalizer APO 1.4.2) memproses mic Cloud III di VM dengan Secure Boot aktif dan tanpa test-signing, lewat SFX `,5`; berlaku di Voice Recorder dan WebRTC (Edge). Administrators cukup `SetValue` pada `FxProperties`; Users juga bisa menulis. Equalizer APO juga mendaftar di `AudioEngine\AudioProcessingObjects`; pemasang Mic Studio kini meniru itu (D29). Discord/Teams/Zoom belum diuji.
+
+**APO Mic Studio sendiri memproses mic Cloud III di VM** (2026-11-30, `docs/research/fase4/micstudio-apo-vm.md`): setelah dua perbaikan shim (agregasi COM, D33; `Initialize` tanpa kelas basis), `apo-trace.log` (D32) menunjukkan `CreateInstance` → `Initialize` (endpoint sama dengan `install.json`) → format float32 mono 48 kHz → `LockForProcess ... rust=aktif`; Audio enhancements tetap di Device Default Effects; `gain_db` -20/+20 di `active.json` terdengar berubah di Voice Recorder (penilaian telinga pemilik repo); `apo-guard.json` ditulis audiodg (`pending` 0, `disabled` false). Edge awalnya tidak terpengaruh (mode RAW melewati SFX); setelah CLSID dipindah tangan ke EFX `,7` dengan daftar mode `{d3993a3f-…},7`, gain berlaku di Edge dan Voice Recorder (D35). Pemasang EFX dari snapshot bersih lolos: registry sesudah pelepasan identik dengan sebelum pemasangan, E4 (beberapa aplikasi, restart Audiosrv) tidak memicu `disabled`, `apo-trace.log` tanpa kegagalan. Edge dengan AGC/NS/AEC browser aktif: gain berlaku dan berubah langsung (setelah stream dibangun ulang dengan restart Audiosrv; stream yang terbuka sebelum pemasangan tidak mendapat efek). Discord (pengaturan default): gain berlaku. Teams dan Zoom tidak diuji atas keputusan pemilik repo (belum terverifikasi).
+
+**Folder pengguna D42 terbukti di VM** (2026-12-01, build rilis, `docs/research/fase4/micstudio-apo-vm.md`, "Folder pengguna D42"):
+- SID buruk ditolak sebelum apa pun berubah.
+- DACL folder `user` sesuai rancangan.
+- Pengguna tanpa admin bisa menulis `active.json`, dan APO menerapkannya saat stream berjalan (+12 dB: −53,5 → −40,8 dBFS; −24 dB: −50,3 → −72,4 dBFS).
+- Hardlink dan symlink ke berkas −24 dB diabaikan APO: level tetap sekitar −49 dBFS.
+- Pemasangan ulang mengganti link tanpa menyentuh targetnya.
+- Serangan pengguna (subfolder, junction, rename, folder data, `install.json`, `guard`, ACL) semuanya ditolak.
+- Ganti akun mencabut hak akun lama.
+- Pelepasan mengembalikan `FxProperties` identik; crash 0.
+
+Tes Rust: `fsio::tests::nofollow_*`, `write_new_then_rename_*`, `ffi::tests::active_only_from_user_dir_and_never_hardlink`, `install::tests::repair_never_follows_planted_links_in_user_dir`, `user_sid::tests::*`. Belum: memeriksa bahwa akun sedang login, dan aplikasi tray yang menulis berkas ini.
 
 ## Lapisan pengujian
 
@@ -28,7 +42,7 @@ Terakhir diperbarui: 2026-11-30.
 | --- | --- |
 | 0. Offline | Terverifikasi (lihat atas). |
 | 1. Harness (DLL di aplikasi uji) | Belum: hanya harness tiruan level C ABI. |
-| 2. Terisolasi | Belum (butuh Windows). |
+| 2. Terisolasi | Sebagian di VM: nomor 2 (registry sebelum-sesudah) lolos. Nomor 3 **lolos** dengan headset (2026-12-01, exe 92b8ffc): A (tanpa admin) dan B (DLL hilang) gagal tanpa mengubah registry atau berkas; C (`register_com` ditolak di tengah) rollback berhasil, `FxProperties` identik, `CLSID`, `install.json`, `active.json` hilang; setelah `--uninstall` registry identik dengan awal (tersisa DLL sesuai D37 dan `pre-install.mss` sesuai rancangan). Kegagalan "mic tidak ditemukan" kini tidak meninggalkan apa pun (D40, terbukti di VM). Nomor 6 kasus negatif: lolos setelah D40 (gagal, registry dan berkas identik). Rincian: `docs/research/fase4/micstudio-apo-vm.md`. Nomor 5 **lolos** (2026-12-01, build debug, D41; tes `ffi::tests::debug_crash_trigger_only_regular_file_in_guard`). Nomor 4 belum. |
 | 3. PC utama | Belum. |
 
 ## Rincian per komponen
@@ -39,20 +53,48 @@ Terakhir diperbarui: 2026-11-30.
 - `preset`: 9 preset bawaan, parser ketat (duplikat field, field tak dikenal, rentang, ukuran, nama), pustaka preset, pengaturan, `decide_active` fail-open. Tes 27 + fuzz proptest 4 + cargo-fuzz.
 - `backup`: kontainer ber-SHA-256, retensi 10, pre-install terkunci, terakhir-baik, pemulihan diverifikasi utuh sebelum menulis (isi tidak sah = tidak ada yang diubah); penulisan berurutan tanpa rollback, kegagalan sebagian dilaporkan dan snapshot "Sebelum pemulihan" dibuat lebih dulu; disk penuh. Tes 8 + 13 + cargo-fuzz.
 - `dsp-cli`: proses WAV, evaluasi objektif (`docs/EVAL_SYNTHETIC.txt`).
-- `windows/apo` (bagian Rust): C ABI dengan `catch_unwind`, poisoned → salin, null/ukuran liar, multikanal passthrough, CLSID debug ≠ rilis dan sama dengan `shim/clsid.h`, fail-open menyalin tanpa tunda, `install.json` ketat, APO menolak endpoint selain yang tercatat (D27), header C sinkron dengan ABI. Tes 19.
-- `windows/app` (logika portabel): pemasang/pelepas, health check, autostart, parser argumen; pelepas untuk endpoint dicabut, snapshot rusak, dan snapshot tertanam; perbaikan pemasangan setengah jadi; nama DLL per profil; pelepasan darurat registry-saja; folder penanda dibersihkan; SFX `,5` + mode pemrosesan (D26), efek pihak lain di semua slot ditolak, nilai mode milik driver tidak disentuh, CLSID kita di endpoint lain (termasuk render) ditemukan dan dihapus. Tes 21.
+- `windows/apo` (bagian Rust): C ABI dengan `catch_unwind`, poisoned → salin, null/ukuran liar, multikanal passthrough, CLSID debug ≠ rilis dan sama dengan `shim/clsid.h`, fail-open menyalin tanpa tunda, `install.json` ketat, APO menolak endpoint selain yang tercatat (D27), header C sinkron dengan ABI, `active.json` diterapkan ulang saat stream berjalan (D34). Tes 20.
+- `windows/app` (logika portabel): pemasang/pelepas, health check, autostart, parser argumen; pelepas untuk endpoint dicabut, snapshot rusak, dan snapshot tertanam; perbaikan pemasangan setengah jadi; nama DLL per profil; pelepasan darurat registry-saja; folder penanda dibersihkan; EFX `,7` + mode pemrosesan EFX (D35, menggantikan SFX D26), efek pihak lain di semua slot ditolak, nilai mode milik driver tidak disentuh, CLSID kita di endpoint lain (termasuk render) ditemukan dan dihapus; aturan izin DLL APO (D36, `dll_acl::tests`); keputusan salin DLL oleh pemasang (D37, `deploy::tests`); opsi `--restart-audio` (D38, `tests::parses_restart_audio`). Tes 29.
 - `harness-stub`: 158 skenario lolos.
 
 ### Ditulis, belum diuji di Windows
 
-- `windows/apo/shim/*`: kelas COM APO (IAudioProcessingObject, RT, Configuration, IAudioSystemEffects2), class factory, `.def`, CMake. **`MicStudioApo.dll` terkompilasi dan tertaut di CI windows-latest** (MSVC 19.52, SDK 10.0.26100, `audiobaseprocessingobject.lib`, `audiomediatypecrt.lib`) **dan di laptop Windows pemilik repo** (VS 2022 / MSBuild 17.14, langkah 0.4, setelah memasang komponen Spectre-mitigated libs dan ATL), tetapi belum pernah dimuat atau dijalankan. TODO(windows) ada di kode dengan rujukan dokumentasi.
-- `windows/app/src/win/*`: pengamanan folder data berbasis handle (`secure_dir.rs`: pembuatan atomik dengan DACL, tolak junction/pemilik non-admin termasuk berkas di dalamnya, handle ditahan), registry HKLM/HKCU, registrasi COM, enumerasi MMDevice, `IAudioEndpointVolume`, `IMMNotificationClient`, autostart `HKCU\...\Run`, perintah `--install/--uninstall/--restore-last-good/--repair/--status/--autostart`. Hanya dicek kompilasi dan clippy (target `x86_64-pc-windows-msvc`).
+- `windows/apo/shim/*`: kelas COM APO (IAudioProcessingObject, RT, Configuration, IAudioSystemEffects2), class factory, `.def`, CMake. **`MicStudioApo.dll` terkompilasi dan tertaut di CI windows-latest** (MSVC 19.52, SDK 10.0.26100, `audiobaseprocessingobject.lib`, `audiomediatypecrt.lib`) **dan di laptop Windows pemilik repo** (VS 2022 / MSBuild 17.14, langkah 0.4, setelah memasang komponen Spectre-mitigated libs dan ATL), dan **dimuat serta memproses audio di `audiodg.exe` di VM** (gain terdengar; belum: soak, cabut-colok, banyak aplikasi, laptop). TODO(windows) ada di kode dengan rujukan dokumentasi.
+- `windows/app/src/win/*`: restart layanan audio lewat Service Control Manager (`win/audiosrv.rs`, D38, terbukti di VM, termasuk dengan dependen `AarSvc_47b42` aktif pada 2026-12-01); penyalinan DLL ke Program Files dengan izin aman (`win/deploy.rs`, D37): pemasangan pertama, penimpaan DLL yang tidak dimuat, penolakan mengganti DLL yang dimuat, isi identik dipakai apa adanya, dan pelepasan terbukti di VM; pembacaan ACL DLL untuk D36 (`win/dll_acl.rs`), terbukti di VM lewat `--status`; pemeriksaan baca-saja folder data untuk `--status` (`secure_dir::check_readonly`, kasus normal terbukti di VM); penolakan folder data tanaman (junction, milik non-admin, junction `backups`/`guard`) terbukti di VM tanpa menyentuh target; pengamanan folder data berbasis handle (`secure_dir.rs`: pembuatan atomik dengan DACL, tolak junction/pemilik non-admin termasuk berkas di dalamnya, handle ditahan), registry HKLM/HKCU, registrasi COM, enumerasi MMDevice, `IAudioEndpointVolume`, `IMMNotificationClient`, autostart `HKCU\...\Run`, perintah `--install/--uninstall/--restore-last-good/--repair/--status/--autostart`. Hanya dicek kompilasi dan clippy (target `x86_64-pc-windows-msvc`).
+
+- `windows/ui` (`MicStudioUi.exe`, Slint 1.19, D43): **pratinjau, dijalankan di laptop pemilik repo** (2026-12-01, build debug; tidak mengubah audio, registry, atau berkas). Terlihat di layar: Equalizer (kurva dari `dsp_core::biquad`, titik band, tooltip, kartu band), Noise dan Gate, Cadangan (keadaan kosong), Status dan Perbaikan, Tentang (AboutSlint). Saklar Efek Aktif/Mati, pilihan preset, navigasi, dan titik band merespons klik. Memori sekitar 8,5 MB (private, debug). Logo (`windows/ui/assets/`, sumber SVG, dirender `render_icon.py`) tampil di title bar, taskbar, dan ikon exe (resource `winresource`). **Tersambung ke `user\active.json` (D44, 2026-12-01):** jendela membaca setelan aktif saat dibuka. Saklar efek, preset, profil, dan slider ditulis kembali; slider ditulis setelah jeda 300 ms. Bilah status menampilkan keadaan sambungan.
+- Logika baca/tulis portabel `store::tests::*` (6 di Windows; tes tautan tambahan di Unix/CI): folder tidak ada = belum terpasang dan tidak pernah dibuat; bolak-balik semua preset bawaan; nilai liar ditolak dengan berkas lama utuh; berkas rusak dan tautan dibaca seperti APO; penulisan mengganti tautan, bukan targetnya.
+- Di laptop (Mic Studio tidak terpasang): status "belum terpasang", efek mati; saklar dan pilihan preset merespons; `ProgramData\MicStudio` tetap tidak ada.
+- **Terbukti di VM (2026-12-01, build rilis, `docs/research/fase4/micstudio-apo-vm.md`, "Jendela Mic Studio menulis setelan"):**
+  - jendela dijalankan akun tanpa admin dan dikendalikan lewat UI Automation;
+  - membuka jendela tidak menulis apa pun;
+  - slider gate tertulis sekitar 0,3 s setelah digeser, dengan pemilik berkas akun pengguna;
+  - saklar efek mengubah suara lewat APO (gate 0 dB: −56 → −136 dBFS, lalu kembali −56);
+  - saat hak dipindah ke akun lain, berkas tidak berubah dan bilah status menampilkan penolakan;
+  - setelah hak dikembalikan, perubahan tertulis lagi;
+  - pelepasan bersih, crash 0.
+- Kontrol buatan sendiri kini punya aksi aksesibel (bisa dipakai pembaca layar).
+- Temuan: saat penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan.
+
+Model tampilan portabel: `model::tests::*` (6). Bagian lain belum diuji di Windows.
+
+- **Perbaikan review PR #5 (D45, 2026-12-02), belum diuji di VM:** lolos `cargo test --workspace`, `clippy -D warnings`, dan `fmt --check` di laptop Windows. Tes baru atau berubah:
+  - `ffi::tests::missing_or_bad_config_is_effects_off_but_recoverable`;
+  - `ffi::tests::active_json_changes_apply_while_open` (kasus dibuka saat berkas rusak lalu diperbaiki);
+  - `install::tests::uninstall_finishes_when_user_dir_cannot_be_removed`;
+  - `store::tests::unreadable_for_this_account_is_denied` (Unix/CI).
+
+  DACL folder data tanpa perambatan (`secure_dir::prepare`, `secure_data_files`) dan perintah `--uninstall`/`--repair` tanpa folder data hanya dicek kompilasi. Uji VM yang perlu dilakukan:
+  - hardlink di `user\` ke berkas admin lalu `--repair`, dan ACL target harus tidak berubah;
+  - `install.json` tetap terbaca APO;
+  - stream dibuka saat `active.json` rusak, lalu diperbaiki dari jendela, dan efek harus berlaku tanpa restart;
+  - akun ditolak membuka jendela dan harus melihat status ditolak.
 
 ### Belum dikerjakan
 
-- UI (tray, jendela EQ, meter) — menunggu keputusan kerangka UI.
+- UI: tray (termasuk memanggil pemasang dengan `--user-sid`), data layar Cadangan dan Status, meter, gain mic (IAudioEndpointVolume), deteksi izin mic per aplikasi. Kerangka sudah diputuskan: Slint (D43).
 - Harness L1 yang memuat DLL; uji L2/L3.
-- Reload konfigurasi APO saat stream berjalan (IPC); terapkan ulang gain setelah resume.
+- IPC dari aplikasi ke APO (sementara: APO memantau `active.json`, D34, `ffi::tests::active_json_changes_apply_while_open`; belum diuji di Windows); terapkan ulang gain setelah resume.
 - Profil Kualitas dengan model lebih kuat (sekarang fallback ke RNNoise).
 - Hotkey global.
 - Fork `nnnoiseless` untuk menghapus alokasi frame pertama (DECISIONS D8).

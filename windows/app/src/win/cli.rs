@@ -23,6 +23,14 @@ fn paths() -> Result<Paths, Box<dyn Error>> {
     system_paths().ok_or_else(|| "ProgramData/ProgramFiles tidak diketahui".into())
 }
 
+/// Keadaan sistem untuk cadangan: `active.json` di folder pengguna (D42).
+fn folder_state(p: &Paths) -> Result<FolderState, Box<dyn Error>> {
+    Ok(FolderState::with_active_dir(
+        &p.data_dir,
+        &p.data_dir.join(micstudio_apo::ffi::USER_DIR),
+    )?)
+}
+
 fn store(p: &Paths) -> Result<BackupStore<DirStorage>, Box<dyn Error>> {
     Ok(BackupStore::new(
         DirStorage::open(&p.backup_dir)?,
@@ -33,9 +41,38 @@ fn store(p: &Paths) -> Result<BackupStore<DirStorage>, Box<dyn Error>> {
 // TODO(windows): periksa hak admin (token elevated) sebelum --install/--uninstall
 // dan beri pesan jelas. https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation
 
-pub fn uninstall() -> R {
+/// Pesan bila layanan audio tidak direstart.
+const NO_RESTART_HINT: &str = "Perubahan berlaku saat aplikasi membuka ulang mic, atau setelah \
+     layanan audio direstart (ulangi dengan --restart-audio, atau Restart-Service Audiosrv -Force).";
+
+/// Restart Audiosrv bila diminta; selain itu cetak petunjuk.
+fn finish_audio(restart_audio: bool) -> R {
+    if !restart_audio {
+        println!("{NO_RESTART_HINT}");
+        return Ok(());
+    }
+    println!("Me-restart layanan audio Windows (suara terputus beberapa detik)...");
+    super::audiosrv::restart().map_err(|e| format!("restart layanan audio gagal: {e}"))?;
+    println!("Layanan audio sudah berjalan kembali.");
+    Ok(())
+}
+
+/// Folder data belum ada (tanpa mengikuti tautan, tanpa membaca isi).
+fn data_dir_missing(p: &Paths) -> bool {
+    matches!(std::fs::symlink_metadata(&p.data_dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+pub fn uninstall(restart_audio: bool) -> R {
     let p = paths()?;
     let mut platform = WinPlatform::new()?;
+    if data_dir_missing(&p) {
+        // Tidak pernah terpasang (atau folder dihapus): bersihkan registry
+        // dan COM saja, tanpa membuat folder data.
+        let r = install::uninstall_registry_only(&mut platform)?;
+        println!("{r:#?}");
+        super::autostart::set_enabled(false)?;
+        return finish_audio(restart_audio);
+    }
     // Jangan membaca atau menghapus berkas di folder yang bisa dikendalikan
     // pengguna biasa. Pelepas tetap membersihkan registry dan COM agar jalur
     // pemulihan utama tidak bisa diblokir oleh isi folder.
@@ -45,15 +82,25 @@ pub fn uninstall() -> R {
             let r = install::uninstall_registry_only(&mut platform)?;
             println!("{r:#?}");
             super::autostart::set_enabled(false)?;
+            // Tetap lepas DLL dari audiodg bila diminta; galatnya tidak
+            // menutupi galat folder di bawah.
+            if let Err(e) = finish_audio(restart_audio) {
+                eprintln!("{e}");
+            }
+            let done = if r.registry_restored || r.com_unregistered {
+                "registry dan COM dibersihkan"
+            } else {
+                "tidak ada pemasangan di registry/COM"
+            };
             return Err(format!(
-                "registry dan COM dibersihkan, tetapi berkas di {} tidak disentuh: {e}",
+                "{done}, tetapi berkas di {} tidak disentuh: {e}",
                 p.data_dir.display()
             )
             .into());
         }
     };
     let backups = store(&p)?;
-    let mut state = FolderState::new(&p.data_dir)?;
+    let mut state = folder_state(&p)?;
     let mut ctx = Context {
         platform: &mut platform,
         backups: &backups,
@@ -62,43 +109,89 @@ pub fn uninstall() -> R {
         clsid: micstudio_apo::clsid::current(),
         now_unix: now(),
     };
-    let r = install::uninstall(&mut ctx)?;
+    let r = install::uninstall(&mut ctx);
+    // Autostart dan audio diurus walau langkah berkas gagal, agar DLL tetap
+    // dilepas dari audiodg; galat berkas dilaporkan sesudahnya.
+    let autostart = super::autostart::set_enabled(false);
+    let audio = finish_audio(restart_audio);
+    let r = r?;
     println!("{r:#?}");
-    // Autostart ikut dimatikan.
-    super::autostart::set_enabled(false)?;
-    Ok(())
+    if let Some(left) = &r.user_dir_left {
+        eprintln!("Peringatan: {left}");
+    }
+    autostart?;
+    audio
 }
 
-pub fn install(endpoint: Option<&str>) -> R {
+pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bool) -> R {
     let p = paths()?;
-    if !p.dll.is_file() {
-        return Err(format!("DLL APO tidak ada: {}", p.dll.display()).into());
-    }
+    let clsid = micstudio_apo::clsid::current();
+    // Akun yang boleh menulis setelan (D42); divalidasi sebelum apa pun berubah.
+    let user = match user_sid {
+        Some(s) => super::user_sid::validate(s)?,
+        None => super::user_sid::current()?,
+    };
+    let mut platform = WinPlatform::new()?;
+    // Pemeriksaan baca-saja lebih dulu: bila mic tidak ada atau ada efek lain,
+    // gagal sebelum DLL disalin atau folder data dibuat.
+    install::preflight(&platform, endpoint, clsid)?;
+    // Salin DLL dari samping MicStudio.exe ke Program Files dengan izin aman (D37).
+    println!("{}", super::deploy::deploy_dll(&p.dll)?);
+    // DLL dimuat ke audiodg.exe: tolak bila pengguna non-admin bisa menulisnya.
+    super::dll_acl::verify_dll(&p.dll).map_err(|e| {
+        format!(
+            "DLL APO tidak aman, pemasangan dibatalkan: {e}. \
+             Perbaiki sebagai admin, mis. icacls \"{}\" /reset /T",
+            p.dll.parent().unwrap_or(&p.dll).display()
+        )
+    })?;
     // Folder data: tolak bila milik non-admin atau junction, lalu kunci DACL-nya.
     let _lock = super::secure_dir::prepare(&p)?;
-    let mut platform = WinPlatform::new()?;
+    // Folder pengguna: dibuat admin saja; hak pengguna dipasang setelah
+    // `active.json` awal ditulis (D42).
+    let user_dir = super::secure_dir::open_user_dir(&p, &user.sid)?;
     let backups = store(&p)?;
-    let mut state = FolderState::new(&p.data_dir)?;
+    let mut state = folder_state(&p)?;
     let mut ctx = Context {
         platform: &mut platform,
         backups: &backups,
         state: &mut state,
         paths: &p,
-        clsid: micstudio_apo::clsid::current(),
+        clsid,
         now_unix: now(),
     };
     let r = install::install(&mut ctx, endpoint)?;
+    if r.already_installed {
+        // Tulis ulang agar berkasnya mewarisi DACL folder saat ini (mis. SID
+        // berganti) dan tautan tanaman diganti; isi yang sah dipertahankan.
+        install::rewrite_active(&p, true).map_err(|e| format!("active.json: {e}"))?;
+    }
+    user_dir.grant()?;
     println!("{r:#?}");
+    println!(
+        "Setelan bisa diubah tanpa admin oleh {} ({}).",
+        user.name, user.sid
+    );
     println!("APO terpasang dalam mode bypass (efek mati). Aktifkan dari aplikasi.");
-    Ok(())
+    finish_audio(restart_audio)
 }
 
 pub fn restore_last_good() -> R {
     let p = paths()?;
+    // Tanpa folder data tidak mungkin ada cadangan: gagal tanpa membuatnya.
+    // Hanya memeriksa keberadaan (tanpa mengikuti tautan, tanpa membaca isi);
+    // bila ada, `secure_dir::prepare` tetap memeriksanya seperti biasa.
+    if data_dir_missing(&p) {
+        return Err(format!(
+            "cadangan \"last-good.mss\" tidak ditemukan ({} belum ada)",
+            p.data_dir.display()
+        )
+        .into());
+    }
     let _lock = super::secure_dir::prepare(&p)?;
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
-    let mut state = FolderState::new(&p.data_dir)?;
+    let mut state = folder_state(&p)?;
     let endpoint = platform
         .capture_endpoints()?
         .into_iter()
@@ -119,6 +212,13 @@ pub fn restore_last_good() -> R {
 
 pub fn repair() -> R {
     let p = paths()?;
+    if data_dir_missing(&p) {
+        return Err(format!(
+            "Mic Studio belum terpasang ({} belum ada)",
+            p.data_dir.display()
+        )
+        .into());
+    }
     let _lock = super::secure_dir::prepare(&p)?;
     InitGuard::new(FileMarker {
         path: guard_path(&p.data_dir),
@@ -135,12 +235,23 @@ pub fn status() -> R {
         let fx = platform.read_fx(&e.id)?;
         println!("{} | {} | {:?}", e.friendly_name, e.id, fx);
     }
-    let disabled = InitGuard::new(FileMarker {
-        path: guard_path(&p.data_dir),
-    })
-    .is_disabled();
-    println!("APO dinonaktifkan otomatis: {disabled}");
-    println!("Health check: {:?}", crate::health::check(&platform, &p)?);
+    // Isi folder data hanya dibaca bila foldernya tidak bisa dikendalikan
+    // pengguna biasa (status dijalankan tanpa mengunci folder).
+    match super::secure_dir::check_readonly(&p) {
+        Ok(()) => {
+            let disabled = InitGuard::new(FileMarker {
+                path: guard_path(&p.data_dir),
+            })
+            .is_disabled();
+            println!("APO dinonaktifkan otomatis: {disabled}");
+            println!("Health check: {:?}", crate::health::check(&platform, &p)?);
+        }
+        Err(e) => println!("Folder data TIDAK AMAN, isinya tidak dibaca: {e}"),
+    }
+    match super::dll_acl::verify_dll(&p.dll) {
+        Ok(()) => println!("Izin DLL: aman"),
+        Err(e) => println!("Izin DLL: TIDAK AMAN: {e}"),
+    }
     println!("Autostart: {}", super::autostart::is_enabled()?);
     Ok(())
 }

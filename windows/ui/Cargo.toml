@@ -1,0 +1,38 @@
+[package]
+name = "micstudio-ui"
+description = "Jendela dan tray Mic Studio (Slint). Bagian Windows BELUM DIUJI DI WINDOWS kecuali dicatat di PROGRESS.md."
+version.workspace = true
+edition.workspace = true
+# Slint 1.19 butuh Rust 1.95; crate lain tetap memakai MSRV workspace (D43).
+rust-version = "1.95"
+publish.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "MicStudioUi"
+path = "src/main.rs"
+
+[dependencies]
+preset.workspace = true
+dsp-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Lokasi `user\active.json` sama persis dengan pemasang dan APO (D42).
+micstudio-app.workspace = true
+micstudio-apo.workspace = true
+# Hanya backend winit + renderer software: tanpa Qt, tanpa OpenGL (D43).
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "accessibility",
+    "backend-winit",
+    "renderer-software",
+] }
+
+[build-dependencies]
+# Tanpa syarat target: build script berjalan di host (bisa Linux saat
+# cross-check), tetapi hanya mengompilasi `.slint` bila targetnya Windows.
+slint-build = "1.19"
+# Ikon dan metadata exe (resource Windows, memakai rc.exe dari Windows SDK).
+winresource = "0.1.34"

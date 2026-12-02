@@ -2,12 +2,16 @@
 //! Hanya dicek kompilasinya (`cargo check --target x86_64-pc-windows-msvc`
 //! dan CI windows-latest). Jangan anggap teruji.
 
+pub mod audiosrv;
 pub mod autostart;
 pub mod cli;
+pub mod deploy;
+pub mod dll_acl;
 pub mod notify;
 pub mod platform;
 pub mod reg;
 pub mod secure_dir;
+pub mod user_sid;
 pub mod volume;
 
 /// String UTF-16 berakhiran nol untuk API Win32.
