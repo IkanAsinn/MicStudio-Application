@@ -29,6 +29,9 @@ pub enum Loaded {
     /// Folder ada, tetapi berkas hilang, rusak, atau berupa tautan. APO
     /// menganggapnya efek mati (fail-open). Alasan untuk diagnosis.
     Unreadable(String),
+    /// Akun ini tidak boleh membaca folder `user` (bukan akun yang diberi
+    /// hak). APO tetap memakai setelan akun lain; jendela tidak tahu isinya.
+    Denied,
 }
 
 /// Baca setelan aktif di `path` (`...\user\active.json`).
@@ -38,6 +41,7 @@ pub fn load(path: &Path) -> Loaded {
     }
     let bytes = match read_limited_nofollow(path, MAX_ACTIVE_BYTES) {
         Ok(b) => b,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return Loaded::Denied,
         Err(e) => return Loaded::Unreadable(e.to_string()),
     };
     match parse_active(&bytes) {
@@ -128,7 +132,7 @@ impl Link {
             ),
             Link::Denied => (
                 false,
-                "Akun Windows ini tidak diizinkan mengubah setelan. Pasang ulang Mic Studio dari akun ini."
+                "Akun Windows ini tidak diizinkan mengubah setelan mic. Minta admin memasang ulang Mic Studio untuk akun ini (MicStudio.exe --install --user-sid <SID akun ini>)."
                     .into(),
             ),
             Link::Error(e) => (false, format!("Gagal menyimpan setelan: {e}")),
@@ -268,6 +272,25 @@ mod tests {
             .file_type()
             .is_symlink());
         assert_eq!(load(&path), Loaded::Valid(cfg("flat", false)));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Akun tanpa hak baca: ditampilkan sebagai ditolak, bukan "efek mati".
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_for_this_account_is_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp_dir("denied");
+        let user = d.join("user");
+        std::fs::create_dir(&user).unwrap();
+        let path = user.join("active.json");
+        save(&path, &cfg("warm", true)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root tetap bisa membaca; uji ini hanya berarti untuk akun biasa.
+        if std::fs::read(&path).is_err() {
+            assert_eq!(load(&path), Loaded::Denied);
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::remove_dir_all(d).unwrap();
     }
 

@@ -77,6 +77,19 @@ Tes Rust: `fsio::tests::nofollow_*`, `write_new_then_rename_*`, `ffi::tests::act
 - Temuan: saat penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan.
 
 Model tampilan portabel: `model::tests::*` (6). Bagian lain belum diuji di Windows.
+
+- **Perbaikan review PR #5 (D45, 2026-12-02), belum diuji di VM:** lolos `cargo test --workspace`, `clippy -D warnings`, dan `fmt --check` di laptop Windows. Tes baru atau berubah:
+  - `ffi::tests::missing_or_bad_config_is_effects_off_but_recoverable`;
+  - `ffi::tests::active_json_changes_apply_while_open` (kasus dibuka saat berkas rusak lalu diperbaiki);
+  - `install::tests::uninstall_finishes_when_user_dir_cannot_be_removed`;
+  - `store::tests::unreadable_for_this_account_is_denied` (Unix/CI).
+
+  DACL folder data tanpa perambatan (`secure_dir::prepare`, `secure_data_files`) dan perintah `--uninstall`/`--repair` tanpa folder data hanya dicek kompilasi. Uji VM yang perlu dilakukan:
+  - hardlink di `user\` ke berkas admin lalu `--repair`, dan ACL target harus tidak berubah;
+  - `install.json` tetap terbaca APO;
+  - stream dibuka saat `active.json` rusak, lalu diperbaiki dari jendela, dan efek harus berlaku tanpa restart;
+  - akun ditolak membuka jendela dan harus melihat status ditolak.
+
 ### Belum dikerjakan
 
 - UI: tray (termasuk memanggil pemasang dengan `--user-sid`), data layar Cadangan dan Status, meter, gain mic (IAudioEndpointVolume), deteksi izin mic per aplikasi. Kerangka sudah diputuskan: Slint (D43).

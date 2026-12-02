@@ -57,9 +57,22 @@ fn finish_audio(restart_audio: bool) -> R {
     Ok(())
 }
 
+/// Folder data belum ada (tanpa mengikuti tautan, tanpa membaca isi).
+fn data_dir_missing(p: &Paths) -> bool {
+    matches!(std::fs::symlink_metadata(&p.data_dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
 pub fn uninstall(restart_audio: bool) -> R {
     let p = paths()?;
     let mut platform = WinPlatform::new()?;
+    if data_dir_missing(&p) {
+        // Tidak pernah terpasang (atau folder dihapus): bersihkan registry
+        // dan COM saja, tanpa membuat folder data.
+        let r = install::uninstall_registry_only(&mut platform)?;
+        println!("{r:#?}");
+        super::autostart::set_enabled(false)?;
+        return finish_audio(restart_audio);
+    }
     // Jangan membaca atau menghapus berkas di folder yang bisa dikendalikan
     // pengguna biasa. Pelepas tetap membersihkan registry dan COM agar jalur
     // pemulihan utama tidak bisa diblokir oleh isi folder.
@@ -96,11 +109,18 @@ pub fn uninstall(restart_audio: bool) -> R {
         clsid: micstudio_apo::clsid::current(),
         now_unix: now(),
     };
-    let r = install::uninstall(&mut ctx)?;
+    let r = install::uninstall(&mut ctx);
+    // Autostart dan audio diurus walau langkah berkas gagal, agar DLL tetap
+    // dilepas dari audiodg; galat berkas dilaporkan sesudahnya.
+    let autostart = super::autostart::set_enabled(false);
+    let audio = finish_audio(restart_audio);
+    let r = r?;
     println!("{r:#?}");
-    // Autostart ikut dimatikan.
-    super::autostart::set_enabled(false)?;
-    finish_audio(restart_audio)
+    if let Some(left) = &r.user_dir_left {
+        eprintln!("Peringatan: {left}");
+    }
+    autostart?;
+    audio
 }
 
 pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bool) -> R {
@@ -161,8 +181,7 @@ pub fn restore_last_good() -> R {
     // Tanpa folder data tidak mungkin ada cadangan: gagal tanpa membuatnya.
     // Hanya memeriksa keberadaan (tanpa mengikuti tautan, tanpa membaca isi);
     // bila ada, `secure_dir::prepare` tetap memeriksanya seperti biasa.
-    if matches!(std::fs::symlink_metadata(&p.data_dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-    {
+    if data_dir_missing(&p) {
         return Err(format!(
             "cadangan \"last-good.mss\" tidak ditemukan ({} belum ada)",
             p.data_dir.display()
@@ -193,6 +212,13 @@ pub fn restore_last_good() -> R {
 
 pub fn repair() -> R {
     let p = paths()?;
+    if data_dir_missing(&p) {
+        return Err(format!(
+            "Mic Studio belum terpasang ({} belum ada)",
+            p.data_dir.display()
+        )
+        .into());
+    }
     let _lock = super::secure_dir::prepare(&p)?;
     InitGuard::new(FileMarker {
         path: guard_path(&p.data_dir),

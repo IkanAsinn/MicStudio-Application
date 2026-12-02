@@ -245,6 +245,7 @@ fn initial_state() -> State {
         Loaded::Valid(a) => (a.preset, a.effects_enabled, a.profile, Link::Loaded),
         Loaded::NotInstalled => (fallback, false, Profile::Hemat, Link::NotInstalled),
         Loaded::Unreadable(_) => (fallback, false, Profile::Hemat, Link::Unreadable),
+        Loaded::Denied => (fallback, false, Profile::Hemat, Link::Denied),
     };
     State {
         builtins,

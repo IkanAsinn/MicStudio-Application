@@ -380,6 +380,10 @@ pub struct UninstallReport {
     pub registry_restored: bool,
     pub com_unregistered: bool,
     pub files_removed: Vec<String>,
+    /// Folder `user\` gagal dihapus (mis. berkas diberi atribut read-only
+    /// oleh pengguna). Bukan galat fatal: APO sudah tidak terdaftar, jadi
+    /// sisa folder itu tidak dibaca siapa pun. Pesan untuk pengguna.
+    pub user_dir_left: Option<String>,
 }
 
 /// Hapus nilai FxProperties yang berisi CLSID kita (slot efek mana pun) pada
@@ -533,7 +537,17 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    remove_user_dir(ctx.paths, &mut report)?;
+    // Isi folder pengguna dikendalikan pengguna: kegagalannya tidak boleh
+    // menghentikan pelepasan (registry sudah bersih di atas).
+    if let Err(e) = remove_user_dir(ctx.paths, &mut report) {
+        report.user_dir_left = Some(format!(
+            "{} tidak terhapus: {e}; hapus secara manual sebagai admin",
+            ctx.paths
+                .data_dir
+                .join(micstudio_apo::ffi::USER_DIR)
+                .display()
+        ));
+    }
     Ok(report)
 }
 
@@ -1352,6 +1366,22 @@ mod tests {
         std::fs::write(g.join(".apo-guard.json.tmp-123"), b"x").unwrap();
         uninstall(&mut env.ctx(&mut p)).unwrap();
         assert!(!g.exists());
+    }
+
+    /// Folder pengguna yang tidak bisa dihapus tidak menghentikan pelepasan:
+    /// registry tetap bersih dan sisanya dilaporkan.
+    #[test]
+    fn uninstall_finishes_when_user_dir_cannot_be_removed() {
+        let mut env = Env::new("user-left");
+        let mut p = platform();
+        let before = p.reg.clone();
+        install(&mut env.ctx(&mut p), None).unwrap();
+        let user = env.paths.data_dir.join(micstudio_apo::ffi::USER_DIR);
+        std::fs::create_dir(user.join("sub")).unwrap();
+        let u = uninstall(&mut env.ctx(&mut p)).unwrap();
+        assert!(u.registry_restored && u.com_unregistered);
+        assert!(u.user_dir_left.is_some());
+        assert_eq!(p.reg, before);
     }
 
     #[test]

@@ -63,6 +63,10 @@ const DATA_SDDL: &str =
 /// sehingga tidak ada izin yang dirambatkan ke entri lama sebelum entri itu
 /// diperiksa, dan pengguna biasa tidak bisa menambah entri selama pemeriksaan.
 const LOCKDOWN_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+/// Berkas langsung di folder data (mis. `install.json`): izin yang sama
+/// dengan yang diwariskan `DATA_SDDL`, dipasang per berkas karena DACL folder
+/// data tidak dirambatkan (lihat [`prepare`]).
+const DATA_FILE_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;LS)(A;;0x1200a9;;;BU)";
 /// Cadangan: SYSTEM, Administrators penuh; Users baca. Tanpa LOCAL SERVICE.
 const BACKUP_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 /// Penanda: LOCAL SERVICE pada folder: baca + tambah berkas (0x1200ab, tanpa
@@ -405,11 +409,11 @@ fn apply_dacl(h: &Handle, sd: &Sd) -> io::Result<()> {
     Ok(())
 }
 
-/// Pasang DACL tahap pertama lewat handle **tanpa merambat** ke entri lama
+/// Pasang DACL lewat handle **tanpa merambat** ke entri di dalamnya
 /// (`SetKernelObjectSecurity`, berbeda dengan `SetSecurityInfo`), sehingga
-/// izin berkas target hardlink tanaman tidak tersentuh sebelum ditolak.
-/// Bit "protected" ikut dari descriptor (SDDL `D:P`).
-fn apply_lockdown(h: &Handle, sd: &Sd) -> io::Result<()> {
+/// izin berkas target hardlink tanaman tidak pernah tersentuh. Bit
+/// "protected" ikut dari descriptor (SDDL `D:P`).
+fn apply_dacl_here(h: &Handle, sd: &Sd) -> io::Result<()> {
     use windows::Win32::Security::SetKernelObjectSecurity;
     sd.dacl()?;
     // SAFETY: handle valid dengan WRITE_DAC; `sd` hidup selama panggilan.
@@ -435,6 +439,25 @@ fn verify_entries(dir: &Path, skip: &[&str]) -> io::Result<()> {
         let h = open_nofollow(&path, 0, false)?;
         let is_dir = std::fs::symlink_metadata(&path)?.is_dir();
         verify(&h, &path, is_dir)?;
+    }
+    Ok(())
+}
+
+/// Pasang [`DATA_FILE_SDDL`] pada setiap berkas langsung di folder data,
+/// lewat handle yang sama dengan pemeriksaannya (folder data sudah terkunci,
+/// jadi entrinya tidak bisa ditukar). Folder di dalamnya tidak disentuh:
+/// `backups` dan `guard` diurus [`prepare`], `user\` oleh
+/// [`open_user_dir`].
+fn secure_data_files(data_dir: &Path) -> io::Result<()> {
+    let sd = Sd::from_sddl(DATA_FILE_SDDL)?;
+    for e in std::fs::read_dir(data_dir)? {
+        let path = e?.path();
+        if std::fs::symlink_metadata(&path)?.is_dir() {
+            continue;
+        }
+        let h = open_nofollow(&path, WRITE_DAC.0, false)?;
+        verify(&h, &path, false)?;
+        apply_dacl_here(&h, &sd)?;
     }
     Ok(())
 }
@@ -553,7 +576,7 @@ pub fn open_user_dir(p: &Paths, sid: &str) -> io::Result<UserDir> {
     }
     verify(&handle, &path, true)?;
     if !created {
-        apply_lockdown(&handle, &final_sd)?;
+        apply_dacl_here(&handle, &final_sd)?;
     }
     Ok(UserDir {
         handle,
@@ -584,15 +607,20 @@ pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
     //    biasa tidak bisa lagi menambah entri, dan izin isi lama belum diubah.
     // 2. Semua isi yang sudah ada diperiksa (pemilik, link, hardlink); entri
     //    tanaman lama ditolak.
-    // 3. Baru DACL akhir (dengan warisan) dipasang.
+    // 3. Baru DACL akhir dipasang. Folder data TIDAK dirambatkan: `user\`
+    //    di dalamnya bisa ditulis pengguna (D42) dan isinya tidak diperiksa,
+    //    jadi perambatan bisa mengenai berkas target hardlink tanaman di sana.
+    //    Berkas langsung di folder data diberi izin satu per satu lewat
+    //    handle yang sudah diverifikasi; `backups` dan `guard` (isinya sudah
+    //    diperiksa) mendapat DACL sendiri dengan perambatan.
     let lockdown = Sd::from_sddl(LOCKDOWN_SDDL)?;
     let data = open_dir(&p.data_dir, DATA_SDDL)?;
-    apply_lockdown(&data.handle, &lockdown)?;
+    apply_dacl_here(&data.handle, &lockdown)?;
     let backups = open_dir(&p.backup_dir, BACKUP_SDDL)?;
-    apply_lockdown(&backups.handle, &lockdown)?;
+    apply_dacl_here(&backups.handle, &lockdown)?;
     let guard_dir = p.data_dir.join(micstudio_apo::ffi::GUARD_DIR);
     let guard = open_dir(&guard_dir, GUARD_SDDL)?;
-    apply_lockdown(&guard.handle, &lockdown)?;
+    apply_dacl_here(&guard.handle, &lockdown)?;
 
     let backup_name = p
         .backup_dir
@@ -606,7 +634,8 @@ pub fn prepare(p: &Paths) -> io::Result<DataDirLock> {
     verify_entries(&p.backup_dir, &[])?;
     verify_guard_entries(&guard_dir)?;
 
-    apply_dacl(&data.handle, &data.sd)?;
+    apply_dacl_here(&data.handle, &data.sd)?;
+    secure_data_files(&p.data_dir)?;
     apply_dacl(&backups.handle, &backups.sd)?;
     apply_dacl(&guard.handle, &guard.sd)?;
     // Handle penanda tidak ditahan: pelepas menghapus folder itu.

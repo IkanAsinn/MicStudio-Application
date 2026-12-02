@@ -109,7 +109,10 @@ pub struct MsApo {
     latency_frames: u32,
     /// Saklar Efek Aktif/Mati yang diminta (dibaca thread audio tiap blok).
     effects_wanted: AtomicBool,
-    /// Bila false (init guard/konfigurasi rusak), efek tidak pernah aktif.
+    /// Bila false (penanda inisialisasi memberi bypass), efek tidak pernah
+    /// aktif dan audio disalin tanpa tunda. Konfigurasi hilang/rusak tidak
+    /// mengubah ini: efek mati, tapi instance tetap dipantau agar perbaikan
+    /// `active.json` berlaku tanpa membuka ulang stream.
     effects_allowed: bool,
     poisoned: AtomicBool,
     guard_path: Option<PathBuf>,
@@ -136,8 +139,10 @@ impl MsApo {
             (_, GuardDecision::Bypass(_)) => {
                 (ChainParams::default(), false, NsProfile::Hemat, false)
             }
-            (ActiveDecision::Bypass(_), _) => {
-                (ChainParams::default(), false, NsProfile::Hemat, false)
+            // Konfigurasi hilang/rusak: efek mati (fail-open), tapi perubahan
+            // `active.json` berikutnya tetap diterapkan.
+            (ActiveDecision::Bypass(_), GuardDecision::Proceed) => {
+                (ChainParams::default(), false, NsProfile::Hemat, true)
             }
             (
                 ActiveDecision::Apply {
@@ -340,8 +345,8 @@ pub unsafe extern "C" fn msapo_open(
             Some(mut a) => {
                 // Hanya instance yang dihitung `begin` yang wajib memanggil `end`.
                 a.guard_path = counted.then_some(gp);
-                // Instance bypass (konfigurasi rusak/penanda) tidak dipantau:
-                // fail-open sampai stream dibuka ulang.
+                // Instance bypass karena penanda tidak dipantau: fail-open
+                // sampai stream dibuka ulang. Konfigurasi rusak tetap dipantau.
                 a.reloading = a.effects_allowed;
                 let h = Box::into_raw(Box::new(a));
                 // SAFETY: baru dibuat; tidak ada thread lain yang menulisnya.
@@ -539,17 +544,21 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_bad_config_is_bypass() {
+    fn missing_or_bad_config_is_effects_off_but_recoverable() {
         for cfg in [None, Some(b"{rusak".to_vec()), Some(Vec::new())] {
             let a = MsApo::new(48_000, 1, cfg.as_deref(), GuardDecision::Proceed).unwrap();
-            assert!(!a.effects_allowed);
+            // Masih boleh dipulihkan oleh `active.json` yang diperbaiki.
+            assert!(a.effects_allowed);
+            assert!(!a.effects_wanted.load(Ordering::Relaxed));
             let input: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
             let mut out = vec![0.0f32; 4800];
-            let r = unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 4800) };
-            assert_eq!(r, MSAPO_PASSTHROUGH);
-            assert_eq!(a.latency_frames, 0);
-            // Benar-benar apa adanya: tanpa tunda, identik bit-per-bit.
-            assert_eq!(out, input);
+            unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 4800) };
+            // Efek mati = suara asli, identik bit-per-bit setelah tunda tetap.
+            let d = a.latency_frames as usize;
+            assert_eq!(out[d..], input[..4800 - d]);
+            // Konfigurasi yang benar lalu menyalakan efek.
+            assert_eq!(a.apply_config(&active(true)), MSAPO_OK);
+            assert!(a.effects_wanted.load(Ordering::Relaxed));
         }
     }
 
@@ -634,7 +643,7 @@ mod tests {
         let allowed = || unsafe {
             let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
             assert!(!h.is_null());
-            let a = (*h).effects_allowed;
+            let a = (*h).effects_wanted.load(Ordering::Relaxed);
             msapo_close(h, 1);
             a
         };
@@ -836,6 +845,17 @@ mod tests {
             write_active(&d, active(false));
             let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
             assert_eq!(crate::reload::status(), (1, true));
+            msapo_close(h, 1);
+            assert_eq!(crate::reload::status(), (0, false));
+            // Dibuka saat berkas rusak lalu hilang (efek mati): tetap dipantau,
+            // jadi perbaikan dari jendela UI berlaku tanpa membuka ulang stream.
+            write_active(&d, b"{rusak");
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
+            assert!((*h).effects_allowed && (*h).reloading);
+            assert!(!(*h).effects_wanted.load(Ordering::Relaxed));
+            std::fs::remove_file(active_path(&d)).unwrap();
+            write_active(&d, active(true));
+            wait_for(h, true);
             msapo_close(h, 1);
             assert_eq!(crate::reload::status(), (0, false));
         }
