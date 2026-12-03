@@ -125,6 +125,17 @@ pub fn status_rows(issues: &[Issue], name: Option<&str>) -> Vec<Row> {
         )
     });
 
+    if let Some((rate, channels)) = issues.iter().find_map(|i| match i {
+        Issue::FormatUnsupported { rate, channels } => Some((*rate, *channels)),
+        _ => None,
+    }) {
+        out.push(row(
+            "Mic format is not supported",
+            format!("{channels} channel(s) at {rate} Hz. Audio passes through without effects."),
+            Tone::Warn,
+        ));
+    }
+
     let others: Vec<&str> = issues
         .iter()
         .filter_map(|i| match i {
@@ -388,6 +399,21 @@ mod tests {
         assert!(rows[2].note.contains("--repair"));
         assert_eq!(rows[3].tone, Tone::Warn);
         assert_eq!(status_summary(&rows), "2 problems and 2 warnings.");
+    }
+
+    #[test]
+    fn unsupported_format_is_never_green() {
+        let rows = status_rows(
+            &[Issue::FormatUnsupported {
+                rate: 47_000,
+                channels: 2,
+            }],
+            Some("Mic"),
+        );
+        assert!(rows
+            .iter()
+            .any(|r| r.tone == Tone::Warn && r.note.contains("47000 Hz")));
+        assert_ne!(status_summary(&rows), "All checks passed.");
     }
 
     #[test]

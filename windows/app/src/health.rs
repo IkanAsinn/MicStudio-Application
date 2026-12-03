@@ -33,6 +33,12 @@ pub enum Issue {
     /// Folder penanda (`guard`) tidak ada: APO tidak bisa menulis penanda
     /// dan selalu bypass. Perbaiki dengan `--install`.
     GuardDirMissing,
+    /// Format mic (rate, kanal) tidak bisa diproses APO: audio lewat tanpa
+    /// efek (D49).
+    FormatUnsupported {
+        rate: u32,
+        channels: u32,
+    },
     /// `active.json` tidak ada atau rusak: APO berjalan bypass.
     ActiveConfigInvalid(String),
 }
@@ -80,6 +86,11 @@ pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>>
             && our_slots(&fx).len() == 1;
         if !ok {
             issues.push(Issue::RegistrationMissing(state.endpoint_id.clone()));
+        }
+        if let Some((rate, channels)) = platform.capture_format(&state.endpoint_id)? {
+            if micstudio_apo::ffi::msapo_format_supported(rate, channels) != 1 {
+                issues.push(Issue::FormatUnsupported { rate, channels });
+            }
         }
     } else {
         issues.push(Issue::EndpointAbsent(state.endpoint_id.clone()));
@@ -152,6 +163,19 @@ mod tests {
             installed_device_name(&p, &paths).unwrap().as_deref(),
             Some("HyperX Cloud III")
         );
+
+        // Stereo 44,1 kHz diproses (D49); rate di luar daftar tidak.
+        p.formats.insert("ep1".into(), (44_100, 2));
+        assert_eq!(check(&p, &paths).unwrap(), Vec::<Issue>::new());
+        p.formats.insert("ep1".into(), (47_000, 2));
+        assert_eq!(
+            check(&p, &paths).unwrap(),
+            vec![Issue::FormatUnsupported {
+                rate: 47_000,
+                channels: 2
+            }]
+        );
+        p.formats.clear();
 
         // CLSID kita ditulis pengguna biasa ke endpoint lain.
         p.others.push("render1".into());

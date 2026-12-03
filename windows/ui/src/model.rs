@@ -9,7 +9,7 @@ use dsp_core::biquad::Coeffs;
 use dsp_core::params::BandKind;
 use preset::schema::{BandType, Preset};
 
-/// Sample rate rantai (Cloud III, 48 kHz).
+/// Sample rate rantai (48 kHz).
 const SAMPLE_RATE: f32 = dsp_core::SAMPLE_RATE as f32;
 /// Rentang frekuensi grafik (Hz).
 pub const F_MIN: f32 = 20.0;

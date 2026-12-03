@@ -192,12 +192,12 @@ pub fn restore_last_good() -> R {
     let mut platform = WinPlatform::new()?;
     let backups = store(&p)?;
     let mut state = folder_state(&p)?;
-    let endpoint = platform
-        .capture_endpoints()?
-        .into_iter()
-        .find(|e| install::select_endpoint(std::slice::from_ref(e), None).is_ok())
-        .map(|e| e.id)
-        .unwrap_or_default();
+    // Endpoint yang tercatat saat pemasangan; tanpa catatan, mic default
+    // Windows (sama dengan `--install` tanpa `--endpoint`, D48).
+    let endpoint = match install::read_install_state(&p) {
+        Some(st) => st.endpoint_id,
+        None => platform.default_capture_endpoint()?.unwrap_or_default(),
+    };
     let mut reg = EndpointRegistry {
         platform: &mut platform,
         endpoint_id: endpoint,

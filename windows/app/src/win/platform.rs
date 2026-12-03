@@ -25,8 +25,8 @@ use backup::items::RegistryValue;
 use windows::core::PWSTR;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
-    eAll, eCapture, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATEMASK_ALL,
-    DEVICE_STATE_ACTIVE,
+    eAll, eCapture, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
+    DEVICE_STATEMASK_ALL, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
@@ -189,6 +189,51 @@ impl Platform for WinPlatform {
             }
         }
         Ok(out)
+    }
+
+    /// Format perangkat dari `PKEY_AudioEngine_DeviceFormat` (WAVEFORMATEX
+    /// dalam VT_BLOB). Belum diuji di Windows.
+    fn capture_format(&self, endpoint_id: &str) -> io::Result<Option<(u32, u32)>> {
+        use windows::Win32::Media::Audio::PKEY_AudioEngine_DeviceFormat;
+        use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+        use windows::Win32::System::Variant::VT_BLOB;
+        let dev = device(&self.enumerator, endpoint_id)?;
+        // SAFETY: pemanggilan COM standar; PROPVARIANT dibersihkan sebelum
+        // keluar, blob hanya dibaca sebatas `cbSize`.
+        unsafe {
+            let store = dev.OpenPropertyStore(STGM_READ).map_err(com_err)?;
+            let mut pv = store
+                .GetValue(&PKEY_AudioEngine_DeviceFormat)
+                .map_err(com_err)?;
+            let inner = &pv.Anonymous.Anonymous;
+            let mut out = None;
+            if inner.vt == VT_BLOB {
+                let b = inner.Anonymous.blob;
+                if !b.pBlobData.is_null() && b.cbSize >= 16 {
+                    let d = std::slice::from_raw_parts(b.pBlobData, b.cbSize as usize);
+                    // WAVEFORMATEX: nChannels di byte 2, nSamplesPerSec di byte 4.
+                    let ch = u16::from_le_bytes([d[2], d[3]]);
+                    let rate = u32::from_le_bytes([d[4], d[5], d[6], d[7]]);
+                    out = Some((rate, u32::from(ch)));
+                }
+            }
+            let _ = PropVariantClear(&mut pv);
+            Ok(out)
+        }
+    }
+
+    /// Belum diuji di Windows.
+    fn default_capture_endpoint(&self) -> io::Result<Option<String>> {
+        // HRESULT_FROM_WIN32(ERROR_NOT_FOUND): tidak ada mic aktif.
+        const E_NOTFOUND: windows::core::HRESULT = windows::core::HRESULT(0x8007_0490_u32 as i32);
+        // SAFETY: pemanggilan COM standar; objek dilepas oleh Drop.
+        unsafe {
+            match self.enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
+                Ok(dev) => Ok(Some(pwstr_to_string(dev.GetId().map_err(com_err)?))),
+                Err(e) if e.code() == E_NOTFOUND => Ok(None),
+                Err(e) => Err(com_err(e)),
+            }
+        }
     }
 
     fn all_endpoint_ids(&self) -> io::Result<Vec<String>> {

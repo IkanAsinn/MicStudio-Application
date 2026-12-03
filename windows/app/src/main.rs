@@ -95,7 +95,8 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
 
 const HELP: &str = "Mic Studio
   --install [--endpoint ID] [--user-sid SID] [--restart-audio]
-                              install the APO on the HyperX Cloud III mic (bypass mode)
+                              install the APO on one mic (bypass mode); without
+                              --endpoint: the Windows default mic
   --user-sid SID              account allowed to change settings without admin
                               (default: the account running the installer)
   --uninstall [--restart-audio]

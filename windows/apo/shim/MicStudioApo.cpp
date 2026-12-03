@@ -89,14 +89,16 @@ bool DataDirUtf8(std::string& out) {
     return ok;
 }
 
-// Format yang didukung: float32, mono, 48 kHz (PLAN.md). Format lain
-// ditolak di IsInputFormatSupported, jadi audiodg tidak memuat efek ini
-// dan audio tetap mengalir tanpa diproses.
-constexpr UINT32 kRate = 48000;
+// Format yang didukung: float32, 1-16 kanal, rate dari daftar Rust
+// (`msapo_format_supported`, D49). Rantai berjalan mono 48 kHz; format lain
+// disesuaikan di Rust. Format di luar daftar ditolak di
+// IsInputFormatSupported, jadi audiodg tidak memuat efek ini dan audio tetap
+// mengalir tanpa diproses (terbukti di VM untuk stereo 44,1 kHz sebelum D49).
+//
 // Frame diam tambahan (di luar latensi) yang dialirkan lewat rantai sebelum
 // buffer diam diteruskan tanpa proses: 100 ms, cukup untuk flush NS (8 frame
 // RNNoise = 80 ms) dan pelepasan gate/kompresor.
-constexpr UINT32 kSilenceFlushFrames = kRate / 10;
+constexpr UINT32 SilenceFlushFrames(UINT32 rate) { return rate / 10; }
 }  // namespace
 
 void ApoTrace(const char* fmt, ...) {
@@ -255,11 +257,10 @@ STDMETHODIMP CMicStudioApo::IsInputFormatSupported(IAudioMediaType* pOppositeFor
     DescribeFormat(pRequestedInputFormat, req, sizeof(req));
     DescribeFormat(pOppositeFormat, opp, sizeof(opp));
     const bool ok = f.guidFormatType == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT && f.dwBytesPerSampleContainer == 4 &&
-                    f.dwSamplesPerFrame >= 1 && f.dwSamplesPerFrame <= 16 && f.fFramesPerSecond == kRate;
+                    f.fFramesPerSecond >= 1.0f && f.fFramesPerSecond <= 192000.0f &&
+                    f.fFramesPerSecond == static_cast<float>(static_cast<UINT32>(f.fFramesPerSecond)) &&
+                    msapo_format_supported(static_cast<UINT32>(f.fFramesPerSecond), f.dwSamplesPerFrame) == 1;
     if (ok) {
-        // TODO(windows): jika mesin meminta format lain, sarankan float32 48 kHz lewat
-        // CreateAudioMediaType dan kembalikan S_FALSE (lihat SwapAPO).
-        // https://learn.microsoft.com/windows/win32/api/audiomediatype/nf-audiomediatype-createaudiomediatype
         hr = CBaseAudioProcessingObject::IsInputFormatSupported(pOppositeFormat, pRequestedInputFormat,
                                                                 ppSupportedInputFormat);
         ApoTrace("IsInputFormatSupported req=%s opp=%s -> basis hr=0x%08lX", req, opp, hr);
@@ -342,7 +343,7 @@ STDMETHODIMP_(void) CMicStudioApo::APOProcess(UINT32 nIn, APO_CONNECTION_PROPERT
         // audio kembali. Setelah ekor habis, buffer diam diteruskan apa adanya
         // tanpa diproses (hemat daya, flag diam tetap terlihat di hilir).
         std::memset(dst, 0, bytes);
-        const UINT32 flushFrames = (m_rust ? msapo_latency_frames(m_rust) : 0) + kSilenceFlushFrames;
+        const UINT32 flushFrames = (m_rust ? msapo_latency_frames(m_rust) : 0) + SilenceFlushFrames(m_sampleRate);
         if (m_rust != nullptr && m_silentFrames < flushFrames &&
             msapo_process(m_rust, dst, dst, frames) == MSAPO_OK) {
             flags = BUFFER_VALID;  // ekor nyata, bukan diam

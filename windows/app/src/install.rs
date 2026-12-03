@@ -66,10 +66,6 @@ pub const READ_FX_VALUES: &[&str] = &[
 /// semua [`READ_FX_VALUES`]).
 pub const WRITABLE_FX_VALUES: &[&str] = &[OUR_FX_SLOT, EFX_PROCESSING_MODES];
 
-/// Petunjuk nama perangkat target. TODO(windows): cocokkan juga hardware id
-/// (VID/PID USB) setelah diperiksa di perangkat asli; nama bisa diubah pengguna.
-pub const TARGET_NAME_HINTS: &[&str] = &["hyperx cloud iii", "hyperx cloud 3"];
-
 pub use micstudio_apo::install_state::{InstallState, INSTALL_STATE_FILE};
 use micstudio_apo::install_state::{INSTALL_FORMAT, INSTALL_VERSION, MAX_INSTALL_STATE_BYTES};
 
@@ -85,6 +81,12 @@ pub struct Endpoint {
 pub trait Platform {
     /// Endpoint capture yang aktif.
     fn capture_endpoints(&self) -> io::Result<Vec<Endpoint>>;
+    /// Id mic default Windows (peran Console), `None` bila tidak ada mic.
+    /// Dipakai bila `--endpoint` tidak diberikan (D48).
+    fn default_capture_endpoint(&self) -> io::Result<Option<String>>;
+    /// Format perangkat endpoint (rate, kanal) dari Windows, `None` bila
+    /// tidak terbaca. Dipakai health check (D49).
+    fn capture_format(&self, endpoint_id: &str) -> io::Result<Option<(u32, u32)>>;
     /// Id semua endpoint audio, capture **dan** render, aktif atau tidak.
     /// Dipakai untuk mencari CLSID kita yang mungkin ditulis ke endpoint lain
     /// (FxProperties bisa ditulis pengguna biasa).
@@ -110,9 +112,8 @@ pub trait Platform {
 
 #[derive(Debug)]
 pub enum InstallError {
+    /// Tidak ada mic default yang aktif, dan `--endpoint` tidak diberikan.
     NoTargetEndpoint,
-    /// Lebih dari satu kandidat; pengguna harus memilih (`--endpoint`).
-    AmbiguousEndpoint(Vec<Endpoint>),
     UnknownEndpoint(String),
     /// Endpoint sudah memakai APO lain. Tidak ditimpa.
     ForeignEffect(String),
@@ -133,8 +134,10 @@ pub enum InstallError {
 impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoTargetEndpoint => write!(f, "HyperX Cloud III mic not found"),
-            Self::AmbiguousEndpoint(v) => write!(f, "{} candidate endpoints; pick one", v.len()),
+            Self::NoTargetEndpoint => write!(
+                f,
+                "no active default microphone; pick one with --endpoint (ids are listed by --status)"
+            ),
             Self::UnknownEndpoint(id) => write!(f, "endpoint {id:?} does not exist"),
             Self::ForeignEffect(c) => {
                 write!(
@@ -261,15 +264,13 @@ pub struct Context<'a, P: Platform, S: Storage, St: SystemState> {
     pub now_unix: u64,
 }
 
-fn is_target(e: &Endpoint) -> bool {
-    let n = e.friendly_name.to_lowercase();
-    TARGET_NAME_HINTS.iter().any(|h| n.contains(h))
-}
-
-/// Pilih tepat satu endpoint. `explicit` = id dari `--endpoint`.
+/// Pilih tepat satu endpoint (D48: Mic Studio untuk mic apa pun).
+/// `explicit` = id dari `--endpoint`; tanpa itu dipakai mic default Windows
+/// (`default`), yang juga dipakai aplikasi lain. Endpoint harus aktif.
 pub fn select_endpoint(
     list: &[Endpoint],
     explicit: Option<&str>,
+    default: Option<&str>,
 ) -> Result<Endpoint, InstallError> {
     if let Some(id) = explicit {
         return list
@@ -278,12 +279,10 @@ pub fn select_endpoint(
             .cloned()
             .ok_or_else(|| InstallError::UnknownEndpoint(id.into()));
     }
-    let c: Vec<Endpoint> = list.iter().filter(|e| is_target(e)).cloned().collect();
-    match c.len() {
-        0 => Err(InstallError::NoTargetEndpoint),
-        1 => Ok(c.into_iter().next().unwrap_or_else(|| unreachable!())),
-        _ => Err(InstallError::AmbiguousEndpoint(c)),
-    }
+    default
+        .and_then(|id| list.iter().find(|e| e.id == id))
+        .cloned()
+        .ok_or(InstallError::NoTargetEndpoint)
 }
 
 fn our_value(clsid: &str) -> RegistryValue {
@@ -366,7 +365,7 @@ fn modes_created_on(state: Option<&InstallState>, pre: Option<&ApoRegistration>)
     }
 }
 
-fn read_install_state(paths: &Paths) -> Option<InstallState> {
+pub fn read_install_state(paths: &Paths) -> Option<InstallState> {
     let b = preset::fsio::read_limited(
         &paths.data_dir.join(INSTALL_STATE_FILE),
         MAX_INSTALL_STATE_BYTES,
@@ -655,7 +654,11 @@ pub fn preflight<P: Platform>(
     clsid: &str,
 ) -> Result<Endpoint, InstallError> {
     let list = platform.capture_endpoints()?;
-    let ep = select_endpoint(&list, explicit_endpoint)?;
+    let default = match explicit_endpoint {
+        Some(_) => None,
+        None => platform.default_capture_endpoint()?,
+    };
+    let ep = select_endpoint(&list, explicit_endpoint, default.as_deref())?;
     for other in platform.all_endpoint_ids()? {
         if other != ep.id && !our_slots(&platform.read_fx(&other)?).is_empty() {
             return Err(InstallError::AlreadyOnOtherEndpoint(other));
@@ -813,13 +816,21 @@ pub(crate) mod fake {
         /// Endpoint lain (render, atau capture tidak aktif): hanya id.
         pub others: Vec<String>,
         pub reg: BTreeMap<String, String>,
+        /// Mic default Windows (peran Console).
+        pub default: Option<String>,
+        /// Format perangkat per endpoint; tanpa entri dianggap mono 48 kHz.
+        pub formats: BTreeMap<String, (u32, u32)>,
         pub fail_write_fx: bool,
         pub fail_register: bool,
     }
 
     impl FakePlatform {
         pub fn new(names: &[(&str, &str)]) -> Self {
-            let mut p = Self::default();
+            // Seperti Windows: mic pertama menjadi default.
+            let mut p = Self {
+                default: names.first().map(|(id, _)| (*id).into()),
+                ..Self::default()
+            };
             for (id, name) in names {
                 p.endpoints.push(Endpoint {
                     id: (*id).into(),
@@ -836,6 +847,12 @@ pub(crate) mod fake {
     impl Platform for FakePlatform {
         fn capture_endpoints(&self) -> io::Result<Vec<Endpoint>> {
             Ok(self.endpoints.clone())
+        }
+        fn default_capture_endpoint(&self) -> io::Result<Option<String>> {
+            Ok(self.default.clone())
+        }
+        fn capture_format(&self, ep: &str) -> io::Result<Option<(u32, u32)>> {
+            Ok(Some(self.formats.get(ep).copied().unwrap_or((48_000, 1))))
         }
         fn all_endpoint_ids(&self) -> io::Result<Vec<String>> {
             Ok(self
@@ -1160,25 +1177,32 @@ mod tests {
 
     #[test]
     fn exactly_one_endpoint() {
-        let two = FakePlatform::new(&[
-            (CLOUD, "HyperX Cloud III"),
-            ("x", "HyperX Cloud III Wireless"),
-        ]);
-        assert!(matches!(
-            select_endpoint(&two.endpoints, None),
-            Err(InstallError::AmbiguousEndpoint(_))
-        ));
+        // Mic apa pun (D48): tanpa --endpoint dipakai mic default Windows,
+        // bukan nama perangkat tertentu.
+        let two = FakePlatform::new(&[(CLOUD, "HyperX Cloud III"), (OTHER, "EarPods")]);
         assert_eq!(
-            select_endpoint(&two.endpoints, Some(CLOUD)).unwrap().id,
+            select_endpoint(&two.endpoints, None, Some(OTHER))
+                .unwrap()
+                .id,
+            OTHER
+        );
+        assert_eq!(
+            select_endpoint(&two.endpoints, Some(CLOUD), Some(OTHER))
+                .unwrap()
+                .id,
             CLOUD
         );
         assert!(matches!(
-            select_endpoint(&two.endpoints, Some("nope")),
+            select_endpoint(&two.endpoints, Some("nope"), Some(OTHER)),
             Err(InstallError::UnknownEndpoint(_))
         ));
-        let none = FakePlatform::new(&[(OTHER, "Webcam")]);
+        // Tidak ada mic default, atau default tidak aktif: tidak menebak.
         assert!(matches!(
-            select_endpoint(&none.endpoints, None),
+            select_endpoint(&two.endpoints, None, None),
+            Err(InstallError::NoTargetEndpoint)
+        ));
+        assert!(matches!(
+            select_endpoint(&two.endpoints, None, Some("{0.0.1.00000000}.{gone}")),
             Err(InstallError::NoTargetEndpoint)
         ));
 
@@ -1199,7 +1223,8 @@ mod tests {
     #[test]
     fn preflight_rejects_without_side_effects() {
         let clsid = micstudio_apo::clsid::CLSID_RELEASE;
-        let none = FakePlatform::new(&[(OTHER, "Webcam")]);
+        let mut none = FakePlatform::new(&[(OTHER, "Webcam")]);
+        none.default = None;
         let before = none.reg.clone();
         assert!(matches!(
             preflight(&none, None, clsid),

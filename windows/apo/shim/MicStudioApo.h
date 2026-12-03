@@ -1,4 +1,4 @@
-// Kelas COM APO Mic Studio (endpoint effect / EFX pada mic Cloud 3).
+// Kelas COM APO Mic Studio (endpoint effect / EFX pada satu mic).
 //
 // BELUM DIUJI DI WINDOWS. Struktur mengikuti contoh resmi Microsoft
 // "SwapAPO" (Windows-driver-samples/audio/sysvad/APO/SwapAPO), yang memakai

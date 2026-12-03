@@ -496,3 +496,32 @@ Temuan:
 - **NS di EarPods tidak setenang di Cloud III.** Pada Cloud III, derau latar turun rata ke sekitar −100 dBFS. Pada EarPods, level hanya turun sekitar 16 dB dan naik-turun. Penyebabnya belum diketahui: bisa suara di dekat EarPods yang dikenali RNNoise sebagai suara bicara, atau sifat derau EarPods yang jauh lebih keras. Perlu didengarkan atau direkam dengan alat uji.
 - Pemilihan otomatis tanpa `--endpoint` tidak diuji ulang, karena dengan Cloud III tersambung hasilnya hanya memasang ulang ke Cloud III (sudah tercakup tes `select_endpoint`).
 - Belum diuji: mic dengan format lain (mic VMware stereo 44,1 kHz 16-bit tersedia di VM) dan driver yang sudah memakai slot `,7` sendiri.
+
+## Mic generik (D48) di VM (2026-12-03)
+
+`MicStudio.exe` baru (pemilihan mic default Windows), DLL sama. Tiga mic capture aktif: EarPods, Cloud III, dan mic virtual VMware (stereo, 44,1 kHz, 16-bit). Perangkat dinonaktifkan dengan `Disable-PnpDevice` untuk mengganti mic default.
+
+| Langkah | Hasil |
+| --- | --- |
+| `--install --restart-audio` tanpa `--endpoint`, tiga mic aktif | Windows memakai EarPods sebagai default (dicek dengan `mic_hold` tanpa id); `install.json` mencatat EarPods. Lolos |
+| Cloud III dan EarPods dinonaktifkan; `--install` tanpa `--endpoint` | default berpindah ke mic VMware, pemasang memilihnya. Lolos |
+| Mic VMware dengan efek aktif (+12 dB di `active.json`) | `apo-trace.log`: `IsInputFormatSupported req=float/2ch/44100Hz -> APOERR_FORMAT_NOT_SUPPORTED`, tanpa `LockForProcess`; stream `mic_hold` tetap terbuka 15 detik (exit 0), crash audiodg 0 |
+| Semua mic dinonaktifkan; `--install` | exit 1, "no active default microphone; pick one with --endpoint"; folder data dan CLSID tidak berubah. Lolos |
+| Semua perangkat diaktifkan lagi | `FxProperties` ketiga mic identik dengan sebelum uji EarPods; crash 0 |
+
+Batas uji: mic VMware mengirim senyap total (−inf dBFS) dengan maupun tanpa Mic Studio, jadi uji ini membuktikan stream tetap berjalan saat format ditolak, tetapi tidak bisa membuktikan isi audio lewat utuh. Perlu diulang dengan mic stereo yang benar-benar menangkap suara (mis. mic array laptop).
+
+Temuan: saat format ditolak, `--status` dan layar Status tetap "semua lolos", padahal efek tidak pernah berjalan di mic itu. Health check belum tahu format mic (P9).
+
+## Semua format mic diproses (D49) di VM (2026-12-03)
+
+DLL dan `MicStudio.exe` baru: rantai tetap mono 48 kHz, format lain disesuaikan di `dsp_core::adapt` (gabung kanal, resampling polifase, salin ke semua kanal). Format EarPods diubah lewat panel Sound (Advanced, "1 channel, 24 bit, 44100 Hz") untuk mendapat mic 44,1 kHz bersinyal, lalu dikembalikan ke 48 kHz.
+
+| Mic dan format | Hasil |
+| --- | --- |
+| Mic VMware, stereo 44,1 kHz | `IsInputFormatSupported 2ch/44100Hz -> basis S_OK`, `LockForProcess S_OK ch=2 rate=44100 rust=aktif` (sebelumnya ditolak); stream berjalan, crash 0. Mic ini senyap, jadi level tidak terukur |
+| EarPods, mono 44,1 kHz | `LockForProcess ch=1 rate=44100 rust=aktif`. Gain +12 dB hidup/mati bergantian tiap 6 detik: rata-rata hidup −18,3, mati −30,3 dBFS (selisih 12,0 dB; per pasang 8–16 dB karena derau EarPods tidak stabil). Crash 0, guard `pending` 0 |
+| Cloud III, mono 48 kHz (regresi jalur lama) | hidup −42,5 sampai −43,4, mati −54,3 sampai −54,9 dBFS: selisih 12 dB di keempat pasang. Crash 0 |
+| Pelepasan | `FxProperties` ketiga mic identik dengan awal, crash 0 |
+
+Belum diuji di VM: noise suppression pada jalur 44,1 kHz (tes unit di `dsp-core`), mic stereo bersinyal nyata, dan rate 16 kHz/96 kHz di perangkat sungguhan. `capture_format` (health check format) baru dicek kompilasi dan tes palsu.

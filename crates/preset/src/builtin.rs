@@ -1,7 +1,7 @@
 //! Sembilan preset bawaan sesuai tabel "Preset EQ bawaan" di PLAN.md.
 //!
-//! Angka-angka ini **titik awal** yang harus disetel dengan telinga dan mic
-//! Cloud 3 (Fase 1), bukan nilai terukur. Preset bawaan tidak bisa diubah;
+//! Angka-angka ini **titik awal** yang harus disetel dengan telinga dan
+//! beberapa mic (Fase 1), bukan nilai terukur. Preset bawaan tidak bisa diubah;
 //! pengguna menduplikasinya menjadi preset sendiri.
 //!
 //! Pemetaan istilah dinamika di tabel ke angka (lihat DECISIONS.md):

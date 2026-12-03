@@ -4,7 +4,7 @@ Panduan untuk agent yang mengerjakan repo ini. Baca sebelum menulis kode.
 
 ## Proyek
 
-**Mic Studio**: aplikasi Windows untuk headset USB HyperX Cloud 3 (tanpa software bawaan). Fitur: noise suppression, gate dan gain (sensitivitas mic), EQ dengan preset seperti G Hub, dan cadangan otomatis. Harus langsung terpakai di Discord, Teams, Zoom, dan browser, ringan di CPU/RAM/daya, dan sangat aman.
+**Mic Studio**: aplikasi Windows untuk mic apa pun (generik, D48; HyperX Cloud 3 USB adalah perangkat uji utama). Fitur: noise suppression, gate dan gain (sensitivitas mic), EQ dengan preset seperti G Hub, dan cadangan otomatis. Harus langsung terpakai di Discord, Teams, Zoom, dan browser, ringan di CPU/RAM/daya, dan sangat aman.
 
 Prioritas, berurutan: **aman, hasil suara bagus, hemat daya**. Waktu pengembangan bukan kendala. Jangan menambah fitur di luar rencana.
 
@@ -16,10 +16,10 @@ Prioritas, berurutan: **aman, hasil suara bagus, hemat daya**. Waktu pengembanga
 
 ## Arsitektur singkat
 
-- Pengiriman suara: **APO (Audio Processing Object)** sebagai endpoint effect (EFX, `,7`, beserta daftar mode EFX) pada endpoint mic Cloud 3 (hasil riset Fase 4, DECISIONS D35), berjalan di `audiodg.exe` mode user. Tanpa virtual cable, tanpa driver kernel. Equalizer APO hanya jalur sementara/cadangan.
+- Pengiriman suara: **APO (Audio Processing Object)** sebagai endpoint effect (EFX, `,7`, beserta daftar mode EFX) pada satu endpoint mic pilihan pengguna (hasil riset Fase 4, DECISIONS D35; generik sejak D48), berjalan di `audiodg.exe` mode user. Tanpa virtual cable, tanpa driver kernel. Equalizer APO hanya jalur sementara/cadangan.
 - Inti DSP di Rust (`dsp-core`), dipakai app uji, harness, dan APO. Shim C++ tipis untuk COM.
 - Rantai: gain, high-pass, noise suppression, gate, EQ, kompresor, limiter. Noise suppression modular (RNNoise untuk profil Hemat, model lebih kuat untuk Kualitas).
-- Format mic: mono, 24-bit, 48 kHz, frame 10 ms.
+- Rantai: mono, 48 kHz, frame 10 ms. Mic stereo/array dan rate lain (8–192 kHz) disesuaikan lewat penggabungan kanal dan resampling (D49).
 
 ## Aturan keras
 

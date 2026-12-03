@@ -159,3 +159,27 @@ fn compile_does_not_allocate() {
     });
     assert_eq!(n, 0);
 }
+
+/// Jalur penyesuaian format (D49): mic stereo/array dan rate selain 48 kHz.
+#[test]
+fn format_adapter_does_not_allocate() {
+    for (rate, ch) in [(44_100u32, 2u32), (16_000, 1), (48_000, 4), (96_000, 2)] {
+        let mut a = dsp_core::FormatAdapter::new(rate, ch).unwrap();
+        let mut proc = Processor::new(48_000, NsProfile::Hemat).unwrap();
+        proc.apply_compiled(&CompiledParams::compile(&full_params(), 48_000));
+        proc.set_effects_enabled(true);
+        proc.reset();
+        let frames = rate as usize / 100;
+        let mut buf = vec![0.01f32; 3_000 * ch as usize];
+        let n = watched(|| {
+            for i in 0..50 {
+                let len = (frames + i % 7) * ch as usize;
+                a.process(&mut buf[..len], &mut proc);
+            }
+            // Panggilan lebih panjang dari satu potongan internal.
+            a.process(&mut buf, &mut proc);
+            a.reset();
+        });
+        assert_eq!(n, 0, "{rate} Hz {ch} kanal: {n} alokasi");
+    }
+}

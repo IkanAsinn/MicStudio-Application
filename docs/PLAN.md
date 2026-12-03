@@ -2,11 +2,11 @@
 
 Nov 29, 2026 · @IkanAsin
 
-Mic Studio adalah aplikasi tray ringan untuk HyperX Cloud 3 (USB) yang menambah EQ, gate, dan noise suppression lewat APO buatan sendiri, dengan prioritas aman, hasil bagus, dan hemat daya.
+Mic Studio adalah aplikasi tray ringan untuk mic apa pun di Windows (awalnya dikembangkan dan diuji dengan HyperX Cloud 3 USB; sejak D48 generik) yang menambah EQ, gate, dan noise suppression lewat APO buatan sendiri, dengan prioritas aman, hasil bagus, dan hemat daya.
 
 ## Tujuan
 
-Membuat aplikasi Windows untuk mic HyperX Cloud 3 USB yang punya EQ dengan preset (seperti G Hub), gate dan atur sensitivitas, dan noise suppression, hasilnya langsung terpakai di Discord, Teams, Zoom, dan browser tanpa memilih mic virtual.
+Membuat aplikasi Windows untuk mic apa pun (headset USB, mic USB, mic bawaan; HyperX Cloud 3 sebagai perangkat uji utama) yang punya EQ dengan preset (seperti G Hub), gate dan atur sensitivitas, dan noise suppression, hasilnya langsung terpakai di Discord, Teams, Zoom, dan browser tanpa memilih mic virtual.
 
 **Prioritas, berurutan:** aman, hasil suara bagus, hemat CPU/RAM/daya. Waktu pengembangan bukan kendala.
 
@@ -27,7 +27,7 @@ Membuat aplikasi Windows untuk mic HyperX Cloud 3 USB yang punya EQ dengan prese
 
 ## Arsitektur
 
-Pemrosesan berjalan sebagai APO di engine audio Windows, bukan virtual cable. Discord, Teams, dan browser tetap memakai mic Cloud 3 seperti biasa, dan efeknya aktif sejak Windows menyala.
+Pemrosesan berjalan sebagai APO di engine audio Windows, bukan virtual cable. Discord, Teams, dan browser tetap memakai mic yang sama seperti biasa, dan efeknya aktif sejak Windows menyala.
 
 &#91;embedded content: arsitektur · mic, engine audio, APO, pengendali\]
 
@@ -76,7 +76,7 @@ Mic Studio membawa preset buatan sendiri dengan tujuan serupa preset bawaan G Hu
 | Jernih | Artikulasi tajam untuk suara yang teredam | HP 90 Hz, -2 dB di 300 Hz, +3 dB di 5 kHz, shelf +2 dB di 10 kHz | Kompresor sedang |
 | Radio/Telepon | Efek suara radio | HP 300 Hz, LP 3,4 kHz | Kompresor kuat |
 
-Angka di tabel hanyalah titik awal untuk disetel dengan telinga dan mic Cloud 3 di Fase 1, bukan nilai terukur.
+Angka di tabel hanyalah titik awal untuk disetel dengan telinga dan beberapa mic (Cloud 3 dan mic lain) di Fase 1, bukan nilai terukur.
 
 **Sistem preset**
 
@@ -106,14 +106,14 @@ Total sekitar 4-5 bulan paruh waktu. Setelah Fase 3, aplikasi sudah bisa dipakai
 
 ## Testing
 
-Tujuan pengujian: risiko kecil di laptop. Cloud dan CI menutup bug kode dan input; risiko integrasi dengan Windows 11 dan Cloud 3 hanya bisa ditutup di Windows asli, dengan mitigasi.
+Tujuan pengujian: risiko kecil di laptop. Cloud dan CI menutup bug kode dan input; risiko integrasi dengan Windows 11 dan perangkat mic hanya bisa ditutup di Windows asli, dengan mitigasi.
 
 | Lapisan | Yang diuji | Di mana | Risiko ke PC |
 | --- | --- | --- | --- |
 | 0. Offline | Unit test `dsp-core`, WAV acuan, fuzz parser (preset, impor, cadangan), uji NaN/batas, cek alokasi memori, benchmark kasus terburuk 10 ms, `miri` | Cloud, CI | Nol |
 | 1. Harness | DLL APO dimuat di aplikasi uji (tanpa registrasi): format audio, ukuran buffer, ribuan siklus mulai/berhenti, konfigurasi rusak | Runner Windows (GitHub Actions) | Nol |
 | 2. Terisolasi | Registrasi APO sungguhan, installer/uninstaller (registry sebelum-sesudah identik), soak 8 jam, cabut-colok USB, sleep/resume, uji pemulihan dari cadangan | VHDX native boot atau VM dengan snapshot | Terisolasi |
-| 3. PC utama | Verifikasi akhir dengan mic Cloud 3 | Laptop | Rendah, dengan cadangan |
+| 3. PC utama | Verifikasi akhir dengan mic Cloud 3 dan setidaknya satu mic lain | Laptop | Rendah, dengan cadangan |
 
 **Gerbang sebelum menyentuh laptop**
 
@@ -129,7 +129,7 @@ Tujuan pengujian: risiko kecil di laptop. Cloud dan CI menutup bug kode dan inpu
 2. Pasang dalam **mode bypass**: APO termuat, suara lewat tanpa diubah.
 3. Pakai normal beberapa hari, pantau Event Viewer untuk crash `audiodg.exe`.
 4. Aktifkan blok satu per satu: EQ, lalu gate, lalu noise suppression.
-5. Pasang hanya ke endpoint mic Cloud 3.
+5. Pasang hanya ke satu endpoint mic (pilihan pengguna, atau mic default Windows; D48).
 
 **Batas cloud:** Lingkungan Claude Code cloud adalah Linux. Lapisan 0 dan tuning suara (kirim sampel rekaman, terima WAV hasil proses) bisa di sana; Lapisan 1 butuh runner Windows; Lapisan 2 dan 3 butuh Windows asli. Benchmark CPU di cloud hanya relatif, angka final diukur di laptop.
 
@@ -139,7 +139,7 @@ Aplikasi mencadangkan sendiri file yang rentan rusak, supaya pengguna tidak perl
 
 | Yang dicadangkan | Kenapa rentan | Kapan |
 | --- | --- | --- |
-| Registrasi APO di endpoint mic Cloud 3 (registry) | Update driver atau Windows bisa menghapus atau merusaknya; paling kritis | Sebelum pemasangan, update, dan tombol Perbaiki |
+| Registrasi APO di endpoint mic yang dipilih (registry) | Update driver atau Windows bisa menghapus atau merusaknya; paling kritis | Sebelum pemasangan, update, dan tombol Perbaiki |
 | File preset aktif dan daftar preset (`ProgramData`) | Satu file rusak membuat APO jatuh ke bypass | Setiap preset berubah (snapshot ringan) |
 | Pengaturan aplikasi (autostart, profil Hemat/Kualitas, hotkey) | Sering berubah | Saat berubah |
 | Salinan DLL APO versi terakhir yang stabil | Agar Perbaiki bisa memasang ulang tanpa internet | Saat versi baru dinyatakan stabil |
@@ -186,7 +186,7 @@ APO berjalan di user-mode, jadi BSOD praktis tidak ikut dalam jalur ini; dampak 
 1. Cek hal sepele: device default, mute, gate atau gain terlalu tinggi, cabut-colok USB.
 2. Restart layanan audio: `Restart-Service audiosrv -Force` (PowerShell Administrator).
 3. Matikan efek: saklar Efek Aktif/Mati di aplikasi, atau hapus APO dari device; restart layanan audio lagi.
-4. Uninstall entri Cloud 3 di Device Manager, lalu cabut dan colok USB.
+4. Uninstall entri mic di Device Manager, lalu cabut dan colok USB.
 5. Impor cadangan registry endpoint, atau System Restore.
 6. Jika audio crash sejak boot: Safe Mode atau Windows Recovery, lalu uninstall APO atau restore.
 
@@ -205,7 +205,7 @@ Penyebab dicari di Event Viewer (Application, faulting application `audiodg.exe`
 
 **Hasil bagus**
 
-- Penekan noise modular: RNNoise (profil Hemat) dan model lebih kuat seperti DeepFilterNet (profil Kualitas), dibenchmark dulu di mic Cloud 3.
+- Penekan noise modular: RNNoise (profil Hemat) dan model lebih kuat seperti DeepFilterNet (profil Kualitas), dibenchmark dulu di Cloud 3 dan mic lain.
 - Chain: Gain, high-pass, noise suppression, gate, EQ, kompresor, limiter. Noise dibuang sebelum EQ dan kompresor.
 - Gain hardware lewat `IAudioEndpointVolume`; gate dan gain tambahan di software supaya konsisten walau firmware membatasi rentang gain.
 - Matikan noise suppression/AGC di Discord dan Teams agar suara tidak diproses dua kali.

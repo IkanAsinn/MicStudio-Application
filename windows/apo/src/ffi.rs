@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use dsp_core::exchange::{self, ParamReceiver, ParamSender};
-use dsp_core::{ChainParams, CompiledParams, NsProfile, Processor};
+use dsp_core::{
+    format_supported, ChainParams, CompiledParams, FormatAdapter, NsProfile, Processor,
+};
 use preset::{decide_active, ActiveDecision};
 
 use crate::init_guard::{FileMarker, GuardDecision, InitGuard, ProcessState};
@@ -27,7 +29,7 @@ use crate::install_state::{InstallState, INSTALL_STATE_FILE};
 
 /// Versi ABI; shim C++ menolak DLL dengan versi berbeda.
 /// Versi 2: `msapo_open` menerima id endpoint.
-pub const MSAPO_ABI_VERSION: u32 = 2;
+pub const MSAPO_ABI_VERSION: u32 = 3;
 /// Batas frame per panggilan (pengaman terhadap nilai liar dari host).
 pub const MAX_FRAMES_PER_CALL: u32 = 1 << 16;
 
@@ -98,6 +100,9 @@ fn debug_crash_requested(dir: &Path) -> bool {
 struct RtState {
     processor: Processor,
     rx: ParamReceiver<CompiledParams>,
+    /// Mic selain mono 48 kHz (D49): penggabungan kanal dan resampling ke
+    /// rantai mono 48 kHz. `None` = jalur langsung mono 48 kHz.
+    adapter: Option<FormatAdapter>,
 }
 
 /// Objek APO yang dipegang shim C++ (pointer opak).
@@ -105,7 +110,10 @@ pub struct MsApo {
     rt: UnsafeCell<Option<RtState>>,
     tx: Mutex<ParamSender<CompiledParams>>,
     channels: u32,
-    sample_rate: u32,
+    /// Rate rantai: 48 kHz bila format disesuaikan, selain itu rate perangkat.
+    chain_rate: u32,
+    /// Format perangkat tidak bisa diproses: selalu disalin apa adanya.
+    unsupported: bool,
     latency_frames: u32,
     /// Saklar Efek Aktif/Mati yang diminta (dibaca thread audio tiap blok).
     effects_wanted: AtomicBool,
@@ -153,24 +161,43 @@ impl MsApo {
                 GuardDecision::Proceed,
             ) => (*params, *effects_enabled, *profile, true),
         };
-        let mut processor = Processor::new(sample_rate, profile).ok()?;
-        let compiled = CompiledParams::compile(&params, sample_rate);
+        // Mono 48 kHz memakai jalur langsung. Format lain yang didukung
+        // disesuaikan ke rantai mono 48 kHz (D49); sisanya disalin apa adanya.
+        let native = channels == 1 && sample_rate == dsp_core::SAMPLE_RATE;
+        let adapter = if native {
+            None
+        } else {
+            FormatAdapter::new(sample_rate, channels)
+        };
+        let unsupported = !native && adapter.is_none();
+        let chain_rate = if adapter.is_some() {
+            dsp_core::SAMPLE_RATE
+        } else {
+            sample_rate
+        };
+        let mut processor = Processor::new(chain_rate, profile).ok()?;
+        let compiled = CompiledParams::compile(&params, chain_rate);
         processor.apply_compiled(&compiled);
-        let effects = effects && allowed && channels == 1;
+        let effects = effects && allowed && !unsupported;
         processor.set_effects_enabled(effects);
         processor.reset();
-        // Fail-open dan multikanal disalin langsung (tanpa tunda), jadi latensinya 0.
-        let latency_frames = if allowed && channels == 1 {
-            processor.latency() as u32
-        } else {
-            0
+        // Fail-open dan format tak didukung disalin langsung (tanpa tunda).
+        let latency_frames = match (&adapter, allowed && !unsupported) {
+            (_, false) => 0,
+            (Some(a), true) => a.latency(sample_rate, processor.latency()) as u32,
+            (None, true) => processor.latency() as u32,
         };
         let (tx, rx) = exchange::channel(compiled);
         Some(Self {
-            rt: UnsafeCell::new(Some(RtState { processor, rx })),
+            rt: UnsafeCell::new(Some(RtState {
+                processor,
+                rx,
+                adapter,
+            })),
             tx: Mutex::new(tx),
             channels,
-            sample_rate,
+            chain_rate,
+            unsupported,
             latency_frames,
             effects_wanted: AtomicBool::new(effects),
             effects_allowed: allowed,
@@ -188,7 +215,7 @@ impl MsApo {
         let n = frames as usize * self.channels as usize;
         // Fail-open (konfigurasi hilang/rusak atau penanda inisialisasi):
         // salin apa adanya, tanpa tunda dan tanpa melewati rantai.
-        if !self.effects_allowed || self.poisoned.load(Ordering::Relaxed) || self.channels != 1 {
+        if !self.effects_allowed || self.poisoned.load(Ordering::Relaxed) || self.unsupported {
             // SAFETY: kontrak fungsi; `copy` aman untuk wilayah yang tumpang tindih.
             unsafe { std::ptr::copy(input, output, n) };
             return MSAPO_PASSTHROUGH;
@@ -211,7 +238,10 @@ impl MsApo {
         }
         // SAFETY: `output` valid untuk `n` float dan tidak dipakai bersamaan.
         let buf = unsafe { std::slice::from_raw_parts_mut(output, n) };
-        rt.processor.process(buf);
+        match rt.adapter.as_mut() {
+            Some(a) => a.process(buf, &mut rt.processor),
+            None => rt.processor.process(buf),
+        }
         MSAPO_OK
     }
 
@@ -228,7 +258,7 @@ impl MsApo {
                 ..
             } => {
                 // Kompilasi (trigonometri) di thread kontrol, bukan audio.
-                let c = CompiledParams::compile(&params, self.sample_rate);
+                let c = CompiledParams::compile(&params, self.chain_rate);
                 match self.tx.lock() {
                     Ok(mut tx) => tx.publish(c),
                     Err(_) => return MSAPO_E_INVALID,
@@ -493,6 +523,9 @@ pub unsafe extern "C" fn msapo_reset(h: *const MsApo) {
             // SAFETY: kontrak fungsi (tidak bersamaan dengan proses).
             if let Some(rt) = unsafe { &mut *a.rt.get() } {
                 rt.processor.reset();
+                if let Some(ad) = rt.adapter.as_mut() {
+                    ad.reset();
+                }
             }
         });
     }
@@ -505,6 +538,13 @@ pub unsafe extern "C" fn msapo_reset(h: *const MsApo) {
 #[no_mangle]
 pub unsafe extern "C" fn msapo_latency_frames(h: *const MsApo) -> u32 {
     unsafe { h.as_ref() }.map_or(0, |a| a.latency_frames)
+}
+
+/// 1 bila format perangkat bisa diproses (D49), 0 bila efek tidak bisa
+/// dimuat untuk format itu. Dipakai shim di `IsInputFormatSupported`.
+#[no_mangle]
+pub extern "C" fn msapo_format_supported(sample_rate: u32, channels: u32) -> i32 {
+    i32::from(format_supported(sample_rate, channels))
 }
 
 /// 1 bila objek sudah "poisoned" (pernah panic) dan hanya menyalin.
@@ -574,14 +614,31 @@ mod tests {
         assert!(out[d..].iter().all(|&v| v == 0.9), "efek tidak boleh aktif");
     }
 
+    /// D49: stereo 44,1 kHz diproses (kanal digabung, rate disesuaikan);
+    /// format yang tidak didukung tetap disalin apa adanya.
     #[test]
-    fn multichannel_is_passthrough() {
-        let a = MsApo::new(48_000, 2, Some(&active(true)), GuardDecision::Proceed).unwrap();
-        let input: Vec<f32> = (0..960).map(|i| i as f32 / 960.0).collect();
-        let mut out = vec![0.0f32; 960];
-        let r = unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 480) };
+    fn other_formats_are_processed_or_copied() {
+        let a = MsApo::new(44_100, 2, Some(&active(true)), GuardDecision::Proceed).unwrap();
+        assert!(!a.unsupported);
+        assert!(a.latency_frames > 0);
+        let input: Vec<f32> = (0..8_820)
+            .map(|i| 0.1 * ((i / 2) as f32 * 0.07).sin())
+            .collect();
+        let mut out = vec![0.0f32; 8_820];
+        let r = unsafe { a.process_raw(input.as_ptr(), out.as_mut_ptr(), 4_410) };
+        assert_eq!(r, MSAPO_OK);
+        assert!(out.chunks(2).all(|f| f[0] == f[1] && f[0].is_finite()));
+        assert!(out.iter().any(|&v| v != 0.0));
+
+        let b = MsApo::new(47_000, 2, Some(&active(true)), GuardDecision::Proceed).unwrap();
+        assert!(b.unsupported);
+        assert_eq!(b.latency_frames, 0);
+        let mut out = vec![0.0f32; 8_820];
+        let r = unsafe { b.process_raw(input.as_ptr(), out.as_mut_ptr(), 4_410) };
         assert_eq!(r, MSAPO_PASSTHROUGH);
         assert_eq!(out, input);
+        assert_eq!(msapo_format_supported(44_100, 2), 1);
+        assert_eq!(msapo_format_supported(47_000, 2), 0);
     }
 
     #[test]
@@ -697,6 +754,9 @@ mod tests {
         let h = include_str!("../shim/micstudio_apo.h");
         assert!(h.contains(&format!("#define MSAPO_ABI_VERSION {MSAPO_ABI_VERSION}u")));
         assert!(h.contains("const uint8_t* endpoint_utf8, size_t endpoint_len);"));
+        assert!(
+            h.contains("int32_t msapo_format_supported(uint32_t sample_rate, uint32_t channels);")
+        );
     }
 
     #[test]
