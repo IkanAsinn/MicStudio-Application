@@ -552,3 +552,40 @@ Mic VMware senyap karena kartu suara VM tidak tersambung ke host (`sound.startCo
 | Pelepasan | `FxProperties` ketiga mic identik dengan sebelum pemasangan, crash 0 |
 
 Batas: sinyal dari host kemungkinan mono yang disalin ke dua kanal, jadi uji ini membuktikan jalur stereo (gabung kanal, resampling 44,1 kHz, salin balik) dengan sinyal nyata, bukan perilaku pada dua kanal yang berbeda isinya (dicakup tes unit). `mic_hold` hanya mengukur RMS gabungan, tidak memeriksa kesamaan kanal di perangkat.
+
+## Sleep/resume dan cold boot di VM (2026-12-03)
+
+Mic Studio dipasang di Cloud III (48 kHz) dengan `user/active.json` gain +12 dB. Yang diuji adalah gain APO dari berkas itu. Penerapan ulang gain mic Windows (IAudioEndpointVolume) setelah resume belum ada di aplikasi (PROGRESS, "Belum dikerjakan"), jadi tidak diuji.
+
+Cara ukur: gain hidup/mati bergantian tiap 6 detik (fase `ab`). Peralihan terjadi sekitar 3 detik setelah jadwal (runas ditambah interval pantau 500 ms), jadi rata-rata diambil dari detik ke-4 sampai ke-7 tiap segmen. Jendela lama (detik 2–5) mencampur dua keadaan dan memberi angka sekitar 7,6 dB pada data yang sama.
+
+| Keadaan | Hasil |
+| --- | --- |
+| Sebelum tidur | hidup −41,0/−42,7/−42,4/−42,8, mati −53,7/−54,8/−54,8/−54,1 dBFS: 12,1 dB rata-rata (per pasang 11,3–12,7). Crash 0, `pending` 0 |
+| Tidur | Guest hanya mendukung Standby S1 (`powercfg -a`: S2, S3, hibernate, dan S0 tidak didukung firmware VM). Saat guest masuk S1, VMware men-suspend seluruh VM ke disk, sehingga timer bangun guest tidak bisa membangunkannya; VM dilanjutkan dengan `vmrun start`. Windows di guest mencatat "The system has returned from a low power state" (tidur 14:45:18Z, bangun 14:48:14Z) |
+| Stream terbuka melewati tidur | `mic_hold` berjalan sampai tidur, lalu sesudah resume berhenti dengan `AUDCLNT_E_DEVICE_INVALIDATED` (0x88890004) karena headset USB terlepas. APO menutup bersih (`UnlockForProcess`), crash 0, `pending` 0 |
+| USB sesudah resume | VMware mengembalikan Cloud III dan EarPods ke host ("Disconnecting missing device") dan tidak menyambungkannya lagi; pemilik repo menyambungkan ulang lewat menu VM. Ini perilaku USB passthrough VMware, bukan Mic Studio |
+| Sesudah resume (headset disambung ulang) | hidup −44,1/−44,8/−43,6/−43,4, mati −56,2/−54,6/−54,2/−55,0 dBFS: 11,0 dB rata-rata (per pasang 9,8–12,1; plateau per detik sekitar −43,5 lawan −55). Crash 0, `pending` 0 |
+| Cold boot | `vmrun stop soft` lalu `start`. Crash 0, `pending` 0. Headset lagi-lagi tidak tersambung otomatis; health check melaporkan `EndpointAbsent` dengan benar sampai headset disambung ulang, lalu `[]` |
+| Sesudah cold boot | Percobaan pertama tidak terpakai: mic senyap digital (−inf) 20 detik pertama setelah USB tersambung, dan runas pertama setelah boot lambat (jeda sampai 18 detik), jadi peralihan meleset. APO sudah aktif (`LockForProcess S_OK ch=1 rate=48000 rust=aktif`). Ulangan: hidup −42,5/−41,0/−41,5/−42,0, mati −55,5/−51,7/−53,7/−52,5 dBFS: 11,6 dB rata-rata (per pasang 10,5–13,0). Crash 0 |
+| Pelepasan | `FxProperties` ketiga mic identik dengan ekspor bersih sesudah pelepasan sebelumnya (06:16), crash 0, folder data hanya berisi `backups` |
+
+Batas: VM tidak punya S3 atau Modern Standby, dan USB passthrough terlepas saat VM di-suspend, jadi ini bukan tidur laptop yang sesungguhnya. Di laptop (Lapisan 3), headset USB biasanya tetap terhubung atau dienumerasi ulang oleh Windows sendiri; uji itu perlu diulang di sana. Senyap 20 detik setelah USB tersambung sejalan dengan temuan lama "mic diam setelah pemasangan" dan juga perlu diamati di laptop.
+
+## Nama MicStudio, shortcut, dan preset Flat (2026-12-04)
+
+Build b686ee4 ditambah perbaikan preset Flat. Headset kini masuk ke VM sendiri saat VM menyala: `.vmx` (enkripsi parsial, entri biasa berlaku) diberi `usb.autoConnect.device0 = "0x03f0:0x089d"` saat VM mati. Selama VM berjalan, headset tidak tersedia di host.
+
+| Uji | Hasil |
+| --- | --- |
+| Cold boot dengan sambung otomatis | Cloud III `OK` di guest tanpa sambung ulang manual |
+| Mic tanpa pengguna login | Setelah cold boot tanpa login, `mic_hold` lewat vmrun membaca senyap digital (−inf) 50 detik walau APO termuat (`LockForProcess`). Setelah pengguna login, sinyal normal. Uji audio di VM harus menunggu login |
+| `--install --endpoint` Cloud III | DLL dan `MicStudioUi.exe` disalin ke `Program Files\MicStudio`; `MicStudio.lnk` dibuat di Start menu semua pengguna (target salinan Program Files, folder kerja dan ikon dari exe itu, deskripsi "MicStudio"). Pemilik folder, kedua berkas, dan shortcut: Administrators; pengguna biasa tidak punya hak tulis. Nama COM dan APO "MicStudio APO". `FileDescription`/`ProductName` kedua exe "MicStudio". Health check `[]`, crash 0 |
+| Gain +12 dB A/B (setelah login) | hidup −43,1/−42,7/−43,2/−43,3, mati −55,2/−55,2/−55,1/−55,3 dBFS: 12,1 dB rata-rata. Crash 0, `pending` 0 |
+| Pasang ulang berkas sama | `--uninstall` menghapus shortcut; `--install` lagi: DLL dan jendela "used as is", shortcut dibuat lagi |
+| Windows Search "MicStudio" | Shortcut "MicStudio" muncul di Apps. Tetapi hasil teratas adalah `MicStudioUi.exe`, dan `MicStudio.exe` serta `MicStudioApoHarness.exe` juga muncul: indeks Windows Search memuat salinan lepas di `C:\Users\Public\ms` (folder di bawah `C:\Users` diindeks). Salinan di Program Files tidak diindeks. Pada pengguna sungguhan, folder unduhan berisi `MicStudio.exe` dan `MicStudioUi.exe` akan menimbulkan entri yang sama |
+| Buka lewat shortcut | Proses `C:\Program Files\MicStudio\MicStudioUi.exe`, judul "MicStudio", kartu perangkat "Microphone (HyperX Cloud III)", Effects on |
+| Preset Flat | Ukuran jendela tetap 1040×680 saat berganti Voice Boost, Flat, Broadcast, Flat (UI Automation). Di host, build lama mengecil 1300→1125 px saat Flat, build baru tetap 1300 px |
+| `--uninstall` | Shortcut dihapus ("Start menu shortcut removed."), `FxProperties` kedua mic identik dengan sebelum pemasangan, data hanya `backups`, DLL dan `MicStudioUi.exe` tetap di Program Files (D37), crash 0 |
+
+Sebab preset Flat mengecilkan jendela: Flat tidak punya band, jadi baris kartu band (`for` kosong di `HorizontalLayout`) punya lebar maksimum 0 di Slint. Batas itu merambat ke jendela, yang lalu dipaksa ke `min-width` 900 px. Perbaikan: pengisi `horizontal-stretch: 1` saat daftar kartu kosong.

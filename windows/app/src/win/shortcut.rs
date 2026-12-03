@@ -1,6 +1,6 @@
 //! Shortcut Start menu "MicStudio" untuk semua pengguna (D51), agar Windows
 //! Search menampilkan aplikasi bernama MicStudio, bukan nama berkas.
-//! BELUM DIUJI DI WINDOWS.
+//! Terbukti di VM 2026-12-04 (buat, buka, hapus); belum di PC utama.
 //!
 //! Lokasi: `FOLDERID_CommonPrograms` (hanya admin yang bisa menulis), tujuan:
 //! `MicStudioUi.exe` di `Program Files\MicStudio` (juga hanya admin, D37).

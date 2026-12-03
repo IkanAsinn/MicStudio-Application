@@ -1,4 +1,5 @@
-//! Menyalin DLL APO ke `Program Files\MicStudio` (D37). BELUM DIUJI DI WINDOWS.
+//! Menyalin DLL APO dan `MicStudioUi.exe` ke `Program Files\MicStudio` (D37, D51).
+//! Terbukti di VM (salin, "used as is", izin Administrators); belum di PC utama.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};

@@ -443,6 +443,9 @@ component EqualizerPage inherits VerticalLayout {
         spacing: 12px;
         height: 96px;
         opacity: root.effects-on ? 1 : 0.45;
+        // Preset tanpa band (Flat): `for` kosong membuat lebar maksimum baris 0,
+        // yang merambat ke jendela dan mengecilkannya. Pengisi ini mencegahnya.
+        if root.cards.length == 0: Rectangle { horizontal-stretch: 1; }
         for c in root.cards: Rectangle {
             horizontal-stretch: 1;
             border-radius: 10px;

@@ -69,7 +69,7 @@ Hasil sejauh ini ada di `docs/research/fase4/equalizer-apo-vm.md`. VM: VMware Wo
 1. Ekspor dulu key `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture` (cadangan manual).
 2. `MicStudio.exe --uninstall` pada sistem bersih (harus no-op), lalu `--install`, `--status`, `--uninstall`. Bandingkan ekspor registry sebelum dan sesudah: **harus identik**. Gerbang: "Installer dan uninstaller lolos uji registry sebelum-sesudah". **Lolos di VM** (2026-11-30, langkah 7 Fase 4).
 3. Uji gagal di tengah (cabut hak admin, DLL hilang): pastikan rollback.
-4. Soak 8 jam dengan rekaman berjalan, cabut-colok USB berulang, sleep/resume, cold boot. Pantau Event Viewer (Application, faulting application `audiodg.exe`).
+4. Soak 8 jam dengan rekaman berjalan, cabut-colok USB berulang, sleep/resume, cold boot. Sleep/resume (S1) dan cold boot **lolos di VM** 2026-12-03 (`docs/research/fase4/micstudio-apo-vm.md`); di laptop perlu diulang dengan S3/Modern Standby yang sungguhan. Pantau Event Viewer (Application, faulting application `audiodg.exe`).
 5. Uji penanda inisialisasi: paksa crash `audiodg.exe` (build debug dengan panic sengaja) 3 kali, pastikan APO bypass, lalu `--repair`. Uji juga kebalikannya: 4 aplikasi atau lebih membuka mic bersamaan, lalu tutup; APO **tidak** boleh bypass. Catat juga apakah shutdown/restart Windows saat mic sedang dipakai (mis. Discord terbuka) dihitung sebagai crash; bila ya, tiga kali restart seperti itu mematikan efek (D30).
 6. Uji pemulihan dari cadangan: `--restore-last-good`.
 
