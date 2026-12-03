@@ -24,7 +24,7 @@ pub enum Issue {
     /// Nilai EFX atau mode EFX hilang/berubah, mis. setelah update driver,
     /// atau dihapus pengguna biasa (FxProperties bisa ditulis tanpa admin).
     RegistrationMissing(String),
-    /// CLSID Mic Studio ada di endpoint lain (capture atau render). APO
+    /// CLSID MicStudio ada di endpoint lain (capture atau render). APO
     /// menolak dimuat di sana; bersihkan dengan `--uninstall` lalu `--install`.
     RegisteredOnOtherEndpoint(String),
     ComServerMissing,

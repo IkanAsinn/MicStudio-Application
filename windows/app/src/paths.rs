@@ -23,6 +23,8 @@ pub const DLL_NAME: &str = if cfg!(debug_assertions) {
 };
 pub const DLL_NAME_RELEASE: &str = "MicStudioApo.dll";
 pub const DLL_NAME_DEBUG: &str = "MicStudioApo-debug.dll";
+/// Jendela dan tray; disalin pemasang ke samping DLL, tujuan shortcut (D51).
+pub const WINDOW_EXE_NAME: &str = "MicStudioUi.exe";
 
 /// Bangun [`Paths`] dari folder dasar (`ProgramData` dan `ProgramFiles`).
 pub fn paths_from(program_data: &Path, program_files: &Path) -> Paths {

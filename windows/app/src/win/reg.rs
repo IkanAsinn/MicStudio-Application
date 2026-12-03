@@ -145,7 +145,7 @@ pub fn delete_value(key: &Key, name: &str) -> io::Result<()> {
     r.ok().map_err(|_| err(r))
 }
 
-/// Hapus key beserta isinya. Hanya dipakai untuk key milik Mic Studio
+/// Hapus key beserta isinya. Hanya dipakai untuk key milik MicStudio
 /// (CLSID sendiri); pemanggil wajib memastikan itu.
 pub fn delete_tree(root: HKEY, path: &str) -> io::Result<()> {
     let p = wide(path);

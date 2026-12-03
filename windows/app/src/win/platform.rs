@@ -48,7 +48,7 @@ const IID_AUDIO_PROCESSING_OBJECT: &str = "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10
 /// `APO_FLAG_INPLACE | SAMPLESPERFRAME_MUST_MATCH | FRAMESPERSECOND_MUST_MATCH
 /// | BITSPERSAMPLE_MUST_MATCH` = 0xF. Harus sama dengan `sm_RegProperties` di
 /// `windows/apo/shim/MicStudioApo.cpp`. Equalizer APO memakai 0xD (tanpa
-/// SAMPLESPERFRAME) karena bisa mengubah jumlah kanal; Mic Studio tidak.
+/// SAMPLESPERFRAME) karena bisa mengubah jumlah kanal; MicStudio tidak.
 const APO_FLAGS: u32 = 0xF;
 
 /// Nilai DWORD entri `AudioProcessingObjects` (urutan sama dengan Equalizer APO).
@@ -296,7 +296,7 @@ impl Platform for WinPlatform {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "value not managed by Mic Studio",
+                "value not managed by MicStudio",
             )
         };
         for v in set {
@@ -334,7 +334,7 @@ impl Platform for WinPlatform {
             if !READ_FX_VALUES.contains(n) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "value not managed by Mic Studio",
+                    "value not managed by MicStudio",
                 ));
             }
             reg::delete_value(&key, n)?;
@@ -367,7 +367,7 @@ impl Platform for WinPlatform {
         if !is_clsid(clsid) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "CLSID does not belong to Mic Studio",
+                "CLSID does not belong to MicStudio",
             ));
         }
         let dll = dll
@@ -399,11 +399,11 @@ impl Platform for WinPlatform {
     }
 
     fn unregister_com(&mut self, clsid: &str) -> io::Result<bool> {
-        // Hanya CLSID milik Mic Studio yang boleh dihapus.
+        // Hanya CLSID milik MicStudio yang boleh dihapus.
         if !is_clsid(clsid) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "CLSID does not belong to Mic Studio",
+                "CLSID does not belong to MicStudio",
             ));
         }
         let mut removed = false;

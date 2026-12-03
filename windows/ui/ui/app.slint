@@ -1,4 +1,4 @@
-// Jendela Mic Studio, mengikuti docs/mockup/*.dc.html (D43).
+// Jendela MicStudio, mengikuti docs/mockup/*.dc.html (D43).
 // Setelan ditulis ke user\active.json oleh src/app.rs (D42); file ini hanya tampilan.
 
 import { Slider, ScrollView, AboutSlint } from "std-widgets.slint";
@@ -667,7 +667,7 @@ component BackupPage inherits VerticalLayout {
         rows: root.rows;
     }
     Text {
-        text: "Keeps the 10 most recent backups, plus last good and before install. Creating and restoring backups needs admin: MicStudio.exe --restore-last-good.";
+        text: "Keeps the 10 most recent backups, plus last good and before install. Creating and restoring backups needs admin: MicStudio --restore-last-good.";
         font-size: 12px;
         color: Theme.muted;
         wrap: word-wrap;
@@ -708,7 +708,7 @@ component StatusPage inherits VerticalLayout {
             spacing: 10px;
             Text { text: "Emergency"; font-size: 14px; font-weight: 600; color: Theme.text; }
             Text {
-                text: "If the audio misbehaves, turn effects off first. Run the repair commands above as admin from the Mic Studio folder.";
+                text: "If the audio misbehaves, turn effects off first. Run the repair commands above as admin from the MicStudio folder.";
                 font-size: 13px;
                 color: Theme.muted;
                 wrap: word-wrap;
@@ -730,7 +730,7 @@ component AboutPage inherits VerticalLayout {
         spacing: 16px;
         PageHeader {
             title: "About";
-            subtitle: "Mic Studio: EQ, gate and noise suppression for your microphone. No telemetry; audio is never written to disk or sent over the network.";
+            subtitle: "MicStudio: EQ, gate and noise suppression for your microphone. No telemetry; audio is never written to disk or sent over the network.";
         }
     }
     Card {
@@ -744,7 +744,7 @@ component AboutPage inherits VerticalLayout {
 }
 
 export component AppWindow inherits Window {
-    title: "Mic Studio";
+    title: "MicStudio";
     icon: @image-url("../assets/micstudio-256.png");
     preferred-width: 1040px;
     preferred-height: 680px;

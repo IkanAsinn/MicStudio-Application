@@ -12,8 +12,8 @@ fn main() {
         // Logo di Explorer, taskbar, dan Alt+Tab (dibuat oleh assets/render_icon.py).
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/micstudio.ico")
-            .set("ProductName", "Mic Studio")
-            .set("FileDescription", "Mic Studio");
+            .set("ProductName", "MicStudio")
+            .set("FileDescription", "MicStudio");
         res.compile().expect("resource ikon Windows");
     }
 }

@@ -93,7 +93,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     Ok(cmd)
 }
 
-const HELP: &str = "Mic Studio
+const HELP: &str = "MicStudio
   --install [--endpoint ID] [--user-sid SID] [--restart-audio]
                               install the APO on one mic (bypass mode); without
                               --endpoint: the Windows default mic

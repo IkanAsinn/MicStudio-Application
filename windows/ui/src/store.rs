@@ -3,7 +3,7 @@
 //!
 //! Jendela berjalan sebagai pengguna biasa. Folder `user` dibuat dan diberi
 //! hak oleh pemasang (admin); jendela tidak pernah membuat folder itu
-//! sendiri. Bila folder tidak ada, Mic Studio dianggap belum terpasang dan
+//! sendiri. Bila folder tidak ada, MicStudio dianggap belum terpasang dan
 //! perubahan tetap di memori (pratinjau).
 //!
 //! Pembacaan memakai aturan yang sama dengan APO (tanpa mengikuti tautan,
@@ -24,7 +24,7 @@ use preset::settings::{parse_active, ActiveConfig, MAX_ACTIVE_BYTES};
 pub enum Loaded {
     /// Berkas sah: inilah yang sedang diterapkan APO.
     Valid(ActiveConfig),
-    /// Folder `user` tidak ada: Mic Studio belum terpasang.
+    /// Folder `user` tidak ada: MicStudio belum terpasang.
     NotInstalled,
     /// Folder ada, tetapi berkas hilang, rusak, atau berupa tautan. APO
     /// menganggapnya efek mati (fail-open). Alasan untuk diagnosis.
@@ -127,12 +127,12 @@ impl Link {
             ),
             Link::NotInstalled => (
                 false,
-                "Mic Studio is not installed: changes are a preview only and do not reach the mic."
+                "MicStudio is not installed: changes are a preview only and do not reach the mic."
                     .into(),
             ),
             Link::Denied => (
                 false,
-                "This Windows account is not allowed to change the mic settings. Ask an admin to reinstall Mic Studio for this account (MicStudio.exe --install --user-sid <SID of this account>)."
+                "This Windows account is not allowed to change the mic settings. Ask an admin to reinstall MicStudio for this account (MicStudio --install --user-sid <SID of this account>)."
                     .into(),
             ),
             Link::Error(e) => (false, format!("Failed to save settings: {e}")),

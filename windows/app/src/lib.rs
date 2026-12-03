@@ -1,4 +1,4 @@
-//! Aplikasi Mic Studio (sisi kendali, di luar `audiodg.exe`).
+//! Aplikasi MicStudio (sisi kendali, di luar `audiodg.exe`).
 //!
 //! - [`install`]: pemasangan/pelepasan APO, logika portabel yang diuji di
 //!   Linux dengan platform palsu;

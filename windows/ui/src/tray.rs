@@ -159,7 +159,7 @@ impl Tray {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 CLASS,
-                w!("Mic Studio"),
+                w!("MicStudio"),
                 WS_OVERLAPPED,
                 0,
                 0,
@@ -293,7 +293,7 @@ fn show_menu(hwnd: HWND) -> Option<Action> {
         menu,
         MF_STRING | MF_GRAYED,
         0,
-        &format!("Mic Studio: {}", m.status),
+        &format!("MicStudio: {}", m.status),
     );
     append(menu, MF_SEPARATOR, 0, "");
     for (i, (name, on)) in m.presets.iter().enumerate() {
@@ -317,7 +317,7 @@ fn show_menu(hwnd: HWND) -> Option<Action> {
         CMD_AUTOSTART,
         "Start with Windows",
     );
-    append(menu, MF_STRING, CMD_OPEN, "Open Mic Studio");
+    append(menu, MF_STRING, CMD_OPEN, "Open MicStudio");
     append(menu, MF_STRING, CMD_QUIT, "Exit (effects keep running)");
     let mut pt = POINT::default();
     // SAFETY: menu dan jendela valid. SetForegroundWindow dan WM_NULL
@@ -375,7 +375,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         m if m != 0 && m == taskbar_created => {
             if let Some((h, icon)) = ICON.with(|i| *i.borrow()) {
-                add_icon(h, icon, "Mic Studio");
+                add_icon(h, icon, "MicStudio");
             }
             LRESULT(0)
         }

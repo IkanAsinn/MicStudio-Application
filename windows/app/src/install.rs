@@ -19,9 +19,9 @@ use backup::items::{ApoRegistration, RegistryValue, REGISTRATION_FORMAT};
 use backup::store::{BackupError, SnapshotKind, PRE_INSTALL_FILE};
 use backup::{BackupStore, ItemKind, RegistryStore, Storage, SystemState};
 
-/// Nilai FxProperties yang dibaca dan ditulis Mic Studio.
+/// Nilai FxProperties yang dibaca dan ditulis MicStudio.
 ///
-/// Mic Studio dipasang sebagai **EFX** (`PKEY_FX_EndpointEffectClsid`, `,7`)
+/// MicStudio dipasang sebagai **EFX** (`PKEY_FX_EndpointEffectClsid`, `,7`)
 /// ditambah daftar mode pemrosesan EFX (`{d3993a3f-…},7`, REG_MULTI_SZ,
 /// mode Default). DECISIONS D35, uji VM `docs/research/fase4/micstudio-apo-vm.md`:
 /// tanpa daftar mode itu EFX diabaikan Windows diam-diam; dengan itu APO
@@ -45,7 +45,7 @@ pub const EFFECT_SLOTS: &[&str] = &[
     FX_COMPOSITE_MODE_EFFECT_CLSID,
     FX_COMPOSITE_ENDPOINT_EFFECT_CLSID,
 ];
-/// Slot tempat CLSID Mic Studio ditulis (EFX).
+/// Slot tempat CLSID MicStudio ditulis (EFX).
 pub const OUR_FX_SLOT: &str = FX_ENDPOINT_EFFECT_CLSID;
 /// Mode pemrosesan yang didukung EFX (REG_MULTI_SZ). Nomor `,7` mengikuti
 /// slot EFX; terbukti di VM (D35).
@@ -148,7 +148,7 @@ impl std::fmt::Display for InstallError {
             Self::AlreadyOnOtherEndpoint(id) => {
                 write!(f, "the APO is already installed on another endpoint ({id})")
             }
-            Self::NotInstalled => write!(f, "Mic Studio APO is not installed"),
+            Self::NotInstalled => write!(f, "MicStudio APO is not installed"),
             Self::Backup(e) => write!(f, "backup: {e}"),
             Self::Io(e) => write!(f, "{e}"),
             Self::RolledBack {
@@ -223,7 +223,7 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
                 && v.name != EFX_PROCESSING_MODES
         }) {
             return Err(invalid(
-                "snapshot contains registry values Mic Studio does not manage",
+                "snapshot contains registry values MicStudio does not manage",
             ));
         }
         // Pemulihan cadangan tidak pernah mengubah registrasi APO: memasang
@@ -264,7 +264,7 @@ pub struct Context<'a, P: Platform, S: Storage, St: SystemState> {
     pub now_unix: u64,
 }
 
-/// Pilih tepat satu endpoint (D48: Mic Studio untuk mic apa pun).
+/// Pilih tepat satu endpoint (D48: MicStudio untuk mic apa pun).
 /// `explicit` = id dari `--endpoint`; tanpa itu dipakai mic default Windows
 /// (`default`), yang juga dipakai aplikasi lain. Endpoint harus aktif.
 pub fn select_endpoint(
@@ -301,7 +301,7 @@ fn our_modes_value() -> RegistryValue {
     }
 }
 
-/// CLSID Mic Studio (rilis atau debug). Huruf besar/kecil diabaikan agar nilai
+/// CLSID MicStudio (rilis atau debug). Huruf besar/kecil diabaikan agar nilai
 /// yang ditulis pihak lain dengan ejaan berbeda tetap dikenali.
 fn is_our_clsid(c: &str) -> bool {
     c.eq_ignore_ascii_case(micstudio_apo::clsid::CLSID_RELEASE)
@@ -674,7 +674,7 @@ pub fn preflight<P: Platform>(
         // CLSID kita di slot lain atau dengan profil lain: bukan hasil
         // pemasangan ini. Bersihkan dulu lewat --uninstall.
         return Err(InstallError::ForeignEffect(
-            "Mic Studio CLSID is in another slot or profile; run --uninstall first".into(),
+            "MicStudio CLSID is in another slot or profile; run --uninstall first".into(),
         ));
     }
     Ok(ep)

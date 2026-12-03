@@ -1,4 +1,4 @@
-//! `MicStudioUi.exe`: tray dan jendela Mic Studio (D43, D46). Tidak
+//! `MicStudioUi.exe`: tray dan jendela MicStudio (D43, D46). Tidak
 //! memerlukan admin; menulis `ProgramData\MicStudio\user\active.json` hanya
 //! bila folder itu sudah dibuat pemasang (D42).
 //!
@@ -20,13 +20,13 @@ fn main() {
         }
     };
     if let Err(e) = micstudio_ui::app::run(launch) {
-        eprintln!("Mic Studio failed: {e}");
+        eprintln!("MicStudio failed: {e}");
         std::process::exit(1);
     }
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Mic Studio is only available on Windows.");
+    eprintln!("MicStudio is only available on Windows.");
     std::process::exit(2);
 }

@@ -62,6 +62,30 @@ fn data_dir_missing(p: &Paths) -> bool {
     matches!(std::fs::symlink_metadata(&p.data_dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// Salin jendela ke `Program Files\MicStudio` (D37), periksa izinnya, lalu
+/// buat shortcut Start menu ke salinan itu (D51).
+fn install_window(p: &Paths) -> Result<String, String> {
+    let dir = p.dll.parent().ok_or("program folder unknown")?;
+    let exe = dir.join(crate::paths::WINDOW_EXE_NAME);
+    let copied = super::deploy::deploy_file(&exe, super::deploy::Kind::Window)?;
+    // Shortcut semua pengguna hanya boleh menunjuk berkas yang tidak bisa
+    // diganti pengguna biasa.
+    super::dll_acl::verify_dll(&exe)
+        .map_err(|e| format!("{} is not secure: {e}", exe.display()))?;
+    let lnk = super::shortcut::create(&exe)?;
+    Ok(format!("{copied}\nStart menu shortcut: {}", lnk.display()))
+}
+
+/// Hapus shortcut Start menu; berkas program tetap ada (D37). Galat hanya
+/// peringatan agar pelepasan registry tidak terhalang.
+fn remove_shortcut() {
+    match super::shortcut::remove() {
+        Ok(true) => println!("Start menu shortcut removed."),
+        Ok(false) => {}
+        Err(e) => eprintln!("Warning: Start menu shortcut not removed: {e}"),
+    }
+}
+
 pub fn uninstall(restart_audio: bool) -> R {
     let p = paths()?;
     let mut platform = WinPlatform::new()?;
@@ -71,6 +95,7 @@ pub fn uninstall(restart_audio: bool) -> R {
         let r = install::uninstall_registry_only(&mut platform)?;
         println!("{r:#?}");
         super::autostart::set_enabled(false)?;
+        remove_shortcut();
         return finish_audio(restart_audio);
     }
     // Jangan membaca atau menghapus berkas di folder yang bisa dikendalikan
@@ -82,6 +107,7 @@ pub fn uninstall(restart_audio: bool) -> R {
             let r = install::uninstall_registry_only(&mut platform)?;
             println!("{r:#?}");
             super::autostart::set_enabled(false)?;
+            remove_shortcut();
             // Tetap lepas DLL dari audiodg bila diminta; galatnya tidak
             // menutupi galat folder di bawah.
             if let Err(e) = finish_audio(restart_audio) {
@@ -113,6 +139,7 @@ pub fn uninstall(restart_audio: bool) -> R {
     // Autostart dan audio diurus walau langkah berkas gagal, agar DLL tetap
     // dilepas dari audiodg; galat berkas dilaporkan sesudahnya.
     let autostart = super::autostart::set_enabled(false);
+    remove_shortcut();
     let audio = finish_audio(restart_audio);
     let r = r?;
     println!("{r:#?}");
@@ -168,6 +195,12 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
     }
     user_dir.grant()?;
     println!("{r:#?}");
+    // Shortcut Start menu "MicStudio" (D51). Kegagalan hanya peringatan: APO
+    // sudah terpasang dan jendela tetap bisa dibuka langsung.
+    match install_window(&p) {
+        Ok(m) => println!("{m}"),
+        Err(e) => eprintln!("Warning: Start menu shortcut not created: {e}"),
+    }
     println!(
         "Settings can be changed without admin by {} ({}).",
         user.name, user.sid
@@ -214,7 +247,7 @@ pub fn repair() -> R {
     let p = paths()?;
     if data_dir_missing(&p) {
         return Err(format!(
-            "Mic Studio is not installed ({} does not exist)",
+            "MicStudio is not installed ({} does not exist)",
             p.data_dir.display()
         )
         .into());

@@ -20,9 +20,9 @@ pub const fn current() -> &'static str {
 
 /// Nama tampilan untuk profil build saat ini (sama dengan `shim/clsid.h`).
 pub const FRIENDLY_NAME: &str = if cfg!(debug_assertions) {
-    "Mic Studio APO (debug)"
+    "MicStudio APO (debug)"
 } else {
-    "Mic Studio APO"
+    "MicStudio APO"
 };
 
 #[cfg(test)]

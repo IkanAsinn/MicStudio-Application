@@ -46,7 +46,7 @@ fn row(title: impl Into<String>, note: impl Into<String>, tone: Tone) -> Row {
 /// `--install` pada pemasangan yang setengah hilang memperbaikinya. SID
 /// disebut agar folder setelan tetap milik akun ini, bukan akun admin.
 const FIX_INSTALL: &str =
-    "Fix as admin: MicStudio.exe --install --user-sid <SID of this account> --restart-audio.";
+    "Fix as admin: MicStudio --install --user-sid <SID of this account> --restart-audio.";
 
 /// Kartu perangkat di panel kiri: (nama, keterangan). `name` = nama mic
 /// tempat APO terpasang (`health::installed_device_name`); tidak ada nama
@@ -54,7 +54,7 @@ const FIX_INSTALL: &str =
 /// lewat `--endpoint`.
 pub fn device_card(issues: &[Issue], name: Option<&str>) -> (String, String) {
     let (t, d) = if issues.contains(&Issue::NotInstalled) {
-        ("No mic set up", "Mic Studio is not installed")
+        ("No mic set up", "MicStudio is not installed")
     } else if issues.contains(&Issue::InstallStateCorrupt) {
         ("Unknown mic", "Install record is damaged")
     } else if issues.iter().any(|i| matches!(i, Issue::EndpointAbsent(_))) {
@@ -76,8 +76,8 @@ pub fn device_card_unknown() -> (String, String) {
 pub fn status_rows(issues: &[Issue], name: Option<&str>) -> Vec<Row> {
     if issues.contains(&Issue::NotInstalled) {
         return vec![row(
-            "Mic Studio is not installed",
-            "The APO is not registered on the mic. Install as admin: MicStudio.exe --install.",
+            "MicStudio is not installed",
+            "The APO is not registered on the mic. Install as admin: MicStudio --install.",
             Tone::Muted,
         )];
     }
@@ -153,7 +153,7 @@ pub fn status_rows(issues: &[Issue], name: Option<&str>) -> Vec<Row> {
         row(
             "APO registered on another device",
             format!(
-                "{} (the APO refuses to run there). Clean up as admin: MicStudio.exe --uninstall, then --install.",
+                "{} (the APO refuses to run there). Clean up as admin: MicStudio --uninstall, then --install.",
                 others.join(", ")
             ),
             Tone::Warn,
@@ -169,7 +169,7 @@ pub fn status_rows(issues: &[Issue], name: Option<&str>) -> Vec<Row> {
     } else if issues.contains(&Issue::ApoDisabledByGuard) {
         row(
             "Effects were turned off automatically",
-            "The APO failed to start several times, so it was turned off for safety. Once the cause is fixed, run as admin: MicStudio.exe --repair, then unplug and replug the headset.",
+            "The APO failed to start several times, so it was turned off for safety. Once the cause is fixed, run as admin: MicStudio --repair, then unplug and replug the headset.",
             Tone::Bad,
         )
     } else {
@@ -292,7 +292,7 @@ pub fn backup_empty(b: &Backups) -> Option<(String, String)> {
     let (t, d) = match b {
         Backups::NotInstalled => (
             "No backups yet".to_string(),
-            "The first backup is made when Mic Studio is installed (before install, locked)."
+            "The first backup is made when MicStudio is installed (before install, locked)."
                 .to_string(),
         ),
         Backups::Denied => (
@@ -314,7 +314,7 @@ pub fn backup_empty(b: &Backups) -> Option<(String, String)> {
 pub fn status_failed(why: &str) -> Vec<Row> {
     vec![row(
         "Checks failed",
-        format!("{why}. Run MicStudio.exe --status as admin for details."),
+        format!("{why}. Run MicStudio --status as admin for details."),
         Tone::Warn,
     )]
 }

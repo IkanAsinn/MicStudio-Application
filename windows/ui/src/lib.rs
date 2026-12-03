@@ -1,4 +1,4 @@
-//! Jendela dan tray Mic Studio (D43, D46).
+//! Jendela dan tray MicStudio (D43, D46).
 //!
 //! - [`model`]: model tampilan portabel (kurva EQ, kartu band, format angka),
 //!   diuji di Linux;

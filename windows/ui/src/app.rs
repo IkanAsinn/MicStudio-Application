@@ -1,4 +1,4 @@
-//! Aplikasi Mic Studio: tray dan jendela Slint (hanya Windows). **BELUM
+//! Aplikasi MicStudio: tray dan jendela Slint (hanya Windows). **BELUM
 //! DIUJI DI WINDOWS** kecuali dicatat di PROGRESS.md.
 //!
 //! Satu proses per sesi login (D46). Tray hidup selama aplikasi berjalan;
@@ -8,7 +8,7 @@
 //! (D42); APO menerapkannya saat stream berjalan (D34).
 //!
 //! Slider ditulis setelah jeda singkat agar tidak menulis puluhan kali per
-//! detik. Bila Mic Studio belum terpasang, perubahan tetap di memori sebagai
+//! detik. Bila MicStudio belum terpasang, perubahan tetap di memori sebagai
 //! pratinjau. Bila akun ini tidak diberi hak atau penulisan gagal, tampilan
 //! kembali ke setelan yang terakhir diketahui ada di berkas (D44). Bilah
 //! status dan tooltip tray menjelaskan keadaannya.
@@ -204,7 +204,7 @@ fn show_all(ui: &AppWindow, c: &Controller) {
 }
 
 fn tray_tip(c: &Controller) -> String {
-    format!("Mic Studio: {}", c.tray_status())
+    format!("MicStudio: {}", c.tray_status())
 }
 
 /// Perbarui tooltip tray (bila tray ada dan tidak sedang dipinjam).
@@ -570,7 +570,7 @@ fn open_window() {
             }
             Err(e) => {
                 if let Some(t) = &app.tray {
-                    t.set_tip(&format!("Mic Studio: the window failed to open ({e})"));
+                    t.set_tip(&format!("MicStudio: the window failed to open ({e})"));
                 }
             }
         }
@@ -670,7 +670,7 @@ fn handle(a: Action) {
             if let Err(e) = micstudio_app::win::autostart::set_enabled(!on) {
                 with_app(|app| {
                     if let Some(t) = &app.tray {
-                        t.set_tip(&format!("Mic Studio: failed to change autostart ({e})"));
+                        t.set_tip(&format!("MicStudio: failed to change autostart ({e})"));
                     }
                 });
             }
