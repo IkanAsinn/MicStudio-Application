@@ -85,7 +85,7 @@ pub fn get_raw(key: &Key, name: &str) -> io::Result<Option<(REG_VALUE_TYPE, Vec<
     if len > 64 * 1024 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "nilai registry terlalu besar",
+            "registry value is too large",
         ));
     }
     let mut buf = vec![0u8; len as usize];

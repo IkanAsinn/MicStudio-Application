@@ -72,13 +72,13 @@ fn trusted(sid: &str) -> bool {
 /// mengubah objek; selain itu alasan penolakan.
 pub fn check(sec: &ObjectSecurity) -> Result<(), String> {
     if sec.reparse_point {
-        return Err("adalah link/junction".into());
+        return Err("is a link/junction".into());
     }
     if !trusted(&sec.owner) {
-        return Err(format!("pemiliknya {} (bukan admin/SYSTEM)", sec.owner));
+        return Err(format!("owner is {} (not admin/SYSTEM)", sec.owner));
     }
     let Some(aces) = &sec.dacl else {
-        return Err("tanpa DACL (semua orang punya akses penuh)".into());
+        return Err("no DACL (everyone has full access)".into());
     };
     for a in aces {
         if !a.allow || a.inherit_only || trusted(&a.sid) {
@@ -88,7 +88,10 @@ pub fn check(sec: &ObjectSecurity) -> Result<(), String> {
             continue;
         }
         if a.mask & WRITE_RIGHTS != 0 {
-            return Err(format!("{} punya hak tulis (mask 0x{:08x})", a.sid, a.mask));
+            return Err(format!(
+                "{} has write access (mask 0x{:08x})",
+                a.sid, a.mask
+            ));
         }
     }
     Ok(())

@@ -38,7 +38,7 @@ impl DirStorage {
         if !is_safe_name(name) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "nama berkas tidak sah",
+                "invalid file name",
             ));
         }
         Ok(self.dir.join(name))

@@ -14,7 +14,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .unwrap_or_else(|| Path::new("."));
     let file_name = path
         .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path tanpa nama berkas"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
     let mut tmp_name = std::ffi::OsString::from(".");
     tmp_name.push(file_name);
     tmp_name.push(format!(".tmp-{}", std::process::id()));
@@ -62,7 +62,7 @@ pub fn read_limited(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     if buf.len() > max {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("berkas melebihi {max} byte"),
+            format!("file exceeds {max} bytes"),
         ));
     }
     Ok(buf)
@@ -81,7 +81,7 @@ pub fn read_limited_nofollow(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     if buf.len() > max {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("berkas melebihi {max} byte"),
+            format!("file exceeds {max} bytes"),
         ));
     }
     Ok(buf)
@@ -134,10 +134,10 @@ fn open_nofollow(path: &Path) -> io::Result<File> {
         .open(path)?;
     let attrs = f.metadata()?.file_attributes();
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(not_plain(path, "tautan atau reparse point"));
+        return Err(not_plain(path, "link or reparse point"));
     }
     if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        return Err(not_plain(path, "bukan berkas"));
+        return Err(not_plain(path, "not a file"));
     }
     let mut info = ByHandleFileInformation::default();
     // SAFETY: handle valid milik `f`; `info` cukup besar untuk struktur Win32.
@@ -145,7 +145,7 @@ fn open_nofollow(path: &Path) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     if info.links != 1 {
-        return Err(not_plain(path, "punya hardlink lain"));
+        return Err(not_plain(path, "has other hardlinks"));
     }
     Ok(f)
 }
@@ -161,15 +161,15 @@ fn open_nofollow(path: &Path) -> io::Result<File> {
         return Err(not_plain(path, "tautan"));
     }
     if !before.is_file() {
-        return Err(not_plain(path, "bukan berkas"));
+        return Err(not_plain(path, "not a file"));
     }
     let f = File::open(path)?;
     let m = f.metadata()?;
     if m.dev() != before.dev() || m.ino() != before.ino() {
-        return Err(not_plain(path, "berubah saat dibuka"));
+        return Err(not_plain(path, "changed while opening"));
     }
     if m.nlink() != 1 {
-        return Err(not_plain(path, "punya hardlink lain"));
+        return Err(not_plain(path, "has other hardlinks"));
     }
     Ok(f)
 }
@@ -187,7 +187,7 @@ pub fn write_new_then_rename(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .unwrap_or_else(|| Path::new("."));
     let file_name = path
         .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path tanpa nama berkas"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());

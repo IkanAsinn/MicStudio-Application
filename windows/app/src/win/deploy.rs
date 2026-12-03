@@ -24,12 +24,12 @@ fn read_limited(path: &Path) -> io::Result<Vec<u8>> {
     let f = File::open(path)?;
     let len = f.metadata()?.len();
     if !f.metadata()?.is_file() || len > MAX_DLL_BYTES {
-        return Err(io::Error::other("bukan berkas DLL yang wajar"));
+        return Err(io::Error::other("not a plausible DLL file"));
     }
     let mut buf = Vec::with_capacity(len as usize);
     f.take(MAX_DLL_BYTES + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > MAX_DLL_BYTES {
-        return Err(io::Error::other("DLL terlalu besar"));
+        return Err(io::Error::other("DLL is too large"));
     }
     Ok(buf)
 }
@@ -51,14 +51,14 @@ fn same_file(a: &Path, b: &Path) -> bool {
 pub fn deploy_dll(dest: &Path) -> Result<String, String> {
     let dir = dest
         .parent()
-        .ok_or_else(|| format!("{}: tanpa folder induk", dest.display()))?;
+        .ok_or_else(|| format!("{}: no parent folder", dest.display()))?;
     let name = dest
         .file_name()
-        .ok_or_else(|| format!("{}: tanpa nama berkas", dest.display()))?;
-    let exe = std::env::current_exe().map_err(|e| format!("lokasi MicStudio.exe: {e}"))?;
+        .ok_or_else(|| format!("{}: no file name", dest.display()))?;
+    let exe = std::env::current_exe().map_err(|e| format!("location of MicStudio.exe: {e}"))?;
     let source: PathBuf = exe
         .parent()
-        .ok_or("lokasi MicStudio.exe tanpa folder")?
+        .ok_or("MicStudio.exe location has no folder")?
         .join(name);
 
     let source_exists = source.is_file();
@@ -81,14 +81,14 @@ pub fn deploy_dll(dest: &Path) -> Result<String, String> {
     });
     match action {
         DeployAction::Missing => Err(format!(
-            "DLL APO tidak ada: letakkan {} di samping MicStudio.exe ({})",
+            "APO DLL missing: put {} next to MicStudio.exe ({})",
             name.to_string_lossy(),
             source.display()
         )),
-        DeployAction::UseExisting => Ok(format!("DLL dipakai apa adanya: {}", dest.display())),
+        DeployAction::UseExisting => Ok(format!("DLL used as is: {}", dest.display())),
         DeployAction::Copy => {
             super::secure_dir::ensure_program_dir(dir)?;
-            let bytes = src_bytes.ok_or("isi DLL sumber tidak terbaca")?;
+            let bytes = src_bytes.ok_or("source DLL cannot be read")?;
             let tmp = dir.join(format!("{}.new", name.to_string_lossy()));
             // Sisa percobaan sebelumnya (folder sudah diverifikasi aman).
             let _ = std::fs::remove_file(&tmp);
@@ -105,7 +105,7 @@ pub fn deploy_dll(dest: &Path) -> Result<String, String> {
                 )
             })?;
             Ok(format!(
-                "DLL disalin: {} -> {}",
+                "DLL copied: {} -> {}",
                 source.display(),
                 dest.display()
             ))

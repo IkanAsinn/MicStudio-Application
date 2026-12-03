@@ -19,7 +19,7 @@ pub fn parse(args: &[String]) -> Result<Launch, String> {
         [] => Ok(Launch::Open),
         [a] if a == AUTOSTART_FLAG => Ok(Launch::Autostart),
         _ => Err(format!(
-            "argumen tidak dikenal: {}. Pakai tanpa argumen, atau {AUTOSTART_FLAG}.",
+            "unknown argument: {}. Run without arguments, or with {AUTOSTART_FLAG}.",
             args.join(" ")
         )),
     }

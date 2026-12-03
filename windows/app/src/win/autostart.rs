@@ -17,7 +17,7 @@ pub fn set_enabled(enabled: bool) -> io::Result<()> {
         let cmd = run_command(&exe).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "path aplikasi tidak bisa dikutip aman",
+                "the app path cannot be quoted safely",
             )
         })?;
         reg::set_sz(&key, RUN_VALUE_NAME, &cmd)

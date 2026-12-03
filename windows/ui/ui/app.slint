@@ -118,7 +118,7 @@ component PowerToggle inherits Rectangle {
     background: touch.has-hover ? Theme.selected : transparent;
     accessible-role: switch;
     accessible-checked: on;
-    accessible-label: on ? "Efek aktif" : "Efek mati";
+    accessible-label: on ? "Effects on" : "Effects off";
     accessible-action-default => { root.toggled(); }
     row := HorizontalLayout {
         padding-left: 10px;
@@ -138,7 +138,7 @@ component PowerToggle inherits Rectangle {
             }
         }
         Text {
-            text: root.on ? "Efek aktif" : "Efek mati";
+            text: root.on ? "Effects on" : "Effects off";
             color: root.on ? Theme.text : Theme.text-soft;
             font-size: 14px;
             font-weight: 600;
@@ -213,7 +213,7 @@ component EffectsOffBanner inherits Rectangle {
             tone: Theme.warn;
         }
         Text {
-            text: "Efek mati. Suara asli dikirim ke Discord dan Teams. Pengaturan di bawah tetap bisa diubah dan aktif lagi saat efek dinyalakan.";
+            text: "Effects are off. Your unprocessed voice goes to Discord and Teams. You can still change the settings below; they apply when effects are turned back on.";
             color: Theme.warn-text;
             font-size: 13px;
             wrap: word-wrap;
@@ -327,7 +327,7 @@ component EqualizerPage inherits VerticalLayout {
             spacing: 8px;
             alignment: end;
             Button {
-                text: "Bandingkan A/B";
+                text: "Compare A/B";
                 enabled: false;
             }
             Button {
@@ -373,7 +373,7 @@ component EqualizerPage inherits VerticalLayout {
                 stroke-width: 2.5px;
                 fill: transparent;
                 accessible-role: image;
-                accessible-label: "Kurva EQ preset " + root.preset-name;
+                accessible-label: "EQ curve for preset " + root.preset-name;
             }
             for n in root.nodes: Rectangle {
                 property <bool> sel: n.band == root.selected-band;
@@ -485,8 +485,8 @@ component DynamicsPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
-            title: "Noise dan Gate";
-            subtitle: "Atur sensitivitas mic dan seberapa kuat noise dibuang.";
+            title: "Noise and Gate";
+            subtitle: "Set mic sensitivity and how strongly noise is removed.";
         }
         HorizontalLayout {
             alignment: end;
@@ -504,18 +504,18 @@ component DynamicsPage inherits VerticalLayout {
             spacing: 12px;
             alignment: start;
             ControlCard {
-                label: "Gain mic";
-                value-text: "Belum tersambung";
-                hint: "Gain hardware dari Windows. Tetap aktif walau efek mati. Disambungkan bersama jalur tulis setelan.";
+                label: "Mic gain";
+                value-text: "Not connected yet";
+                hint: "Hardware gain from Windows. Stays active even when effects are off. Not connected yet.";
                 minimum: 0;
                 maximum: 100;
                 enabled: false;
             }
             ControlCard {
                 opacity: root.effects-on ? 1 : 0.45;
-                label: "Ambang gate (sensitivitas)";
-                value-text: root.gate-on ? (round(root.gate-db) + " dB") : "Gate mati";
-                hint: "Suara di bawah ambang dipotong, misalnya kipas atau keyboard. Terlalu tinggi membuat mic terasa mati.";
+                label: "Gate threshold (sensitivity)";
+                value-text: root.gate-on ? (round(root.gate-db) + " dB") : "Gate off";
+                hint: "Sound below the threshold is cut, such as a fan or keyboard. Set it too high and the mic seems dead.";
                 minimum: -90;
                 maximum: 0;
                 value <=> root.gate-db;
@@ -523,9 +523,9 @@ component DynamicsPage inherits VerticalLayout {
             }
             ControlCard {
                 opacity: root.effects-on ? 1 : 0.45;
-                label: "Kekuatan noise suppression";
-                value-text: root.ns-on ? (round(root.ns-percent) + "%") : "Mati";
-                hint: "Campuran suara asli dan suara hasil proses. Turunkan jika suara terdengar seperti robot.";
+                label: "Noise suppression strength";
+                value-text: root.ns-on ? (round(root.ns-percent) + "%") : "Off";
+                hint: "Mix of the original and the processed sound. Lower it if your voice sounds robotic.";
                 minimum: 0;
                 maximum: 100;
                 value <=> root.ns-percent;
@@ -533,9 +533,9 @@ component DynamicsPage inherits VerticalLayout {
             }
             ControlCard {
                 opacity: root.effects-on ? 1 : 0.45;
-                label: "Kompresor";
+                label: "Compressor";
                 value-text: root.comp-text;
-                hint: "Meratakan suara keras dan pelan.";
+                hint: "Evens out loud and quiet sounds.";
                 minimum: 0;
                 maximum: 3;
                 value <=> root.comp-level;
@@ -550,7 +550,7 @@ component DynamicsPage inherits VerticalLayout {
                 padding-right: 16px;
                 spacing: 10px;
                 Text {
-                    text: "Level mic";
+                    text: "Mic level";
                     font-size: 14px;
                     font-weight: 600;
                     color: Theme.text;
@@ -560,17 +560,17 @@ component DynamicsPage inherits VerticalLayout {
                     spacing: 16px;
                     alignment: center;
                     Meter {
-                        label: "Masuk";
+                        label: "In";
                         level: 0;
                         marker: root.gate-on ? (root.gate-db + 90) / 90 : -1;
                     }
                     Meter {
-                        label: "Keluar";
+                        label: "Out";
                         level: 0;
                     }
                 }
                 Text {
-                    text: "Garis kuning: ambang gate. Meter belum tersambung; nanti hanya bergerak saat jendela terbuka.";
+                    text: "Yellow line: gate threshold. The meters are not connected yet; they will only move while the window is open.";
                     font-size: 12px;
                     color: Theme.muted;
                     wrap: word-wrap;
@@ -647,14 +647,14 @@ component BackupPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
-            title: "Cadangan";
-            subtitle: "Salinan otomatis registrasi APO, preset, pengaturan, dan DLL terakhir yang berfungsi.";
+            title: "Backups";
+            subtitle: "Automatic copies of the APO registration, presets, settings, and the last working DLL.";
         }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            Button { text: "Ekspor"; enabled: false; }
-            Button { text: "Cadangkan sekarang"; primary: true; enabled: false; }
+            Button { text: "Export"; enabled: false; }
+            Button { text: "Back up now"; primary: true; enabled: false; }
         }
     }
     if root.rows.length == 0: EmptyState {
@@ -667,7 +667,7 @@ component BackupPage inherits VerticalLayout {
         rows: root.rows;
     }
     Text {
-        text: "Menyimpan 10 cadangan terbaru, ditambah terakhir baik dan sebelum pemasangan. Membuat dan memulihkan cadangan butuh admin: MicStudio.exe --restore-last-good.";
+        text: "Keeps the 10 most recent backups, plus last good and before install. Creating and restoring backups needs admin: MicStudio.exe --restore-last-good.";
         font-size: 12px;
         color: Theme.muted;
         wrap: word-wrap;
@@ -684,18 +684,18 @@ component StatusPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
-            title: "Status dan Perbaikan";
-            subtitle: root.checking ? "Memeriksa..." : root.summary != "" ? root.summary : "Pemeriksaan pemasangan dan langkah darurat.";
+            title: "Status and Repair";
+            subtitle: root.checking ? "Checking..." : root.summary != "" ? root.summary : "Installation checks and emergency steps.";
         }
         HorizontalLayout {
             alignment: end;
-            Button { text: "Periksa ulang"; enabled: !root.checking; clicked => { root.recheck(); } }
+            Button { text: "Check again"; enabled: !root.checking; clicked => { root.recheck(); } }
         }
     }
     if root.rows.length == 0: EmptyState {
         vertical-stretch: 1;
-        title: root.checking ? "Memeriksa pemasangan" : "Pemeriksaan belum berjalan";
-        body: "Membaca registrasi APO, penanda inisialisasi, dan setelan aktif. Tidak ada yang diubah.";
+        title: root.checking ? "Checking the installation" : "Checks have not run yet";
+        body: "Reads the APO registration, the init guard, and the active settings. Nothing is changed.";
     }
     if root.rows.length > 0: RowList {
         vertical-stretch: 1;
@@ -706,9 +706,9 @@ component StatusPage inherits VerticalLayout {
         col := VerticalLayout {
             padding: 16px;
             spacing: 10px;
-            Text { text: "Darurat"; font-size: 14px; font-weight: 600; color: Theme.text; }
+            Text { text: "Emergency"; font-size: 14px; font-weight: 600; color: Theme.text; }
             Text {
-                text: "Jika suara bermasalah, matikan efek dulu. Perintah perbaikan di atas dijalankan sebagai admin dari folder Mic Studio.";
+                text: "If the audio misbehaves, turn effects off first. Run the repair commands above as admin from the Mic Studio folder.";
                 font-size: 13px;
                 color: Theme.muted;
                 wrap: word-wrap;
@@ -716,9 +716,9 @@ component StatusPage inherits VerticalLayout {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
-                Button { text: "Matikan efek sekarang"; warning: true; clicked => { root.disable-effects(); } }
-                Button { text: "Reset device Cloud 3"; enabled: false; }
-                Button { text: "Copot APO"; enabled: false; }
+                Button { text: "Turn effects off now"; warning: true; clicked => { root.disable-effects(); } }
+                Button { text: "Reset Cloud 3 device"; enabled: false; }
+                Button { text: "Remove APO"; enabled: false; }
             }
         }
     }
@@ -729,8 +729,8 @@ component AboutPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
-            title: "Tentang";
-            subtitle: "Mic Studio untuk HyperX Cloud III. Tanpa telemetri; audio tidak pernah ditulis ke disk atau dikirim ke jaringan.";
+            title: "About";
+            subtitle: "Mic Studio for HyperX Cloud III. No telemetry; audio is never written to disk or sent over the network.";
         }
     }
     Card {
@@ -780,7 +780,7 @@ export component AppWindow inherits Window {
     in property <bool> ns-on;
     // Cadangan dan Status (hanya baca, src/screens.rs).
     in property <[RowData]> backup-rows;
-    in property <string> backup-empty-title: "Membaca cadangan";
+    in property <string> backup-empty-title: "Reading backups";
     in property <string> backup-empty-body;
     in property <[RowData]> status-rows;
     in property <string> status-summary;
@@ -825,7 +825,7 @@ export component AppWindow inherits Window {
                                     tone: root.effects-on ? Theme.good : Theme.warn;
                                 }
                                 Text {
-                                    text: root.effects-on ? "Efek aktif" : "Efek mati";
+                                    text: root.effects-on ? "Effects on" : "Effects off";
                                     font-size: 12px;
                                     color: root.effects-on ? Theme.good : Theme.warn;
                                     vertical-alignment: center;
@@ -836,10 +836,10 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         spacing: 2px;
                         NavItem { text: "Equalizer"; active: root.page == 0; clicked => { root.page = 0; } }
-                        NavItem { text: "Noise dan Gate"; active: root.page == 1; clicked => { root.page = 1; } }
-                        NavItem { text: "Cadangan"; active: root.page == 2; clicked => { root.page = 2; } }
-                        NavItem { text: "Status dan Perbaikan"; active: root.page == 3; clicked => { root.page = 3; } }
-                        NavItem { text: "Tentang"; active: root.page == 4; clicked => { root.page = 4; } }
+                        NavItem { text: "Noise and Gate"; active: root.page == 1; clicked => { root.page = 1; } }
+                        NavItem { text: "Backups"; active: root.page == 2; clicked => { root.page = 2; } }
+                        NavItem { text: "Status and Repair"; active: root.page == 3; clicked => { root.page = 3; } }
+                        NavItem { text: "About"; active: root.page == 4; clicked => { root.page = 4; } }
                     }
                     if root.page == 0: VerticalLayout {
                         vertical-stretch: 1;
@@ -872,13 +872,13 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        Button { text: "Preset baru"; enabled: false; }
+                        Button { text: "New preset"; enabled: false; }
                     }
                     if root.page == 1: VerticalLayout {
                         vertical-stretch: 1;
                         alignment: end;
                         spacing: 8px;
-                        Text { text: "PROFIL"; font-size: 11px; letter-spacing: 0.9px; color: Theme.muted; }
+                        Text { text: "PROFILE"; font-size: 11px; letter-spacing: 0.9px; color: Theme.muted; }
                         Rectangle {
                             height: 36px;
                             border-radius: 8px;
@@ -889,23 +889,23 @@ export component AppWindow inherits Window {
                                 Rectangle {
                                     background: !root.profile-quality ? Theme.selected : transparent;
                                     accessible-role: button;
-                                    accessible-label: "Profil Hemat";
+                                    accessible-label: "Eco profile";
                                     accessible-action-default => { root.set-profile(false); }
-                                    Text { text: "Hemat"; color: Theme.text; font-weight: !root.profile-quality ? 600 : 400; }
+                                    Text { text: "Eco"; color: Theme.text; font-weight: !root.profile-quality ? 600 : 400; }
                                     TouchArea { clicked => { root.set-profile(false); } }
                                 }
                                 Rectangle {
                                     background: root.profile-quality ? Theme.selected : transparent;
                                     accessible-role: button;
-                                    accessible-label: "Profil Kualitas";
+                                    accessible-label: "Quality profile";
                                     accessible-action-default => { root.set-profile(true); }
-                                    Text { text: "Kualitas"; color: Theme.text; font-weight: root.profile-quality ? 600 : 400; }
+                                    Text { text: "Quality"; color: Theme.text; font-weight: root.profile-quality ? 600 : 400; }
                                     TouchArea { clicked => { root.set-profile(true); } }
                                 }
                             }
                         }
                         Text {
-                            text: "Hemat memakai RNNoise. Kualitas nanti memakai model yang lebih kuat; untuk sekarang juga RNNoise.";
+                            text: "Eco uses RNNoise. Quality will use a stronger model later; for now it also uses RNNoise.";
                             font-size: 12px;
                             color: Theme.muted;
                             wrap: word-wrap;

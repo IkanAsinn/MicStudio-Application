@@ -118,24 +118,24 @@ impl Link {
     pub fn status(&self) -> (bool, String) {
         match self {
             Link::Saved | Link::Loaded => {
-                (true, "Tersambung: perubahan langsung diterapkan ke mic.".into())
+                (true, "Connected: changes are applied to the mic right away.".into())
             }
             Link::Unreadable => (
                 false,
-                "Setelan aktif tidak terbaca, jadi efek mati. Ubah setelan apa pun untuk menulis ulang."
+                "The active settings cannot be read, so effects are off. Change any setting to write them again."
                     .into(),
             ),
             Link::NotInstalled => (
                 false,
-                "Mic Studio belum terpasang: perubahan hanya pratinjau dan tidak sampai ke mic."
+                "Mic Studio is not installed: changes are a preview only and do not reach the mic."
                     .into(),
             ),
             Link::Denied => (
                 false,
-                "Akun Windows ini tidak diizinkan mengubah setelan mic. Minta admin memasang ulang Mic Studio untuk akun ini (MicStudio.exe --install --user-sid <SID akun ini>)."
+                "This Windows account is not allowed to change the mic settings. Ask an admin to reinstall Mic Studio for this account (MicStudio.exe --install --user-sid <SID of this account>)."
                     .into(),
             ),
-            Link::Error(e) => (false, format!("Gagal menyimpan setelan: {e}")),
+            Link::Error(e) => (false, format!("Failed to save settings: {e}")),
         }
     }
 }
@@ -306,6 +306,6 @@ mod tests {
             assert!(!l.status().0, "{l:?}");
         }
         assert_eq!(Link::from(SaveError::Denied), Link::Denied);
-        assert!(Link::NotInstalled.status().1.contains("pratinjau"));
+        assert!(Link::NotInstalled.status().1.contains("preview"));
     }
 }

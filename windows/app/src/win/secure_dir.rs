@@ -127,7 +127,7 @@ impl Sd {
         unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted) }
             .map_err(io::Error::other)?;
         if !present.as_bool() || dacl.is_null() {
-            return Err(io::Error::other("SDDL tanpa DACL"));
+            return Err(io::Error::other("SDDL without DACL"));
         }
         Ok(dacl)
     }
@@ -270,7 +270,7 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
     let attrs = info.dwFileAttributes;
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(denied(format!(
-            "{} adalah link/junction; hapus secara manual (sebagai admin) lalu ulangi",
+            "{} is a link/junction; delete it manually (as admin) and try again",
             path.display()
         )));
     }
@@ -278,15 +278,15 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
         // Hardlink ke berkas di luar folder: izin warisan atau penulisan bisa
         // mengenai berkas target.
         return Err(denied(format!(
-            "{} memiliki hardlink lain; hapus secara manual lalu ulangi",
+            "{} has other hardlinks; delete it manually and try again",
             path.display()
         )));
     }
     if (attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0) != want_dir {
         return Err(denied(format!(
-            "{} bukan {}",
+            "{} is not a {}",
             path.display(),
-            if want_dir { "folder" } else { "berkas" }
+            if want_dir { "folder" } else { "file" }
         )));
     }
     let mut owner = PSID::default();
@@ -314,7 +314,7 @@ fn verify(h: &Handle, path: &Path, want_dir: bool) -> io::Result<()> {
     };
     if !trusted {
         return Err(denied(format!(
-            "{} dimiliki pengguna non-admin; hapus secara manual (sebagai admin) lalu ulangi",
+            "{} is owned by a non-admin user; delete it manually (as admin) and try again",
             path.display()
         )));
     }
@@ -348,7 +348,7 @@ pub(crate) fn ensure_program_dir(path: &Path) -> Result<(), String> {
     let sec = super::dll_acl::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     crate::dll_acl::check(&sec).map_err(|e| {
         format!(
-            "{}: {e}; perbaiki sebagai admin: icacls \"{0}\" /setowner *S-1-5-32-544 /T, lalu icacls \"{0}\" /reset /T",
+            "{}: {e}; fix as admin: icacls \"{0}\" /setowner *S-1-5-32-544 /T, then icacls \"{0}\" /reset /T",
             path.display()
         )
     })
@@ -476,7 +476,7 @@ fn verify_guard_entries(guard_dir: &Path) -> io::Result<()> {
             || info.nNumberOfLinks != 1
         {
             return Err(denied(format!(
-                "{} adalah link, hardlink, atau folder; hapus secara manual lalu ulangi",
+                "{} is a link, hardlink, or folder; delete it manually and try again",
                 path.display()
             )));
         }

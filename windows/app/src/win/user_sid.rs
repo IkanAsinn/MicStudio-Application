@@ -80,7 +80,7 @@ fn account_name(sid: PSID) -> Result<(String, SID_NAME_USE), String> {
             &mut kind,
         )
     }
-    .map_err(|e| format!("akun tidak ditemukan: {e}"))?;
+    .map_err(|e| format!("account not found: {e}"))?;
     let name = String::from_utf16_lossy(&name[..n as usize]);
     let domain = String::from_utf16_lossy(&domain[..d as usize]);
     Ok((format!("{domain}\\{name}"), kind))
@@ -89,9 +89,9 @@ fn account_name(sid: PSID) -> Result<(String, SID_NAME_USE), String> {
 /// Validasi SID dari luar (`--user-sid`): bentuk teks, dapat diurai Windows,
 /// kanonis (hasil urai dikembalikan ke teks yang sama), dan akun pengguna.
 pub fn validate(s: &str) -> Result<UserAccount, String> {
-    let bad = |why: &str| format!("--user-sid {s:?} ditolak: {why}");
+    let bad = |why: &str| format!("--user-sid {s:?} rejected: {why}");
     if !plausible_user_sid(s) {
-        return Err(bad("harus SID akun pengguna (S-1-5-21-...)"));
+        return Err(bad("must be a user account SID (S-1-5-21-...)"));
     }
     let w = wide(s);
     let mut sid = PSID::default();
@@ -101,15 +101,15 @@ pub fn validate(s: &str) -> Result<UserAccount, String> {
     let sid = LocalSid(sid);
     // SAFETY: `sid.0` dari ConvertStringSidToSidW.
     if !unsafe { IsValidSid(sid.0) }.as_bool() {
-        return Err(bad("SID tidak sah"));
+        return Err(bad("invalid SID"));
     }
     let canonical = sid_to_string(sid.0).map_err(|e| bad(&e))?;
     if canonical != s {
-        return Err(bad("bukan bentuk kanonis"));
+        return Err(bad("not in canonical form"));
     }
     let (name, kind) = account_name(sid.0).map_err(|e| bad(&e))?;
     if kind != SidTypeUser {
-        return Err(bad("bukan akun pengguna"));
+        return Err(bad("not a user account"));
     }
     Ok(UserAccount {
         sid: canonical,
@@ -122,7 +122,7 @@ pub fn current() -> Result<UserAccount, String> {
     let mut token = HANDLE::default();
     // SAFETY: handle proses semu; token ditutup di bawah.
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
-        .map_err(|e| format!("token proses: {e}"))?;
+        .map_err(|e| format!("process token: {e}"))?;
     let mut buf = vec![0u64; 64];
     let mut len = 0u32;
     // SAFETY: buffer 512 byte cukup untuk TOKEN_USER (SID maksimum 68 byte);
@@ -140,15 +140,13 @@ pub fn current() -> Result<UserAccount, String> {
     unsafe {
         let _ = CloseHandle(token);
     }
-    r.map_err(|e| format!("token proses: {e}"))?;
+    r.map_err(|e| format!("process token: {e}"))?;
     // SAFETY: GetTokenInformation(TokenUser) mengisi TOKEN_USER di awal buffer
     // yang selaras 8 byte; SID-nya menunjuk ke dalam buffer yang masih hidup.
     let sid = unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid };
     let s = sid_to_string(sid)?;
     validate(&s).map_err(|e| {
-        format!(
-            "{e}. Proses ini berjalan sebagai {s}; berikan akun pengguna aplikasi dengan --user-sid"
-        )
+        format!("{e}. This process runs as {s}; give the app user's account with --user-sid")
     })
 }
 

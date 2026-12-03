@@ -104,7 +104,7 @@ pub struct InvalidItem {
 
 impl std::fmt::Display for InvalidItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "isi {:?} tidak sah: {}", self.kind, self.reason)
+        write!(f, "invalid {:?} item: {}", self.kind, self.reason)
     }
 }
 
@@ -123,7 +123,7 @@ fn json<T: serde::de::DeserializeOwned>(kind: ItemKind, data: &[u8]) -> Result<T
 /// Dipanggil untuk **semua** isi sebelum apa pun dipulihkan.
 pub fn validate_item(kind: ItemKind, data: &[u8]) -> Result<(), InvalidItem> {
     if data.len() as u64 > kind.max_len() {
-        return Err(bad(kind, "terlalu besar"));
+        return Err(bad(kind, "too large"));
     }
     match kind {
         ItemKind::Meta => {
@@ -138,18 +138,18 @@ pub fn validate_item(kind: ItemKind, data: &[u8]) -> Result<(), InvalidItem> {
         ItemKind::PresetLibrary => {
             let b: PresetBundle = json(kind, data)?;
             if b.format != LIBRARY_FORMAT || b.version != 1 {
-                return Err(bad(kind, "format/versi salah"));
+                return Err(bad(kind, "wrong format/version"));
             }
             if b.presets.len() > preset::library::MAX_USER_PRESETS {
-                return Err(bad(kind, "terlalu banyak preset"));
+                return Err(bad(kind, "too many presets"));
             }
             let mut ids = std::collections::BTreeSet::new();
             for e in &b.presets {
                 if !e.id.starts_with("user-") || !preset::settings::is_valid_preset_id(&e.id) {
-                    return Err(bad(kind, "id preset tidak sah"));
+                    return Err(bad(kind, "invalid preset id"));
                 }
                 if !ids.insert(e.id.as_str()) {
-                    return Err(bad(kind, "id preset ganda"));
+                    return Err(bad(kind, "duplicate preset id"));
                 }
                 e.preset
                     .validate()
@@ -159,30 +159,30 @@ pub fn validate_item(kind: ItemKind, data: &[u8]) -> Result<(), InvalidItem> {
         ItemKind::MicGain => {
             let g: MicGain = json(kind, data)?;
             if g.format != GAIN_FORMAT || g.version != 1 || MicGain::new(g.scalar).is_none() {
-                return Err(bad(kind, "nilai gain tidak sah"));
+                return Err(bad(kind, "invalid gain value"));
             }
         }
         ItemKind::ApoDll => {
             // Hanya pemeriksaan bentuk: header PE "MZ" dan ukuran wajar. DLL
             // tidak pernah dimuat oleh logika cadangan.
             if data.len() < 64 || &data[..2] != b"MZ" {
-                return Err(bad(kind, "bukan berkas PE"));
+                return Err(bad(kind, "not a PE file"));
             }
         }
         ItemKind::ApoRegistration => {
             let r: ApoRegistration = json(kind, data)?;
             if r.format != REGISTRATION_FORMAT || r.version != 1 {
-                return Err(bad(kind, "format/versi salah"));
+                return Err(bad(kind, "wrong format/version"));
             }
             if r.endpoint_id.is_empty() || r.endpoint_id.len() > 256 {
-                return Err(bad(kind, "id endpoint tidak sah"));
+                return Err(bad(kind, "invalid endpoint id"));
             }
             if r.values.len() > 64 {
-                return Err(bad(kind, "terlalu banyak nilai"));
+                return Err(bad(kind, "too many values"));
             }
             for v in &r.values {
                 if v.name.is_empty() || v.name.len() > 128 || v.name.chars().any(char::is_control) {
-                    return Err(bad(kind, "nama nilai tidak sah"));
+                    return Err(bad(kind, "invalid value name"));
                 }
                 let ok = match v.kind.as_str() {
                     "string" => v.data.len() <= 1024 && !v.data.chars().any(char::is_control),
@@ -200,7 +200,7 @@ pub fn validate_item(kind: ItemKind, data: &[u8]) -> Result<(), InvalidItem> {
                     _ => false,
                 };
                 if !ok {
-                    return Err(bad(kind, format!("nilai {} tidak sah", v.name)));
+                    return Err(bad(kind, format!("invalid value {}", v.name)));
                 }
             }
         }
@@ -283,7 +283,7 @@ impl SystemState for FolderState {
 
     fn write_item(&mut self, kind: ItemKind, data: &[u8]) -> io::Result<()> {
         let f = file_for(kind).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "jenis tidak bisa ditulis")
+            io::Error::new(io::ErrorKind::InvalidInput, "this kind cannot be written")
         })?;
         let path = self.path_for(kind, f);
         if self.untrusted(kind) {
@@ -323,7 +323,7 @@ impl RegistryStore for FolderRegistry {
         if self.deny_writes {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "pemulihan registri butuh izin admin",
+                "restoring the registry needs admin rights",
             ));
         }
         atomic_write(&self.path, data)

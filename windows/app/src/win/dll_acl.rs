@@ -103,7 +103,7 @@ pub fn read(path: &Path) -> io::Result<ObjectSecurity> {
         return Err(io::Error::from_raw_os_error(rc.0 as i32));
     }
     if owner.is_invalid() {
-        return Err(io::Error::other("tanpa pemilik"));
+        return Err(io::Error::other("no owner"));
     }
     let owner = sid_string(owner)?;
     let dacl = if dacl.is_null() {
@@ -167,7 +167,7 @@ pub fn verify_dll(dll: &Path) -> Result<(), String> {
         }
     }
     for t in targets {
-        let sec = read(&t).map_err(|e| format!("{}: tidak bisa membaca izin: {e}", t.display()))?;
+        let sec = read(&t).map_err(|e| format!("{}: cannot read permissions: {e}", t.display()))?;
         check(&sec).map_err(|e| format!("{}: {e}", t.display()))?;
     }
     Ok(())

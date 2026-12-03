@@ -44,7 +44,7 @@ const CURVE_POINTS: usize = 160;
 const SLIDER_DELAY: Duration = Duration::from_millis(300);
 
 /// Tingkat kompresor di slider (D6): 0 mati, 1 ringan, 2 sedang, 3 kuat.
-const COMP_LABELS: [&str; 4] = ["Mati", "Ringan", "Sedang", "Kuat"];
+const COMP_LABELS: [&str; 4] = ["Off", "Light", "Medium", "Strong"];
 
 fn comp_level(c: &Compressor) -> usize {
     if !c.enabled {
@@ -286,7 +286,7 @@ fn list_backups(dir: &std::path::Path) -> Backups {
     match std::fs::symlink_metadata(dir) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Backups::NotInstalled,
         Err(e) => return denied_or(e),
-        Ok(m) if !m.is_dir() => return Backups::Failed("backups bukan folder".into()),
+        Ok(m) if !m.is_dir() => return Backups::Failed("backups is not a folder".into()),
         Ok(_) => {}
     }
     let storage = match backup::DirStorage::open(dir) {
@@ -306,8 +306,8 @@ fn run_checks() -> Checks {
     let offset_secs = local_offset_secs();
     let Some(p) = micstudio_app::paths::system_paths() else {
         return Checks {
-            status: screens::status_failed("folder sistem tidak diketahui"),
-            backups: Backups::Failed("folder sistem tidak diketahui".into()),
+            status: screens::status_failed("system folder unknown"),
+            backups: Backups::Failed("system folder unknown".into()),
             offset_secs,
         };
     };
@@ -551,7 +551,7 @@ fn open_window() {
             }
             Err(e) => {
                 if let Some(t) = &app.tray {
-                    t.set_tip(&format!("Mic Studio: jendela gagal dibuka ({e})"));
+                    t.set_tip(&format!("Mic Studio: the window failed to open ({e})"));
                 }
             }
         }
@@ -596,7 +596,7 @@ fn tray_menu() -> Menu {
     let autostart_on = micstudio_app::win::autostart::is_enabled().unwrap_or(false);
     APP.with(|a| {
         let fallback = || Menu {
-            status: "sibuk".into(),
+            status: "busy".into(),
             presets: Vec::new(),
             effects_on: false,
             autostart_on,
@@ -651,7 +651,7 @@ fn handle(a: Action) {
             if let Err(e) = micstudio_app::win::autostart::set_enabled(!on) {
                 with_app(|app| {
                     if let Some(t) = &app.tray {
-                        t.set_tip(&format!("Mic Studio: autostart gagal diubah ({e})"));
+                        t.set_tip(&format!("Mic Studio: failed to change autostart ({e})"));
                     }
                 });
             }
@@ -719,7 +719,7 @@ pub fn run(launch: Launch) -> Result<(), String> {
     .ok();
     if tray.is_none() && launch == Launch::Autostart {
         // Tanpa tray dan tanpa jendela, aplikasi tidak terlihat sama sekali.
-        return Err("ikon tray tidak bisa dipasang".into());
+        return Err("the tray icon could not be added".into());
     }
     let open = launch == Launch::Open || tray.is_none();
     APP.with(|a| {

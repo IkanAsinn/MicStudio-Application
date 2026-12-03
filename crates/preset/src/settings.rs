@@ -139,19 +139,19 @@ impl AppSettings {
             return Err(Error::UnsupportedVersion(self.version));
         }
         if !is_valid_preset_id(&self.active_preset) {
-            return Err(Error::invalid("active_preset", "id tidak sah"));
+            return Err(Error::invalid("active_preset", "invalid id"));
         }
         if self.autostart_delay_s > 120 {
-            return Err(Error::invalid("autostart_delay_s", "maksimum 120 detik"));
+            return Err(Error::invalid("autostart_delay_s", "maximum 120 seconds"));
         }
         if let Some(h) = &self.hotkey {
             if !is_valid_hotkey(h) {
-                return Err(Error::invalid("hotkey", "format tidak sah"));
+                return Err(Error::invalid("hotkey", "invalid format"));
             }
         }
         if let Some(g) = self.last_mic_gain {
             if !(g.is_finite() && (0.0..=1.0).contains(&g)) {
-                return Err(Error::invalid("last_mic_gain", "harus 0..1"));
+                return Err(Error::invalid("last_mic_gain", "must be 0..1"));
             }
         }
         Ok(())
@@ -233,7 +233,7 @@ pub enum ActiveDecision {
 /// Fail-open: `None` (berkas tidak ada) atau isi rusak -> `Bypass`.
 pub fn decide_active(bytes: Option<&[u8]>) -> ActiveDecision {
     let Some(b) = bytes else {
-        return ActiveDecision::Bypass("konfigurasi aktif tidak ada".into());
+        return ActiveDecision::Bypass("active configuration missing".into());
     };
     match parse_active(b) {
         Ok(a) => ActiveDecision::Apply {
@@ -241,7 +241,7 @@ pub fn decide_active(bytes: Option<&[u8]>) -> ActiveDecision {
             effects_enabled: a.effects_enabled,
             profile: a.profile.into(),
         },
-        Err(e) => ActiveDecision::Bypass(format!("konfigurasi aktif rusak: {e}")),
+        Err(e) => ActiveDecision::Bypass(format!("active configuration damaged: {e}")),
     }
 }
 

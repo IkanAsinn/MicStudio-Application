@@ -1,5 +1,5 @@
 //! Model tampilan portabel (tanpa Slint, diuji di Linux): geometri kurva EQ,
-//! teks kartu band, dan format angka gaya Indonesia (koma desimal).
+//! teks kartu band, dan format angka (titik desimal, teks UI berbahasa Inggris).
 //!
 //! Kurva dihitung dari koefisien biquad yang sama dengan `dsp-core`
 //! ([`dsp_core::biquad::Coeffs`]), jadi grafik menggambarkan apa yang
@@ -120,10 +120,10 @@ pub fn eq_curve(p: &Preset, plot: Plot, points: usize) -> Curve {
     }
 }
 
-/// Angka dengan koma desimal, `decimals` digit.
+/// Angka dengan titik desimal (teks UI berbahasa Inggris), `decimals` digit.
 pub fn num(v: f32, decimals: usize) -> String {
     let v = if v.is_finite() { v } else { 0.0 };
-    format!("{v:.decimals$}").replace('.', ",")
+    format!("{v:.decimals$}")
 }
 
 /// Angka dengan tanda (`+2,5`, `-3,0`, `0,0`).
@@ -134,7 +134,7 @@ pub fn signed(v: f32, decimals: usize) -> String {
     } else if s
         .trim_start_matches('-')
         .chars()
-        .all(|c| c == '0' || c == ',')
+        .all(|c| c == '0' || c == '.')
     {
         num(0.0, decimals)
     } else {
@@ -273,15 +273,15 @@ mod tests {
     }
 
     #[test]
-    fn number_formatting_uses_decimal_comma() {
-        assert_eq!(num(2.5, 1), "2,5");
-        assert_eq!(signed(2.5, 1), "+2,5");
-        assert_eq!(signed(-3.0, 1), "-3,0");
-        assert_eq!(signed(-0.01, 1), "0,0");
-        assert_eq!(signed(0.0, 1), "0,0");
-        assert_eq!(num(f32::NAN, 1), "0,0");
+    fn number_formatting_uses_decimal_point() {
+        assert_eq!(num(2.5, 1), "2.5");
+        assert_eq!(signed(2.5, 1), "+2.5");
+        assert_eq!(signed(-3.0, 1), "-3.0");
+        assert_eq!(signed(-0.01, 1), "0.0");
+        assert_eq!(signed(0.0, 1), "0.0");
+        assert_eq!(num(f32::NAN, 1), "0.0");
         assert_eq!(freq(80.0), "80 Hz");
-        assert_eq!(freq(3500.0), "3,5 kHz");
+        assert_eq!(freq(3500.0), "3.5 kHz");
         assert_eq!(freq(10000.0), "10 kHz");
     }
 
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(cards[0].band, None);
         assert_eq!(cards[1].title, "Band 2");
         assert_eq!(cards[1].band, Some(0));
-        assert_eq!(cards[1].detail, "-3,0 dB, Q 1,2");
+        assert_eq!(cards[1].detail, "-3.0 dB, Q 1.2");
     }
 
     #[test]

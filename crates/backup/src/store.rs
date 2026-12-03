@@ -54,14 +54,14 @@ impl Meta {
     pub fn parse(data: &[u8]) -> Result<Meta, String> {
         let m: Meta = serde_json::from_slice(data).map_err(|e| e.to_string())?;
         if m.format != META_FORMAT || m.version != 1 {
-            return Err("format/versi metadata salah".into());
+            return Err("wrong metadata format/version".into());
         }
         if m.reason.chars().count() > MAX_REASON_CHARS
             || m.reason.chars().any(char::is_control)
             || m.app_version.len() > 32
             || m.app_version.chars().any(char::is_control)
         {
-            return Err("teks metadata tidak sah".into());
+            return Err("invalid metadata text".into());
         }
         Ok(m)
     }
@@ -81,12 +81,12 @@ pub enum BackupError {
 impl std::fmt::Display for BackupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BackupError::Io(e) => write!(f, "kesalahan berkas cadangan: {e}"),
+            BackupError::Io(e) => write!(f, "backup file error: {e}"),
             BackupError::Corrupt(e) => write!(f, "{e}"),
             BackupError::InvalidItem(e) => write!(f, "{e}"),
-            BackupError::NotFound(n) => write!(f, "cadangan {n:?} tidak ditemukan"),
-            BackupError::AlreadyExists(n) => write!(f, "cadangan {n:?} sudah ada"),
-            BackupError::BadReason => write!(f, "alasan cadangan tidak sah"),
+            BackupError::NotFound(n) => write!(f, "backup {n:?} not found"),
+            BackupError::AlreadyExists(n) => write!(f, "backup {n:?} already exists"),
+            BackupError::BadReason => write!(f, "invalid backup reason"),
         }
     }
 }
@@ -355,7 +355,7 @@ impl<S: Storage> BackupStore<S> {
     pub fn mark_last_good(&self, name: &str, now_unix: u64) -> Result<(), BackupError> {
         let snap = self.load(name)?;
         let reason = format!(
-            "Tanda terakhir baik (dari {})",
+            "Marked last good (from {})",
             snap.meta.reason.chars().take(150).collect::<String>()
         );
         let meta = self.make_meta(SnapshotKind::LastGood, &reason, now_unix)?;
@@ -393,7 +393,7 @@ impl<S: Storage> BackupStore<S> {
                 state,
                 registry,
                 SnapshotKind::Auto,
-                "Sebelum pemulihan",
+                "Before restore",
                 now_unix,
             )?;
             report.before_snapshot = Some(n);

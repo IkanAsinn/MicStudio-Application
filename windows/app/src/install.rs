@@ -133,17 +133,20 @@ pub enum InstallError {
 impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoTargetEndpoint => write!(f, "mic HyperX Cloud III tidak ditemukan"),
-            Self::AmbiguousEndpoint(v) => write!(f, "{} kandidat endpoint; pilih satu", v.len()),
-            Self::UnknownEndpoint(id) => write!(f, "endpoint {id:?} tidak ada"),
+            Self::NoTargetEndpoint => write!(f, "HyperX Cloud III mic not found"),
+            Self::AmbiguousEndpoint(v) => write!(f, "{} candidate endpoints; pick one", v.len()),
+            Self::UnknownEndpoint(id) => write!(f, "endpoint {id:?} does not exist"),
             Self::ForeignEffect(c) => {
-                write!(f, "endpoint sudah memakai efek lain ({c}); tidak ditimpa")
+                write!(
+                    f,
+                    "the endpoint already uses another effect ({c}); not overwritten"
+                )
             }
             Self::AlreadyOnOtherEndpoint(id) => {
-                write!(f, "APO sudah terpasang di endpoint lain ({id})")
+                write!(f, "the APO is already installed on another endpoint ({id})")
             }
-            Self::NotInstalled => write!(f, "Mic Studio APO tidak terpasang"),
-            Self::Backup(e) => write!(f, "cadangan: {e}"),
+            Self::NotInstalled => write!(f, "Mic Studio APO is not installed"),
+            Self::Backup(e) => write!(f, "backup: {e}"),
             Self::Io(e) => write!(f, "{e}"),
             Self::RolledBack {
                 step,
@@ -151,14 +154,14 @@ impl std::fmt::Display for InstallError {
                 rollback,
             } => write!(
                 f,
-                "langkah {step} gagal ({cause}); rollback {}",
+                "step {step} failed ({cause}); rollback {}",
                 if rollback.is_ok() {
-                    "berhasil"
+                    "succeeded"
                 } else {
-                    "GAGAL"
+                    "FAILED"
                 }
             ),
-            Self::VerifyFailed(s) => write!(f, "verifikasi gagal: {s}"),
+            Self::VerifyFailed(s) => write!(f, "verification failed: {s}"),
         }
     }
 }
@@ -205,7 +208,7 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
         let r: ApoRegistration =
             serde_json::from_slice(data).map_err(|e| invalid(&e.to_string()))?;
         if r.endpoint_id != self.endpoint_id {
-            return Err(invalid("snapshot untuk endpoint lain"));
+            return Err(invalid("snapshot is for another endpoint"));
         }
         // Hanya nilai yang dikelola yang boleh ditulis dari snapshot, dan
         // isinya hanya boleh CLSID kita: snapshot di ProgramData bisa ditanam
@@ -217,7 +220,7 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
                 && v.name != EFX_PROCESSING_MODES
         }) {
             return Err(invalid(
-                "snapshot memuat nilai registry yang tidak dikelola",
+                "snapshot contains registry values Mic Studio does not manage",
             ));
         }
         // Pemulihan cadangan tidak pernah mengubah registrasi APO: memasang
@@ -541,7 +544,7 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
     // menghentikan pelepasan (registry sudah bersih di atas).
     if let Err(e) = remove_user_dir(ctx.paths, &mut report) {
         report.user_dir_left = Some(format!(
-            "{} tidak terhapus: {e}; hapus secara manual sebagai admin",
+            "{} was not removed: {e}; delete it manually as admin",
             ctx.paths
                 .data_dir
                 .join(micstudio_apo::ffi::USER_DIR)
@@ -549,6 +552,17 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
         ));
     }
     Ok(report)
+}
+
+/// Hapus satu entri folder pengguna tanpa mengikuti tautan. Tautan ke folder
+/// (symlink/junction) hanya bisa dihapus dengan `remove_dir`; bila itu juga
+/// gagal, galat `remove_file` yang dilaporkan, karena itulah sebab sebenarnya
+/// (mis. berkas sedang dipakai), bukan "bukan folder" dari percobaan kedua.
+fn remove_user_entry(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(file_err) => std::fs::remove_dir(path).map_err(|_| file_err),
+    }
 }
 
 /// Hapus folder pengguna (D42) beserta isinya. Isinya tidak tepercaya:
@@ -568,15 +582,12 @@ fn remove_user_dir(paths: &Paths, report: &mut UninstallReport) -> Result<(), In
         let meta = std::fs::symlink_metadata(&path)?;
         if meta.is_dir() {
             return Err(io::Error::other(format!(
-                "{} adalah folder; hapus secara manual lalu ulangi",
+                "{} is a folder; delete it manually and try again",
                 path.display()
             ))
             .into());
         }
-        // Tautan ke folder (symlink/junction) dihapus dengan remove_dir.
-        if std::fs::remove_file(&path).is_err() {
-            std::fs::remove_dir(&path)?;
-        }
+        remove_user_entry(&path)?;
         if e.file_name() == micstudio_apo::ffi::ACTIVE_FILE {
             report.files_removed.push(format!(
                 "{}/{}",
@@ -613,7 +624,7 @@ pub fn rewrite_active(paths: &Paths, keep_valid: bool) -> Result<(), String> {
     let bytes = match old {
         Some(b) => b,
         None => {
-            let flat = preset::builtin("flat").ok_or("preset flat hilang")?;
+            let flat = preset::builtin("flat").ok_or("flat preset is missing")?;
             preset::ActiveConfig::new(flat.preset, false, preset::Profile::Hemat)
                 .to_json()
                 .map_err(|e| e.to_string())?
@@ -660,7 +671,7 @@ pub fn preflight<P: Platform>(
         // CLSID kita di slot lain atau dengan profil lain: bukan hasil
         // pemasangan ini. Bersihkan dulu lewat --uninstall.
         return Err(InstallError::ForeignEffect(
-            "CLSID Mic Studio di slot atau profil lain; jalankan --uninstall dulu".into(),
+            "Mic Studio CLSID is in another slot or profile; run --uninstall first".into(),
         ));
     }
     Ok(ep)
@@ -717,7 +728,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
             &*ctx.state,
             &reg,
             SnapshotKind::PreInstall,
-            "Sebelum pemasangan APO",
+            "Before APO install",
             ctx.now_unix,
         ) {
             Ok(_) | Err(BackupError::AlreadyExists(_)) => {}
@@ -727,11 +738,11 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
 
     // 3. Langkah yang mengubah sistem; gagal = rollback.
     let steps = |ctx: &mut Context<'_, P, S, St>| -> Result<(), (&'static str, String)> {
-        std::fs::create_dir_all(&ctx.paths.data_dir).map_err(|e| ("folder data", e.to_string()))?;
+        std::fs::create_dir_all(&ctx.paths.data_dir).map_err(|e| ("data folder", e.to_string()))?;
         // Folder penanda inisialisasi (satu-satunya yang ditulisi APO). Di
         // Windows sudah dibuat dengan DACL-nya oleh `win::secure_dir::prepare`.
         std::fs::create_dir_all(ctx.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR))
-            .map_err(|e| ("folder penanda", e.to_string()))?;
+            .map_err(|e| ("guard folder", e.to_string()))?;
         let st = InstallState {
             format: INSTALL_FORMAT.into(),
             version: INSTALL_VERSION,
@@ -745,13 +756,13 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
         // Folder pengguna (D42). Di Windows sudah dibuat dengan DACL tahap
         // pertama (admin saja) oleh `win::secure_dir::open_user_dir`.
         std::fs::create_dir_all(ctx.paths.data_dir.join(micstudio_apo::ffi::USER_DIR))
-            .map_err(|e| ("folder pengguna", e.to_string()))?;
+            .map_err(|e| ("user folder", e.to_string()))?;
         // Mode bypass (efek mati sampai pengguna menyalakannya); saat
         // perbaikan, konfigurasi pengguna yang sah dipertahankan.
         rewrite_active(ctx.paths, repair).map_err(|e| ("active.json", e))?;
         ctx.platform
             .register_com(ctx.clsid, &ctx.paths.dll)
-            .map_err(|e| ("registrasi COM", e.to_string()))?;
+            .map_err(|e| ("COM registration", e.to_string()))?;
         // Mode EFX lebih dulu: nilai CLSID adalah yang membuat APO dimuat.
         let mut set = Vec::new();
         if modes_absent {
@@ -766,7 +777,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
             .read_fx(&ep.id)
             .map_err(|e| ("verifikasi", e.to_string()))?;
         if our_slot_clsid(&after) != Some(ctx.clsid) || !has_value(&after, EFX_PROCESSING_MODES) {
-            return Err(("verifikasi", "nilai registry tidak sesuai".into()));
+            return Err(("verification", "registry values do not match".into()));
         }
         Ok(())
     };
@@ -1382,6 +1393,32 @@ mod tests {
         assert!(u.registry_restored && u.com_unregistered);
         assert!(u.user_dir_left.is_some());
         assert_eq!(p.reg, before);
+    }
+
+    /// Berkas yang sedang dibuka tanpa izin hapus: galat yang dilaporkan
+    /// adalah sebab sebenarnya (sharing violation), bukan os error 267 dari
+    /// percobaan `remove_dir` (temuan uji VM 2026-12-03).
+    #[cfg(windows)]
+    #[test]
+    fn locked_user_file_reports_real_cause() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let dir = std::env::temp_dir().join(format!("ms-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("active.json");
+        std::fs::write(&f, b"{}").unwrap();
+        // FILE_SHARE_READ saja: penghapusan ditolak selama handle terbuka.
+        let h = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&f)
+            .unwrap();
+        let err = remove_user_entry(&f).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "{err}");
+        drop(h);
+        remove_user_entry(&f).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

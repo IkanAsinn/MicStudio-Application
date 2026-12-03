@@ -20,7 +20,7 @@ fn now() -> u64 {
 }
 
 fn paths() -> Result<Paths, Box<dyn Error>> {
-    system_paths().ok_or_else(|| "ProgramData/ProgramFiles tidak diketahui".into())
+    system_paths().ok_or_else(|| "ProgramData/ProgramFiles unknown".into())
 }
 
 /// Keadaan sistem untuk cadangan: `active.json` di folder pengguna (D42).
@@ -42,8 +42,8 @@ fn store(p: &Paths) -> Result<BackupStore<DirStorage>, Box<dyn Error>> {
 // dan beri pesan jelas. https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation
 
 /// Pesan bila layanan audio tidak direstart.
-const NO_RESTART_HINT: &str = "Perubahan berlaku saat aplikasi membuka ulang mic, atau setelah \
-     layanan audio direstart (ulangi dengan --restart-audio, atau Restart-Service Audiosrv -Force).";
+const NO_RESTART_HINT: &str = "Changes apply when an app reopens the mic, or after the audio \
+     service restarts (run again with --restart-audio, or Restart-Service Audiosrv -Force).";
 
 /// Restart Audiosrv bila diminta; selain itu cetak petunjuk.
 fn finish_audio(restart_audio: bool) -> R {
@@ -51,9 +51,9 @@ fn finish_audio(restart_audio: bool) -> R {
         println!("{NO_RESTART_HINT}");
         return Ok(());
     }
-    println!("Me-restart layanan audio Windows (suara terputus beberapa detik)...");
-    super::audiosrv::restart().map_err(|e| format!("restart layanan audio gagal: {e}"))?;
-    println!("Layanan audio sudah berjalan kembali.");
+    println!("Restarting the Windows audio service (audio drops for a few seconds)...");
+    super::audiosrv::restart().map_err(|e| format!("restarting the audio service failed: {e}"))?;
+    println!("The audio service is running again.");
     Ok(())
 }
 
@@ -88,12 +88,12 @@ pub fn uninstall(restart_audio: bool) -> R {
                 eprintln!("{e}");
             }
             let done = if r.registry_restored || r.com_unregistered {
-                "registry dan COM dibersihkan"
+                "registry and COM cleaned up"
             } else {
-                "tidak ada pemasangan di registry/COM"
+                "no installation in registry/COM"
             };
             return Err(format!(
-                "{done}, tetapi berkas di {} tidak disentuh: {e}",
+                "{done}, but files in {} were not touched: {e}",
                 p.data_dir.display()
             )
             .into());
@@ -117,7 +117,7 @@ pub fn uninstall(restart_audio: bool) -> R {
     let r = r?;
     println!("{r:#?}");
     if let Some(left) = &r.user_dir_left {
-        eprintln!("Peringatan: {left}");
+        eprintln!("Warning: {left}");
     }
     autostart?;
     audio
@@ -140,8 +140,8 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
     // DLL dimuat ke audiodg.exe: tolak bila pengguna non-admin bisa menulisnya.
     super::dll_acl::verify_dll(&p.dll).map_err(|e| {
         format!(
-            "DLL APO tidak aman, pemasangan dibatalkan: {e}. \
-             Perbaiki sebagai admin, mis. icacls \"{}\" /reset /T",
+            "APO DLL is not secure, installation cancelled: {e}. \
+             Fix it as admin, e.g. icacls \"{}\" /reset /T",
             p.dll.parent().unwrap_or(&p.dll).display()
         )
     })?;
@@ -169,10 +169,10 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
     user_dir.grant()?;
     println!("{r:#?}");
     println!(
-        "Setelan bisa diubah tanpa admin oleh {} ({}).",
+        "Settings can be changed without admin by {} ({}).",
         user.name, user.sid
     );
-    println!("APO terpasang dalam mode bypass (efek mati). Aktifkan dari aplikasi.");
+    println!("APO installed in bypass mode (effects off). Turn effects on from the app.");
     finish_audio(restart_audio)
 }
 
@@ -183,7 +183,7 @@ pub fn restore_last_good() -> R {
     // bila ada, `secure_dir::prepare` tetap memeriksanya seperti biasa.
     if data_dir_missing(&p) {
         return Err(format!(
-            "cadangan \"last-good.mss\" tidak ditemukan ({} belum ada)",
+            "backup \"last-good.mss\" not found ({} does not exist)",
             p.data_dir.display()
         )
         .into());
@@ -205,7 +205,7 @@ pub fn restore_last_good() -> R {
     let r = backups.restore_last_good(&mut state, &mut reg, now())?;
     println!("{r:#?}");
     if !r.is_complete() {
-        return Err("sebagian isi gagal dipulihkan".into());
+        return Err("some items failed to restore".into());
     }
     Ok(())
 }
@@ -214,7 +214,7 @@ pub fn repair() -> R {
     let p = paths()?;
     if data_dir_missing(&p) {
         return Err(format!(
-            "Mic Studio belum terpasang ({} belum ada)",
+            "Mic Studio is not installed ({} does not exist)",
             p.data_dir.display()
         )
         .into());
@@ -224,7 +224,7 @@ pub fn repair() -> R {
         path: guard_path(&p.data_dir),
     })
     .reset_by_user()?;
-    println!("Penanda inisialisasi direset. Cabut-pasang headset untuk memuat ulang APO.");
+    println!("Init guard reset. Unplug and replug the headset to reload the APO.");
     Ok(())
 }
 
@@ -243,14 +243,14 @@ pub fn status() -> R {
                 path: guard_path(&p.data_dir),
             })
             .is_disabled();
-            println!("APO dinonaktifkan otomatis: {disabled}");
+            println!("APO turned off automatically: {disabled}");
             println!("Health check: {:?}", crate::health::check(&platform, &p)?);
         }
-        Err(e) => println!("Folder data TIDAK AMAN, isinya tidak dibaca: {e}"),
+        Err(e) => println!("Data folder NOT SECURE, contents not read: {e}"),
     }
     match super::dll_acl::verify_dll(&p.dll) {
-        Ok(()) => println!("Izin DLL: aman"),
-        Err(e) => println!("Izin DLL: TIDAK AMAN: {e}"),
+        Ok(()) => println!("DLL permissions: secure"),
+        Err(e) => println!("DLL permissions: NOT SECURE: {e}"),
     }
     println!("Autostart: {}", super::autostart::is_enabled()?);
     Ok(())

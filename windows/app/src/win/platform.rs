@@ -100,7 +100,7 @@ fn is_clsid(s: &str) -> bool {
 
 fn fx_path(id: &str) -> io::Result<String> {
     let (flow, g) = endpoint_guid(id)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "id endpoint tidak sah"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid endpoint id"))?;
     Ok(format!(r"{MMDEVICES_AUDIO}\{flow}\{g}\FxProperties"))
 }
 
@@ -247,7 +247,12 @@ impl Platform for WinPlatform {
         set: &[RegistryValue],
         remove: &[&str],
     ) -> io::Result<()> {
-        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "nilai tidak dikelola");
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "value not managed by Mic Studio",
+            )
+        };
         for v in set {
             if !WRITABLE_FX_VALUES.contains(&v.name.as_str())
                 || !matches!(v.kind.as_str(), "string" | "multi_sz")
@@ -268,7 +273,7 @@ impl Platform for WinPlatform {
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::NotFound,
-                    "key FxProperties endpoint tidak ada",
+                    "endpoint FxProperties key does not exist",
                 ))
             };
         };
@@ -283,7 +288,7 @@ impl Platform for WinPlatform {
             if !READ_FX_VALUES.contains(n) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "nilai tidak dikelola",
+                    "value not managed by Mic Studio",
                 ));
             }
             reg::delete_value(&key, n)?;
@@ -316,13 +321,13 @@ impl Platform for WinPlatform {
         if !is_clsid(clsid) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "CLSID bukan milik Mic Studio",
+                "CLSID does not belong to Mic Studio",
             ));
         }
         let dll = dll
             .to_str()
             .filter(|s| !s.contains('"'))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path DLL tidak sah"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid DLL path"))?;
         let base = format!(r"SOFTWARE\Classes\CLSID\{clsid}");
         let k = reg::create(HKEY_LOCAL_MACHINE, &base, KEY_WRITE)?;
         reg::set_sz(&k, "", micstudio_apo::clsid::FRIENDLY_NAME)?;
@@ -352,7 +357,7 @@ impl Platform for WinPlatform {
         if !is_clsid(clsid) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "CLSID bukan milik Mic Studio",
+                "CLSID does not belong to Mic Studio",
             ));
         }
         let mut removed = false;

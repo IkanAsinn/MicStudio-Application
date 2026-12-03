@@ -20,13 +20,13 @@ fn main() {
         }
     };
     if let Err(e) = micstudio_ui::app::run(launch) {
-        eprintln!("Mic Studio gagal: {e}");
+        eprintln!("Mic Studio failed: {e}");
         std::process::exit(1);
     }
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Mic Studio hanya tersedia di Windows.");
+    eprintln!("Mic Studio is only available on Windows.");
     std::process::exit(2);
 }

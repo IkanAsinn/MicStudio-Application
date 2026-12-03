@@ -102,7 +102,7 @@ pub enum InitError {
 impl core::fmt::Display for InitError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            InitError::UnsupportedSampleRate(sr) => write!(f, "sample rate {sr} tidak didukung"),
+            InitError::UnsupportedSampleRate(sr) => write!(f, "sample rate {sr} not supported"),
         }
     }
 }

@@ -74,23 +74,27 @@ Tes Rust: `fsio::tests::nofollow_*`, `write_new_then_rename_*`, `ffi::tests::act
   - setelah hak dikembalikan, perubahan tertulis lagi;
   - pelepasan bersih, crash 0.
 - Kontrol buatan sendiri kini punya aksi aksesibel (bisa dipakai pembaca layar).
-- Temuan uji VM (saat penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan) diperbaiki 2026-12-02: tampilan kembali ke setelan terakhir yang ada di berkas (D44). Hanya dicek kompilasi; belum diuji di VM.
-- Tray dan proses aplikasi (D46, 2026-12-02): satu instance per sesi, ikon tray dengan menu (preset, efek, autostart, buka, keluar), jendela dibuat saat dibuka dan dilepas saat ditutup, autostart menunjuk `MicStudioUi.exe --autostart`. **Belum dijalankan sama sekali**; hanya dicek kompilasi dan clippy.
-- Layar Status dan Cadangan (D46): hasil health check dan daftar cadangan dibaca di thread latar saat jendela dibuka, tombol Periksa ulang. Teks perbaikan menyebut perintah admin. **Belum dijalankan.**
+- Teks aplikasi berbahasa Inggris (D47, 2026-12-03): jendela, tray, layar, `MicStudio.exe`, pesan galat crate, dan nama preset bawaan. Lolos `cargo test --workspace`, clippy, fmt; jendela dan menu tray dilihat di VM (tangkapan layar).
+- Temuan uji VM (saat penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan) diperbaiki 2026-12-02: tampilan kembali ke setelan terakhir yang ada di berkas (D44). **Terbukti di VM 2026-12-03**: saat akun ditolak, klik Podcast kembali ke Siaran.
+- Tray dan proses aplikasi (D46, 2026-12-02): satu instance per sesi, ikon tray dengan menu (preset, efek, autostart, buka, keluar), jendela dibuat saat dibuka dan dilepas saat ditutup, autostart menunjuk `MicStudioUi.exe --autostart`. **Terbukti di VM 2026-12-03** (`docs/research/fase4/micstudio-apo-vm.md`, bagian tray): instance kedua hanya memunculkan jendela; menu tray mengubah preset, efek, dan nilai Run; ikon kembali setelah Explorer di-restart; jendela ditutup, proses tetap di tray (RAM 42,5 → 37,6 MB); setelah login hanya tray yang muncul (12,8–25,9 MB); Keluar menutup proses tanpa mengubah setelan.
+- Layar Status dan Cadangan (D46): hasil health check dan daftar cadangan dibaca di thread latar saat jendela dibuka, tombol Periksa ulang. Teks perbaikan menyebut perintah admin. **Terbukti di VM 2026-12-03**: sehat, headset dinonaktifkan, guard mematikan efek, lalu `--repair`. Layar Cadangan hanya menampilkan `pre-install`, karena `last-good` belum pernah dibuat oleh aplikasi (`BackupStore::mark_last_good` belum dipanggil).
 
-Bagian portabel yang diuji: `model::tests::*` (6), `controller::tests::*` (5), `launch::tests::*`, `screens::tests::*` (7), `store::tests::*`. Bagian Windows (`app`, `tray`) belum diuji di Windows.
+Bagian portabel yang diuji: `model::tests::*` (6), `controller::tests::*` (5), `launch::tests::*`, `screens::tests::*` (7), `store::tests::*`. Bagian Windows (`app`, `tray`) diuji manual di VM (2026-12-03), belum ada tes otomatis.
 
-- **Perbaikan review PR #5 (D45, 2026-12-02), belum diuji di VM:** lolos `cargo test --workspace`, `clippy -D warnings`, dan `fmt --check` di laptop Windows. Tes baru atau berubah:
+- **Perbaikan review PR #5 (D45, 2026-12-02), terbukti di VM 2026-12-03** (`docs/research/fase4/micstudio-apo-vm.md`, bagian D45). Lolos `cargo test --workspace`, `clippy -D warnings`, dan `fmt --check`. Tes yang ditambah atau diubah:
   - `ffi::tests::missing_or_bad_config_is_effects_off_but_recoverable`;
   - `ffi::tests::active_json_changes_apply_while_open` (kasus dibuka saat berkas rusak lalu diperbaiki);
   - `install::tests::uninstall_finishes_when_user_dir_cannot_be_removed`;
   - `store::tests::unreadable_for_this_account_is_denied` (Unix/CI).
 
-  DACL folder data tanpa perambatan (`secure_dir::prepare`, `secure_data_files`) dan perintah `--uninstall`/`--repair` tanpa folder data hanya dicek kompilasi. Uji VM yang perlu dilakukan:
-  - hardlink di `user\` ke berkas admin lalu `--repair`, dan ACL target harus tidak berubah;
-  - `install.json` tetap terbaca APO;
-  - stream dibuka saat `active.json` rusak, lalu diperbaiki dari jendela, dan efek harus berlaku tanpa restart;
-  - akun ditolak membuka jendela dan harus melihat status ditolak.
+  Yang terbukti di VM:
+  - hardlink tanaman di `user\` tidak mengubah ACL targetnya, baik dengan `--install` ulang maupun `--repair`;
+  - `active.json` yang hilang atau rusak mematikan efek, dan perbaikan berlaku tanpa membuka ulang stream, termasuk stream yang dibuka saat berkas rusak;
+  - jendela menampilkan "akun ditolak" saat membaca ditolak;
+  - `--repair` menolak dan `--uninstall` tidak membuat folder data bila folder itu tidak ada;
+  - pelepasan tetap selesai saat `user\` tidak bisa dihapus.
+
+  Temuan kecil: peringatan pelepasan menyebut sebab yang salah (os error 267, bukan berkas sedang dipakai). Diperbaiki 2026-12-03 (`remove_user_entry`, tes `install::tests::locked_user_file_reports_real_cause` di Windows); belum diuji ulang di VM.
 
 ### Belum dikerjakan
 

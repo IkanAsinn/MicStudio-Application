@@ -309,16 +309,16 @@ fn show_menu(hwnd: HWND) -> Option<Action> {
         menu,
         MF_STRING | checked(m.effects_on),
         CMD_EFFECTS,
-        "Efek aktif",
+        "Effects on",
     );
     append(
         menu,
         MF_STRING | checked(m.autostart_on),
         CMD_AUTOSTART,
-        "Mulai bersama Windows",
+        "Start with Windows",
     );
-    append(menu, MF_STRING, CMD_OPEN, "Buka Mic Studio");
-    append(menu, MF_STRING, CMD_QUIT, "Keluar (efek tetap berjalan)");
+    append(menu, MF_STRING, CMD_OPEN, "Open Mic Studio");
+    append(menu, MF_STRING, CMD_QUIT, "Exit (effects keep running)");
     let mut pt = POINT::default();
     // SAFETY: menu dan jendela valid. SetForegroundWindow dan WM_NULL
     // diperlukan agar menu tertutup saat klik di luar (dokumentasi

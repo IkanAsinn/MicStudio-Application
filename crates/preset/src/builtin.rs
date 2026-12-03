@@ -125,7 +125,7 @@ pub fn builtin_presets() -> Vec<BuiltinPreset> {
 
     v.push(BuiltinPreset {
         id: "flat",
-        description: "Tanpa perubahan, untuk membandingkan",
+        description: "No changes, for comparison",
         preset: base("Flat", None),
     });
 
@@ -139,11 +139,11 @@ pub fn builtin_presets() -> Vec<BuiltinPreset> {
     p.compressor = comp_light();
     v.push(BuiltinPreset {
         id: "voice-boost",
-        description: "Suara lebih hadir di Discord dan Teams",
+        description: "A more present voice in Discord and Teams",
         preset: p,
     });
 
-    let mut p = base("Siaran", Some(80.0));
+    let mut p = base("Broadcast", Some(80.0));
     p.eq = vec![
         low_shelf(120.0, 2.0),
         peak(300.0, -2.0, 1.0),
@@ -152,7 +152,7 @@ pub fn builtin_presets() -> Vec<BuiltinPreset> {
     p.compressor = comp_medium();
     v.push(BuiltinPreset {
         id: "siaran",
-        description: "Suara penyiar yang hangat dan penuh",
+        description: "A warm, full broadcaster voice",
         preset: p,
     });
 
@@ -165,7 +165,7 @@ pub fn builtin_presets() -> Vec<BuiltinPreset> {
     p.compressor = comp_medium();
     v.push(BuiltinPreset {
         id: "podcast",
-        description: "Nyaman didengar lama, desis dikurangi",
+        description: "Easy on the ears for long sessions, less hiss",
         preset: p,
     });
 
@@ -175,18 +175,18 @@ pub fn builtin_presets() -> Vec<BuiltinPreset> {
     p.compressor = comp_light();
     v.push(BuiltinPreset {
         id: "gaming-discord",
-        description: "Jelas di antara suara game",
+        description: "Clear over game audio",
         preset: p,
     });
 
-    let mut p = base("Ruangan Berisik", Some(120.0));
+    let mut p = base("Noisy Room", Some(120.0));
     p.eq = vec![peak(300.0, -3.0, 1.0), peak(2500.0, 2.0, 1.0)];
     p.gate = gate_strict();
     p.noise.enabled = true;
     p.noise.strength = 1.0;
     v.push(BuiltinPreset {
         id: "ruangan-berisik",
-        description: "Meredam kipas, AC, dan keyboard",
+        description: "Dampens fans, air conditioning, and keyboards",
         preset: p,
     });
 
@@ -199,11 +199,11 @@ pub fn builtin_presets() -> Vec<BuiltinPreset> {
     p.compressor = comp_light();
     v.push(BuiltinPreset {
         id: "warm",
-        description: "Lembut dan tidak tajam",
+        description: "Soft and not harsh",
         preset: p,
     });
 
-    let mut p = base("Jernih", Some(90.0));
+    let mut p = base("Clear", Some(90.0));
     p.eq = vec![
         peak(300.0, -2.0, 1.0),
         peak(5000.0, 3.0, 1.0),
@@ -212,11 +212,11 @@ pub fn builtin_presets() -> Vec<BuiltinPreset> {
     p.compressor = comp_medium();
     v.push(BuiltinPreset {
         id: "jernih",
-        description: "Artikulasi tajam untuk suara yang teredam",
+        description: "Crisp articulation for a muffled voice",
         preset: p,
     });
 
-    let mut p = base("Radio/Telepon", Some(300.0));
+    let mut p = base("Radio/Phone", Some(300.0));
     p.eq = vec![band(
         BandType::LowPass,
         3400.0,
@@ -226,7 +226,7 @@ pub fn builtin_presets() -> Vec<BuiltinPreset> {
     p.compressor = comp_strong();
     v.push(BuiltinPreset {
         id: "radio-telepon",
-        description: "Efek suara radio",
+        description: "Radio voice effect",
         preset: p,
     });
 
@@ -259,13 +259,13 @@ mod tests {
             [
                 "Flat",
                 "Voice Boost",
-                "Siaran",
+                "Broadcast",
                 "Podcast",
                 "Gaming/Discord",
-                "Ruangan Berisik",
+                "Noisy Room",
                 "Warm",
-                "Jernih",
-                "Radio/Telepon"
+                "Clear",
+                "Radio/Phone"
             ]
         );
     }

@@ -100,7 +100,7 @@ pub enum ContainerError {
 
 impl std::fmt::Display for ContainerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "snapshot rusak: {self:?}")
+        write!(f, "damaged snapshot: {self:?}")
     }
 }
 

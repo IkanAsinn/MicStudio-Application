@@ -173,14 +173,14 @@ impl Controller {
     /// Ringkasan untuk tray: nama preset aktif dan apakah efek berjalan.
     pub fn tray_status(&self) -> String {
         match self.link {
-            Link::NotInstalled => "Belum terpasang".into(),
-            Link::Denied => "Akun ini tidak diizinkan".into(),
-            Link::Unreadable => "Efek mati (setelan tidak terbaca)".into(),
-            Link::Error(_) => "Gagal menyimpan setelan".into(),
+            Link::NotInstalled => "Not installed".into(),
+            Link::Denied => "This account is not allowed".into(),
+            Link::Unreadable => "Effects off (settings unreadable)".into(),
+            Link::Error(_) => "Failed to save settings".into(),
             Link::Saved | Link::Loaded if self.effects_on => {
-                format!("Efek aktif: {}", self.current.name)
+                format!("Effects on: {}", self.current.name)
             }
-            Link::Saved | Link::Loaded => "Efek mati".into(),
+            Link::Saved | Link::Loaded => "Effects off".into(),
         }
     }
 }
@@ -240,7 +240,7 @@ mod tests {
         assert!(again.effects_on);
         assert_eq!(
             again.tray_status(),
-            format!("Efek aktif: {}", again.current.name)
+            format!("Effects on: {}", again.current.name)
         );
         std::fs::remove_dir_all(d).unwrap();
     }

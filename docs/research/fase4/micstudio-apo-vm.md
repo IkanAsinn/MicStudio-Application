@@ -395,3 +395,51 @@ Paket rilis dari snapshot bersih, Cloud III di VM. `MicStudio.exe --install --re
 Saat ditolak, bilah status kuning menulis "Akun Windows ini tidak diizinkan mengubah setelan. Pasang ulang Mic Studio dari akun ini." Hanya `active.json` yang ada di folder `user`, tanpa berkas sementara yang tertinggal. Pelepasan: exit 0, folder `user` hilang, `FxProperties` identik dengan awal, crash `audiodg` 0.
 
 Temuan (dicatat di D44): selama penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan (misalnya Siaran dan "Efek aktif"), sedangkan APO masih memakai setelan lama; peringatan hanya ada di bilah status.
+
+## Perbaikan review PR #5 (D45) di VM (2026-12-03)
+
+Paket rilis dari commit `fca319e` (cabang `dev-ui-tray`), snapshot Clean, headset Cloud III di VM, `--install --endpoint {57fa6f1c-…} --restart-audio`. Akun pengguna (BINTANGH) dijalankan tanpa admin lewat `runas /trustlevel:0x20000`. Level mic diukur `mic_hold` (RMS dBFS, preset uji `gain_db` 12).
+
+| D45 | Uji | Hasil |
+| --- | --- | --- |
+| (1) | ACL sesudah pemasangan | `user\` dilindungi (tidak mewarisi), hanya BINTANGH yang bisa mengubah; `guard\` hanya LOCAL SERVICE yang menulis; `backups\` dan `install.json` dibaca Users. Lolos |
+| (1) | Pengguna menanam hardlink `user\planted.txt` ke berkas miliknya, lalu `--install` ulang | ACL target tidak berubah (SDDL sama), isi utuh. Lolos |
+| (1) | Admin menanam hardlink di `user\` ke berkas milik admin (DACL dilindungi, hanya SYSTEM dan Administrators), lalu `--repair` | ACL target tidak berubah. Lolos |
+| (2) | Mic terbuka dengan +12 dB, pengguna menghapus `active.json`, lalu menulis JSON rusak, lalu menulis lagi +12 dB | -41,9 → **-54,2** (hilang) → **-54,0** (rusak) → **-41,9** (diperbaiki, tanpa membuka ulang). Guard `pending` 1 saat terbuka, `disabled` false, tanpa crash. Lolos |
+| (2) | Mic **dibuka** saat `active.json` rusak, lalu berkas diperbaiki | stream normal +12 dB: -42,8; dibuka saat rusak: **-54,7**; sesudah diperbaiki: **-42,7** (tanpa membuka ulang). Log trace: satu `LockForProcess rust=aktif` per stream. Lolos |
+| (3), (6) | `--install --user-sid` akun lain (`msd46test`), lalu jendela dibuka sebagai BINTANGH | membaca `active.json` ditolak (Access is denied); bilah status: "Akun Windows ini tidak diizinkan mengubah setelan. Minta admin memasang ulang Mic Studio untuk akun ini (MicStudio.exe --install --user-sid <SID akun ini>)." Lolos |
+| (5) | `active.json` dibuka tanpa berbagi hapus oleh proses lain, lalu `--uninstall --restart-audio` | exit 0, registry dan COM bersih, audio di-restart, `user\` tertinggal dengan peringatan. Lolos, tetapi peringatan menyebut sebab yang salah: "The directory name is invalid (os error 267)". Sebab sebenarnya adalah berkas sedang dipakai: `remove_user_dir` mencoba `remove_dir` sesudah `remove_file` gagal, lalu melaporkan galat yang kedua. Diperbaiki sesudah uji ini: galat `remove_file` yang dilaporkan |
+| (4) | Terpasang, folder data dihapus, lalu `--repair` | exit 1, "Mic Studio belum terpasang (C:\ProgramData\MicStudio belum ada)", folder tidak dibuat. Lolos |
+| (4) | Lanjut `--uninstall --restart-audio` | exit 0, folder data tidak dibuat, COM terhapus, ekspor `FxProperties` identik byte per byte dengan sebelum pemasangan. Lolos |
+
+Temuan sampingan, belum dipastikan: sesudah `--uninstall --restart-audio`, `--install` **tanpa** `--restart-audio` tidak memberi efek pada stream baru (dibuka sesudah pemasangan). Level tetap sekitar -58,6 dBFS sebelum dan sesudah berkas diperbaiki; log trace belum aktif pada percobaan itu. Dengan restart Audiosrv, efek berlaku. Pemasang sudah mencetak petunjuk restart bila opsi itu tidak dipakai; UI nanti sebaiknya selalu menawarkan restart.
+
+Catatan: jendela untuk akun yang ditolak menampilkan model bawaan (preset Voice Boost terpilih, Efek mati), karena berkas tidak bisa dibaca.
+
+## Tray, layar Status/Cadangan (D46), dan revert D44 di VM (2026-12-03)
+
+Paket dan VM sama dengan bagian D45 di atas. `MicStudioUi.exe` dijalankan tanpa admin (`runas /trustlevel:0x20000`) di sesi interaktif. Klik dan menu dikendalikan lewat UI Automation dan `SendInput` dari skrip di VM; layar diambil dengan `vmrun captureScreen`.
+
+| Langkah | Hasil |
+| --- | --- |
+| (a) Jendela ditutup, `MicStudioUi.exe` dijalankan lagi | jendela muncul lagi di proses yang sama (satu PID), instance kedua keluar. Lolos |
+| (b) Menu tray | baris status abu-abu, 9 preset (radio pada preset aktif, tanpa tanda untuk preset kustom), Efek aktif ✓, Mulai bersama Windows, Buka Mic Studio (tebal, default), Keluar. Lolos |
+| (b) Pilih Siaran dari menu | `active.json` menjadi Siaran, jendela ikut berubah, tooltip "Mic Studio: Efek aktif: Siaran". Lolos |
+| (b) Efek aktif dua kali | `effects_enabled` false lalu true. Lolos |
+| (b) Mulai bersama Windows | nilai Run `MicStudio = "C:\Users\Public\ms\MicStudioUi.exe" --autostart`, menu menampilkan ✓. Lolos |
+| (c) Explorer di-restart | ikon kembali dengan tooltip yang benar. Lolos |
+| (d) Jendela ditutup | proses tetap di tray, working set 42,5 → 37,6 MB. Lolos |
+| (e) Status: sehat | empat baris hijau, "Semua pemeriksaan lolos". Lolos |
+| (e) Status: perangkat USB Cloud III dinonaktifkan (`Disable-PnpDevice`, setara dicabut) | baris kuning "Mic Cloud 3 tidak terhubung" dengan ID endpoint. Lolos |
+| (e) Status: guard `disabled` true | baris merah "Efek dinonaktifkan otomatis" dengan petunjuk `--repair`; sesudah `--repair` kembali hijau. Lolos |
+| (e) Cadangan | "Sebelum pemasangan (dikunci)", jam lokal benar. `last-good` tidak ada karena belum pernah dibuat (lihat temuan) |
+| (f) Akun ditolak (`--install --user-sid` akun lain), klik Podcast di jendela | tampilan kembali ke Siaran (setelan di berkas), bilah status kuning menyebut akun ditolak; berkas tidak berubah. Lolos (D44) |
+| (g) VM di-restart, pengguna login | `MicStudioUi.exe --autostart` mulai sekitar satu menit sesudah Explorer (penundaan startup Windows ditambah penundaan aplikasi), hanya ikon tray, tanpa jendela, 25,9 MB. Lolos |
+| Keluar (dengan jendela terbuka, dan pada proses `--autostart` yang belum pernah membuka jendela, 12,8 MB) | proses keluar, `active.json` tidak berubah (efek tetap berjalan). Lolos |
+
+Temuan:
+
+- `last-good.mss` tidak pernah dibuat: `BackupStore::mark_last_good` ada di crate `backup`, tetapi belum dipanggil oleh pemasang maupun UI. `--restore-last-good` dan layar Cadangan karena itu belum berguna.
+- Kartu perangkat di sidebar tetap menulis "HyperX Cloud 3 · Efek aktif" saat headset dinonaktifkan; hanya layar Status yang memperbarui keadaan.
+- Tooltip ikon tray bisa menutupi sebagian menu, karena tooltip muncul saat kursor masih di atas ikon. Ini perilaku bawaan Windows, hanya kosmetik.
+- Butir menu tray (menu Win32) tidak terlihat oleh UI Automation di VM ini, jadi uji menu memakai klik koordinat.
