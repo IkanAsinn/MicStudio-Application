@@ -49,7 +49,7 @@ Tes Rust: `fsio::tests::nofollow_*`, `write_new_then_rename_*`, `ffi::tests::act
 
 ### Terverifikasi (Linux; tes portabel juga lolos di CI windows-latest)
 
-- `dsp-core`: rantai lengkap, biquad RBJ dan stabilitas, smoothing, gate/kompresor/limiter (tanpa overshoot), RNNoise (latensi 480 terukur), FIFO frame, crossfade saklar, NaN/Inf/denormal. Tes unit 44, golden WAV 5, properti/proptest 6, tanpa alokasi 4 (`no_alloc`: termasuk frame pertama dan thread baru, sejak salinan `third_party/nnnoiseless`, D8), kesamaan keluaran salinan dengan `nnnoiseless` 0.5.2 asli (`rnnoise_vendored`).
+- `dsp-core`: rantai lengkap, biquad RBJ dan stabilitas, smoothing, gate/kompresor/limiter (tanpa overshoot), RNNoise (latensi 480 terukur), FIFO frame, crossfade saklar, NaN/Inf/denormal. Tes unit 44, golden WAV 5, properti/proptest 6, tanpa alokasi 4 (`no_alloc`: termasuk frame pertama dan thread baru, sejak salinan `third_party/nnnoiseless`, D8), kesamaan keluaran salinan dengan `nnnoiseless` 0.5.2 asli (`rnnoise_vendored`). **Salinan ini terbukti berjalan di `audiodg.exe` (VM, 2026-12-03)**: derau latar −42 → sekitar −100 dBFS saat NS hidup, diubah lewat `active.json` saat stream berjalan, crash 0 (`docs/research/fase4/micstudio-apo-vm.md`, bagian D8). Mutu suara bicara belum dinilai.
 - `preset`: 9 preset bawaan, parser ketat (duplikat field, field tak dikenal, rentang, ukuran, nama), pustaka preset, pengaturan, `decide_active` fail-open. Tes 27 + fuzz proptest 4 + cargo-fuzz.
 - `backup`: kontainer ber-SHA-256, retensi 10, pre-install terkunci, terakhir-baik, pemulihan diverifikasi utuh sebelum menulis (isi tidak sah = tidak ada yang diubah); penulisan berurutan tanpa rollback, kegagalan sebagian dilaporkan dan snapshot "Sebelum pemulihan" dibuat lebih dulu; disk penuh. Tes 8 + 13 + cargo-fuzz.
 - `dsp-cli`: proses WAV, evaluasi objektif (`docs/EVAL_SYNTHETIC.txt`).
@@ -75,6 +75,7 @@ Tes Rust: `fsio::tests::nofollow_*`, `write_new_then_rename_*`, `ffi::tests::act
   - pelepasan bersih, crash 0.
 - Kontrol buatan sendiri kini punya aksi aksesibel (bisa dipakai pembaca layar).
 - Teks aplikasi berbahasa Inggris (D47, 2026-12-03): jendela, tray, layar, `MicStudio.exe`, pesan galat crate, dan nama preset bawaan. Lolos `cargo test --workspace`, clippy, fmt; jendela dan menu tray dilihat di VM (tangkapan layar).
+- **Headset kedua (Apple EarPods USB-C) di VM, 2026-12-03** (`docs/research/fase4/micstudio-apo-vm.md`, bagian headset kedua): `--install --endpoint` memasang hanya ke EarPods; gain +12 dB berlaku; pelepasan mengembalikan `FxProperties` ketiga mic identik; crash 0. Temuan: nama "Cloud 3" ditanam di kartu perangkat dan layar Status (diperbaiki dan terbukti di VM hari itu juga: nama dari `install.json`, tes `screens::tests::device_card_never_names_a_fixed_headset`, `health::tests::detects_lost_registration_and_guard`); NS di EarPods hanya menurunkan level sekitar 16 dB dan naik-turun (penyebab belum diketahui).
 - Temuan uji VM (saat penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan) diperbaiki 2026-12-02: tampilan kembali ke setelan terakhir yang ada di berkas (D44). **Terbukti di VM 2026-12-03**: saat akun ditolak, klik Podcast kembali ke Siaran.
 - Tray dan proses aplikasi (D46, 2026-12-02): satu instance per sesi, ikon tray dengan menu (preset, efek, autostart, buka, keluar), jendela dibuat saat dibuka dan dilepas saat ditutup, autostart menunjuk `MicStudioUi.exe --autostart`. **Terbukti di VM 2026-12-03** (`docs/research/fase4/micstudio-apo-vm.md`, bagian tray): instance kedua hanya memunculkan jendela; menu tray mengubah preset, efek, dan nilai Run; ikon kembali setelah Explorer di-restart; jendela ditutup, proses tetap di tray (RAM 42,5 → 37,6 MB); setelah login hanya tray yang muncul (12,8–25,9 MB); Keluar menutup proses tanpa mengubah setelan.
 - Layar Status dan Cadangan (D46): hasil health check dan daftar cadangan dibaca di thread latar saat jendela dibuka, tombol Periksa ulang. Teks perbaikan menyebut perintah admin. **Terbukti di VM 2026-12-03**: sehat, headset dinonaktifkan, guard mematikan efek, lalu `--repair`. Layar Cadangan hanya menampilkan `pre-install`, karena `last-good` belum pernah dibuat oleh aplikasi (`BackupStore::mark_last_good` belum dipanggil).
@@ -94,7 +95,7 @@ Bagian portabel yang diuji: `model::tests::*` (6), `controller::tests::*` (5), `
   - `--repair` menolak dan `--uninstall` tidak membuat folder data bila folder itu tidak ada;
   - pelepasan tetap selesai saat `user\` tidak bisa dihapus.
 
-  Temuan kecil: peringatan pelepasan menyebut sebab yang salah (os error 267, bukan berkas sedang dipakai). Diperbaiki 2026-12-03 (`remove_user_entry`, tes `install::tests::locked_user_file_reports_real_cause` di Windows); belum diuji ulang di VM.
+  Temuan kecil: peringatan pelepasan menyebut sebab yang salah (os error 267, bukan berkas sedang dipakai). Diperbaiki 2026-12-03 (`remove_user_entry`, tes `install::tests::locked_user_file_reports_real_cause` di Windows). **Terbukti di VM 2026-12-03**: peringatan menyebut os error 32 (berkas sedang dipakai).
 
 ### Belum dikerjakan
 

@@ -37,6 +37,28 @@ pub enum Issue {
     ActiveConfigInvalid(String),
 }
 
+/// Nama mic tempat APO terpasang, untuk ditampilkan UI: endpoint di
+/// `install.json` dicocokkan dengan endpoint capture yang aktif. `None` bila
+/// belum terpasang, catatan rusak, atau endpoint itu tidak aktif.
+pub fn installed_device_name<P: Platform>(
+    platform: &P,
+    paths: &Paths,
+) -> io::Result<Option<String>> {
+    let state = match preset::fsio::read_limited(&paths.data_dir.join(INSTALL_STATE_FILE), 4096) {
+        Ok(b) => match InstallState::parse(&b) {
+            Some(s) => s,
+            None => return Ok(None),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(platform
+        .capture_endpoints()?
+        .into_iter()
+        .find(|e| e.id == state.endpoint_id)
+        .map(|e| e.friendly_name))
+}
+
 pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>> {
     let mut issues = Vec::new();
     let state = match preset::fsio::read_limited(&paths.data_dir.join(INSTALL_STATE_FILE), 4096) {
@@ -109,6 +131,7 @@ mod tests {
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         let mut p = FakePlatform::new(&[("ep1", "HyperX Cloud III")]);
         assert_eq!(check(&p, &paths).unwrap(), vec![Issue::NotInstalled]);
+        assert_eq!(installed_device_name(&p, &paths).unwrap(), None);
 
         let store = BackupStore::new(DirStorage::open(&paths.backup_dir).unwrap(), "0.1.0");
         let mut state = FolderState::new(&paths.data_dir).unwrap();
@@ -125,6 +148,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(check(&p, &paths).unwrap(), Vec::<Issue>::new());
+        assert_eq!(
+            installed_device_name(&p, &paths).unwrap().as_deref(),
+            Some("HyperX Cloud III")
+        );
 
         // CLSID kita ditulis pengguna biasa ke endpoint lain.
         p.others.push("render1".into());
@@ -154,6 +181,7 @@ mod tests {
         assert!(check(&p, &paths)
             .unwrap()
             .contains(&Issue::EndpointAbsent("ep1".into())));
+        assert_eq!(installed_device_name(&p, &paths).unwrap(), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

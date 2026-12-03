@@ -717,7 +717,7 @@ component StatusPage inherits VerticalLayout {
                 spacing: 8px;
                 alignment: start;
                 Button { text: "Turn effects off now"; warning: true; clicked => { root.disable-effects(); } }
-                Button { text: "Reset Cloud 3 device"; enabled: false; }
+                Button { text: "Reset mic device"; enabled: false; }
                 Button { text: "Remove APO"; enabled: false; }
             }
         }
@@ -758,6 +758,9 @@ export component AppWindow inherits Window {
     in property <[PresetItem]> presets;
     in-out property <int> selected-preset: 0;
     in-out property <bool> effects-on: false;
+    // Kartu perangkat: diisi dari pemeriksaan (nama mic tempat APO terpasang).
+    in property <string> device-name: "Microphone";
+    in property <string> device-note: "Checking...";
     in-out property <bool> profile-quality: false;
     // Bilah status: sambungan ke setelan yang dibaca APO.
     in property <bool> link-ok;
@@ -815,8 +818,8 @@ export component AppWindow inherits Window {
                         device := VerticalLayout {
                             padding: 12px;
                             spacing: 4px;
-                            Text { text: "HyperX Cloud 3"; font-weight: 600; color: Theme.text; }
-                            Text { text: "USB, mono, 48 kHz"; font-size: 12px; color: Theme.muted; }
+                            Text { text: root.device-name; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                            Text { text: root.device-note; font-size: 12px; color: Theme.muted; }
                             HorizontalLayout {
                                 spacing: 6px;
                                 padding-top: 4px;

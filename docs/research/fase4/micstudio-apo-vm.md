@@ -440,6 +440,59 @@ Paket dan VM sama dengan bagian D45 di atas. `MicStudioUi.exe` dijalankan tanpa 
 Temuan:
 
 - `last-good.mss` tidak pernah dibuat: `BackupStore::mark_last_good` ada di crate `backup`, tetapi belum dipanggil oleh pemasang maupun UI. `--restore-last-good` dan layar Cadangan karena itu belum berguna.
-- Kartu perangkat di sidebar tetap menulis "HyperX Cloud 3 · Efek aktif" saat headset dinonaktifkan; hanya layar Status yang memperbarui keadaan.
+- Kartu perangkat di sidebar tetap menulis "HyperX Cloud 3 · Efek aktif" saat headset dinonaktifkan; hanya layar Status yang memperbarui keadaan. (Sebagian diperbaiki 2026-12-03, lihat bagian headset kedua: kartu kini ikut pemeriksaan Status, belum seketika.)
 - Tooltip ikon tray bisa menutupi sebagian menu, karena tooltip muncul saat kursor masih di atas ikon. Ini perilaku bawaan Windows, hanya kosmetik.
 - Butir menu tray (menu Win32) tidak terlihat oleh UI Automation di VM ini, jadi uji menu memakai klik koordinat.
+
+## Noise suppression di audiodg (D8) dan uji ulang pesan 267 (2026-12-03)
+
+Paket sama dengan dua bagian di atas (`MicStudioApo.dll` rilis yang memuat salinan `third_party/nnnoiseless`, `MicStudio.exe` dari commit 1a818a8). Mic Studio masih terpasang dari uji tray; guard `pending` 0.
+
+**D8.** Satu stream `mic_hold` 52 detik. Akun tanpa admin menulis `active.json` empat kali saat stream berjalan: gain +12 dB, blok lain mati, lalu noise suppression (profil Hemat, kekuatan 1,0) bergantian mati dan hidup. Ruangan sunyi, tanpa suara bicara, jadi yang terukur hanya derau latar.
+
+| Rentang | NS | RMS |
+| --- | --- | --- |
+| 3–11 s | mati | −42,2 dBFS |
+| 16–24 s | hidup | −88,5 dBFS (turun bertahap: −65 → −88 → −102 dalam 10 detik pertama) |
+| 29–37 s | mati | −41,8 dBFS |
+| 42–50 s | hidup | −102,8 dBFS (langsung, sekitar 1 detik) |
+
+- crash audiodg baru 0, guard `pending` 0 `disabled` false;
+- `apo-trace.log`: `LockForProcess S_OK ch=1 rate=48000 rust=aktif`, tanpa kegagalan;
+- audiodg sesudah 45 detik: private 7,7 MB, CPU 0–1,6 % (VM, angka relatif).
+
+Belum diuji: mutu suara bicara dengan NS hidup (butuh orang berbicara ke mic), stream yang berpindah thread, dan profil Kualitas (masih fallback ke RNNoise).
+
+**Pesan 267.** Fase `d45-lock` diulang: `active.json` dibuka tanpa izin hapus, lalu `--uninstall --restart-audio`. Peringatan kini menyebut sebab yang benar: "being used by another process. (os error 32); delete it manually as admin". Exit 0, registry dipulihkan, COM dilepas. Sesudah kunci dilepas, `--uninstall` kedua menghapus `user\`; `FxProperties` identik dengan awal, crash 0.
+
+Keadaan VM sesudahnya: Mic Studio dilepas (tersisa `backups`, sesuai rancangan). Nilai `HKCU\...\Run\MicStudio` dari uji tray masih ada, karena pelepas tidak menyentuh HKCU.
+
+## Headset kedua: Apple EarPods USB-C (2026-12-03)
+
+Paket sama dengan bagian di atas. EarPods (`USB\VID_05AC&PID_110B`, driver kelas audio USB bawaan Windows) dan Cloud III sama-sama tersambung ke VM. Skrip: `guest-mic2.ps1` (scratchpad, tidak di repo).
+
+Endpoint capture yang aktif:
+
+| Endpoint | Format perangkat | FxProperties sebelum pemasangan |
+| --- | --- | --- |
+| EarPods `{c5afdda6-…}` | mono, 48 kHz, 24-bit | `{d04e05a6-…},0`, `{b725f130-…},10`, daftar mode `,5` dan `,6`, tanpa `,7` |
+| Cloud III `{57fa6f1c-…}` | mono, 48 kHz, 24-bit | daftar mode `,7` |
+| Mic virtual VMware `{5279508c-…}` | stereo, 44,1 kHz, 16-bit | daftar mode `,5` |
+
+| Langkah | Hasil |
+| --- | --- |
+| Level EarPods tanpa Mic Studio | −32,6 dBFS (ruangan sama; jauh di atas Cloud III yang sekitar −54) |
+| `--install --endpoint <EarPods> --restart-audio` | exit 0, mode bypass; `--status`: CLSID kita di EarPods (`,7` dan daftar mode `,7`), Cloud III dan mic VMware tidak berubah, health check kosong |
+| `apo-trace.log` | `Initialize S_OK` dengan endpoint EarPods, format float32 mono 48 kHz, tanpa kegagalan |
+| Gain +12 dB (akun tanpa admin menulis `active.json`) | −32,6 → −20,1 dBFS. Lolos |
+| NS hidup 40 detik dalam stream yang sama | rata-rata sekitar −37 dBFS, naik-turun antara −26 dan −61 dBFS; dimatikan lagi −19,4 dBFS. Lihat temuan |
+| `active.json` dihapus saat stream berjalan | kembali ke level mentah −32,3 dBFS (efek mati, fail-open) |
+| Jendela dan layar Status | berjalan; semua pemeriksaan hijau. Lihat temuan |
+| `--uninstall --restart-audio` | exit 0; `FxProperties` ketiga endpoint identik byte per byte dengan sebelum pemasangan; crash audiodg 0, guard `pending` 0 sepanjang uji |
+
+Temuan:
+
+- **Teks perangkat ditanam di UI.** Kartu di sidebar menulis "HyperX Cloud 3 · USB, mono, 48 kHz", dan layar Status menulis "APO installed on Cloud 3" serta tombol "Reset Cloud 3 device", padahal APO terpasang di EarPods. Nama dan format sebaiknya dibaca dari endpoint di `install.json`. **Diperbaiki dan terbukti di VM pada hari yang sama:** kartu dan layar Status kini memakai nama endpoint di `install.json` (`health::installed_device_name`). Kartu menampilkan "Headset Microphone (EarPods) · Connected"; Status: "APO installed on Headset Microphone (EarPods)". Saat EarPods dinonaktifkan (`Disable-PnpDevice`) lalu Check again ditekan, kartu menjadi "Mic not connected · Plug in the headset". Kartu diperbarui saat pemeriksaan berjalan (jendela dibuka atau Check again), belum seketika saat perangkat dicabut. Baris format ("USB, mono, 48 kHz") dihapus karena tidak dibaca dari perangkat. Pelepasan sesudahnya: `FxProperties` ketiga endpoint identik, crash 0.
+- **NS di EarPods tidak setenang di Cloud III.** Pada Cloud III, derau latar turun rata ke sekitar −100 dBFS. Pada EarPods, level hanya turun sekitar 16 dB dan naik-turun. Penyebabnya belum diketahui: bisa suara di dekat EarPods yang dikenali RNNoise sebagai suara bicara, atau sifat derau EarPods yang jauh lebih keras. Perlu didengarkan atau direkam dengan alat uji.
+- Pemilihan otomatis tanpa `--endpoint` tidak diuji ulang, karena dengan Cloud III tersambung hasilnya hanya memasang ulang ke Cloud III (sudah tercakup tes `select_endpoint`).
+- Belum diuji: mic dengan format lain (mic VMware stereo 44,1 kHz 16-bit tersedia di VM) dan driver yang sudah memakai slot `,7` sendiri.

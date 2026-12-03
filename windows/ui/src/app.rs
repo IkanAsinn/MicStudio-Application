@@ -257,6 +257,8 @@ fn changed(ui: &AppWindow, ctrl: &Shared, timer: &Timer, delay: Option<Duration>
 /// Hasil pemeriksaan di thread latar.
 struct Checks {
     status: Vec<Row>,
+    /// Kartu perangkat: (nama mic, keterangan).
+    device: (String, String),
     backups: Backups,
     offset_secs: i64,
 }
@@ -307,18 +309,32 @@ fn run_checks() -> Checks {
     let Some(p) = micstudio_app::paths::system_paths() else {
         return Checks {
             status: screens::status_failed("system folder unknown"),
+            device: screens::device_card_unknown(),
             backups: Backups::Failed("system folder unknown".into()),
             offset_secs,
         };
     };
-    let status = match micstudio_app::win::platform::WinPlatform::new()
-        .and_then(|pl| micstudio_app::health::check(&pl, &p))
-    {
-        Ok(issues) => screens::status_rows(&issues),
-        Err(e) => screens::status_failed(&e.to_string()),
+    let checked = micstudio_app::win::platform::WinPlatform::new().and_then(|pl| {
+        let issues = micstudio_app::health::check(&pl, &p)?;
+        // Nama hanya untuk tampilan; gagal membacanya tidak menggagalkan pemeriksaan.
+        let name = micstudio_app::health::installed_device_name(&pl, &p)
+            .ok()
+            .flatten();
+        Ok((issues, name))
+    });
+    let (status, device) = match checked {
+        Ok((issues, name)) => (
+            screens::status_rows(&issues, name.as_deref()),
+            screens::device_card(&issues, name.as_deref()),
+        ),
+        Err(e) => (
+            screens::status_failed(&e.to_string()),
+            screens::device_card_unknown(),
+        ),
     };
     Checks {
         status,
+        device,
         backups: list_backups(&p.backup_dir),
         offset_secs,
     }
@@ -337,6 +353,8 @@ fn rows_model(rows: Vec<Row>) -> ModelRc<RowData> {
 }
 
 fn show_checks(ui: &AppWindow, c: Checks) {
+    ui.set_device_name(c.device.0.into());
+    ui.set_device_note(c.device.1.into());
     ui.set_status_summary(screens::status_summary(&c.status).into());
     ui.set_status_rows(rows_model(c.status));
     match screens::backup_empty(&c.backups) {
@@ -373,6 +391,7 @@ fn start_checks(ui: &AppWindow) {
             ui,
             Checks {
                 status: screens::status_failed(&e.to_string()),
+                device: screens::device_card_unknown(),
                 backups: Backups::Failed(e.to_string()),
                 offset_secs: 0,
             },

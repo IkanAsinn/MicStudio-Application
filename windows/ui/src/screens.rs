@@ -35,7 +35,7 @@ pub struct Row {
     pub tone: Tone,
 }
 
-fn row(title: &str, note: impl Into<String>, tone: Tone) -> Row {
+fn row(title: impl Into<String>, note: impl Into<String>, tone: Tone) -> Row {
     Row {
         title: title.into(),
         note: note.into(),
@@ -48,9 +48,32 @@ fn row(title: &str, note: impl Into<String>, tone: Tone) -> Row {
 const FIX_INSTALL: &str =
     "Fix as admin: MicStudio.exe --install --user-sid <SID of this account> --restart-audio.";
 
+/// Kartu perangkat di panel kiri: (nama, keterangan). `name` = nama mic
+/// tempat APO terpasang (`health::installed_device_name`); tidak ada nama
+/// perangkat yang ditanam, karena pemasang bisa diarahkan ke mic mana pun
+/// lewat `--endpoint`.
+pub fn device_card(issues: &[Issue], name: Option<&str>) -> (String, String) {
+    let (t, d) = if issues.contains(&Issue::NotInstalled) {
+        ("No mic set up", "Mic Studio is not installed")
+    } else if issues.contains(&Issue::InstallStateCorrupt) {
+        ("Unknown mic", "Install record is damaged")
+    } else if issues.iter().any(|i| matches!(i, Issue::EndpointAbsent(_))) {
+        ("Mic not connected", "Plug in the headset")
+    } else {
+        (name.unwrap_or("Microphone"), "Connected")
+    };
+    (t.into(), d.into())
+}
+
+/// Kartu perangkat bila pemeriksaan gagal dijalankan. (Sebelum selesai,
+/// jendela menampilkan nilai bawaan di `app.slint`: "Checking...".)
+pub fn device_card_unknown() -> (String, String) {
+    ("Microphone".into(), "Status unknown".into())
+}
+
 /// Baris pemeriksaan dari hasil health check. Setiap pemeriksaan selalu
 /// tampil (hijau bila lolos), agar jelas apa saja yang diperiksa.
-pub fn status_rows(issues: &[Issue]) -> Vec<Row> {
+pub fn status_rows(issues: &[Issue], name: Option<&str>) -> Vec<Row> {
     if issues.contains(&Issue::NotInstalled) {
         return vec![row(
             "Mic Studio is not installed",
@@ -77,7 +100,7 @@ pub fn status_rows(issues: &[Issue]) -> Vec<Row> {
     let com = issues.contains(&Issue::ComServerMissing);
     out.push(if let Some(id) = absent {
         row(
-            "Cloud 3 mic is not connected",
+            "Mic is not connected",
             format!("The endpoint it was installed on is not active ({id}). Plug in the headset."),
             Tone::Warn,
         )
@@ -90,13 +113,13 @@ pub fn status_rows(issues: &[Issue]) -> Vec<Row> {
             _ => "APO COM server is missing",
         };
         row(
-            "APO not found on the Cloud 3 mic",
+            "APO not found on the mic",
             format!("{what}. The mic still works, without effects. {FIX_INSTALL}"),
             Tone::Bad,
         )
     } else {
         row(
-            "APO installed on Cloud 3",
+            format!("APO installed on {}", name.unwrap_or("the mic")),
             "Endpoint effect is registered and the COM server is present.",
             Tone::Good,
         )
@@ -329,7 +352,11 @@ mod tests {
 
     #[test]
     fn healthy_install_shows_every_check_green() {
-        let rows = status_rows(&[]);
+        let rows = status_rows(&[], Some("Headset Microphone (EarPods)"));
+        assert_eq!(
+            rows[0].title,
+            "APO installed on Headset Microphone (EarPods)"
+        );
         assert_eq!(rows.len(), 4);
         assert!(rows.iter().all(|r| r.tone == Tone::Good));
         assert_eq!(status_summary(&rows), "All checks passed.");
@@ -337,7 +364,7 @@ mod tests {
 
     #[test]
     fn not_installed_is_a_single_neutral_row() {
-        let rows = status_rows(&[Issue::NotInstalled]);
+        let rows = status_rows(&[Issue::NotInstalled], None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tone, Tone::Muted);
         assert_eq!(status_summary(&rows), "");
@@ -345,12 +372,15 @@ mod tests {
 
     #[test]
     fn problems_name_the_fix() {
-        let rows = status_rows(&[
-            Issue::RegistrationMissing("ep".into()),
-            Issue::ApoDisabledByGuard,
-            Issue::ActiveConfigInvalid("rusak".into()),
-            Issue::RegisteredOnOtherEndpoint("r1".into()),
-        ]);
+        let rows = status_rows(
+            &[
+                Issue::RegistrationMissing("ep".into()),
+                Issue::ApoDisabledByGuard,
+                Issue::ActiveConfigInvalid("rusak".into()),
+                Issue::RegisteredOnOtherEndpoint("r1".into()),
+            ],
+            None,
+        );
         assert_eq!(rows[0].tone, Tone::Bad);
         assert!(rows[0].note.contains("--install"));
         assert_eq!(rows[1].tone, Tone::Warn);
@@ -362,8 +392,28 @@ mod tests {
 
     #[test]
     fn absent_headset_is_a_warning_not_a_failure() {
-        let rows = status_rows(&[Issue::EndpointAbsent("ep".into())]);
+        let rows = status_rows(&[Issue::EndpointAbsent("ep".into())], None);
         assert_eq!(rows[0].tone, Tone::Warn);
+    }
+
+    #[test]
+    fn device_card_never_names_a_fixed_headset() {
+        let ep = Some("Headset Microphone (EarPods)");
+        assert_eq!(device_card(&[], ep).0, "Headset Microphone (EarPods)");
+        assert_eq!(device_card(&[], None).0, "Microphone");
+        assert_eq!(device_card(&[Issue::NotInstalled], ep).0, "No mic set up");
+        let (t, d) = device_card(&[Issue::EndpointAbsent("ep".into())], ep);
+        assert_eq!(
+            (t.as_str(), d.as_str()),
+            ("Mic not connected", "Plug in the headset")
+        );
+        for r in status_rows(&[], None)
+            .iter()
+            .chain(&status_rows(&[Issue::EndpointAbsent("ep".into())], None))
+            .chain(&status_rows(&[Issue::ComServerMissing], None))
+        {
+            assert!(!r.title.contains("Cloud"), "{}", r.title);
+        }
     }
 
     #[test]
