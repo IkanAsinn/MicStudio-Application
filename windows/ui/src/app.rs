@@ -87,6 +87,22 @@ thread_local! {
     static PLOT_SIZE: Cell<Plot> = const { Cell::new(Plot { width: 0.0, height: 0.0 }) };
     /// Aksi tray yang menunggu dijalankan di luar prosedur jendela Win32.
     static ACTIONS: RefCell<VecDeque<Action>> = const { RefCell::new(VecDeque::new()) };
+    /// Titik EQ yang sedang diseret.
+    static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
+}
+
+/// Jarak maksimum (piksel) dari titik EQ agar tekanan dianggap mengenainya.
+const NODE_HIT_RADIUS: f32 = 14.0;
+
+/// Seretan titik EQ: band, nilainya saat ditekan, dan posisi tekan (pecahan
+/// grafik). Gerakan dihitung relatif agar titik tidak melompat ke penunjuk.
+#[derive(Clone, Copy)]
+struct Drag {
+    band: usize,
+    start: preset::schema::Band,
+    x0: f32,
+    y0: f32,
+    moved: bool,
 }
 
 /// Lokasi yang sama dengan pemasang dan APO: known folder ProgramData, bukan
@@ -125,7 +141,10 @@ fn refresh_curve(ui: &AppWindow, p: &Preset) {
     }
 }
 
-fn refresh_equalizer(ui: &AppWindow, p: &Preset) {
+fn refresh_equalizer(ui: &AppWindow, c: &Controller) {
+    let p = &c.current;
+    ui.set_selected_preset(c.selected_builtin().map_or(-1, |i| i as i32));
+    ui.set_eq_edited(c.eq_edited());
     let curve = model::eq_curve(p, PLOT, 2);
     ui.set_preset_name(SharedString::from(p.name.as_str()));
     refresh_curve(ui, p);
@@ -194,11 +213,10 @@ fn show_link(ui: &AppWindow, link: &Link) {
 
 /// Tampilkan seluruh keadaan (jendela dibuka, atau setelan dikembalikan).
 fn show_all(ui: &AppWindow, c: &Controller) {
-    ui.set_selected_preset(c.selected_builtin().map_or(-1, |i| i as i32));
     ui.set_selected_band(-1);
     ui.set_effects_on(c.effects_on);
     ui.set_profile_quality(c.profile == Profile::Kualitas);
-    refresh_equalizer(ui, &c.current);
+    refresh_equalizer(ui, c);
     refresh_dynamics(ui, &c.current);
     show_link(ui, &c.link);
 }
@@ -433,9 +451,8 @@ fn build_window(ctrl: &Shared, timer: &Rc<Timer>) -> Result<AppWindow, slint::Pl
                 let mut c = st.borrow_mut();
                 let ok = c.select_builtin(i);
                 if ok {
-                    ui.set_selected_preset(i as i32);
                     ui.set_selected_band(-1);
-                    refresh_equalizer(&ui, &c.current);
+                    refresh_equalizer(&ui, &c);
                     refresh_dynamics(&ui, &c.current);
                 }
                 ok
@@ -481,6 +498,80 @@ fn build_window(ctrl: &Shared, timer: &Rc<Timer>) -> Result<AppWindow, slint::Pl
             let next = if ui.get_selected_band() == b { -1 } else { b };
             ui.set_selected_band(next);
             refresh_tooltip(&ui, &st.borrow().current);
+        }
+    });
+
+    // Geser titik EQ (pecahan grafik dari Slint). Ditulis 300 ms setelah
+    // gerakan terakhir dan langsung saat tombol dilepas.
+    let weak = ui.as_weak();
+    let st = ctrl.clone();
+    ui.on_drag_start(move |x, y| {
+        let Some(ui) = weak.upgrade() else { return };
+        let c = st.borrow();
+        let plot = PLOT_SIZE.get();
+        let nodes = model::eq_curve(&c.current, plot, 2).nodes;
+        let hit = model::nearest_node(&nodes, x * plot.width, y * plot.height, NODE_HIT_RADIUS);
+        DRAG.set(hit.and_then(|band| {
+            Some(Drag {
+                band,
+                start: *c.current.eq.get(band)?,
+                x0: x,
+                y0: y,
+                moved: false,
+            })
+        }));
+        ui.set_selected_band(hit.map_or(-1, |b| b as i32));
+        refresh_tooltip(&ui, &c.current);
+    });
+
+    let weak = ui.as_weak();
+    let (st, tm) = (ctrl.clone(), timer.clone());
+    ui.on_drag_move(move |x, y| {
+        let (Some(ui), Some(mut d)) = (weak.upgrade(), DRAG.get()) else {
+            return;
+        };
+        let band = model::drag_band(d.start, x - d.x0, y - d.y0);
+        {
+            let mut c = st.borrow_mut();
+            if c.current.eq.get(d.band) == Some(&band) {
+                return;
+            }
+            c.edit(|p| {
+                if let Some(b) = p.eq.get_mut(d.band) {
+                    *b = band;
+                }
+            });
+            refresh_equalizer(&ui, &c);
+        }
+        d.moved = true;
+        DRAG.set(Some(d));
+        changed(&ui, &st, &tm, Some(SLIDER_DELAY));
+    });
+
+    let weak = ui.as_weak();
+    let (st, tm) = (ctrl.clone(), timer.clone());
+    ui.on_drag_end(move || {
+        if let (Some(ui), Some(d)) = (weak.upgrade(), DRAG.take()) {
+            if d.moved {
+                changed(&ui, &st, &tm, None);
+            }
+        }
+    });
+
+    let weak = ui.as_weak();
+    let (st, tm) = (ctrl.clone(), timer.clone());
+    ui.on_reset_eq(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let reset = {
+            let mut c = st.borrow_mut();
+            let reset = c.reset_eq();
+            if reset {
+                refresh_equalizer(&ui, &c);
+            }
+            reset
+        };
+        if reset {
+            changed(&ui, &st, &tm, None);
         }
     });
 

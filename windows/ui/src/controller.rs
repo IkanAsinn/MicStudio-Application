@@ -136,6 +136,37 @@ impl Controller {
         true
     }
 
+    /// Preset bawaan asal preset saat ini, dikenali dari namanya (nama tidak
+    /// berubah saat EQ digeser, jadi tetap dikenali setelah jendela dibuka
+    /// ulang).
+    pub fn base_builtin(&self) -> Option<&BuiltinPreset> {
+        self.builtins
+            .iter()
+            .find(|b| b.preset.name == self.current.name)
+    }
+
+    /// EQ (band dan high-pass) berbeda dari preset bawaan asalnya.
+    pub fn eq_edited(&self) -> bool {
+        self.base_builtin()
+            .is_some_and(|b| crate::model::eq_differs(&self.current, &b.preset))
+    }
+
+    /// Kembalikan band EQ dan high-pass ke preset bawaan asalnya; setelan
+    /// lain (gate, noise, kompresor) tidak disentuh. `false` bila tidak ada
+    /// yang dikembalikan.
+    pub fn reset_eq(&mut self) -> bool {
+        let Some(base) = self.base_builtin().map(|b| b.preset.clone()) else {
+            return false;
+        };
+        if !crate::model::eq_differs(&self.current, &base) {
+            return false;
+        }
+        self.current.eq = base.eq;
+        self.current.high_pass = base.high_pass;
+        self.pending = true;
+        true
+    }
+
     /// Ubah preset saat ini (slider). Tandai belum ditulis.
     pub fn edit(&mut self, f: impl FnOnce(&mut Preset)) {
         f(&mut self.current);
@@ -277,6 +308,43 @@ mod tests {
         c.reload();
         assert_eq!(c.current.gate.threshold_db, -40.0);
         assert!(c.pending);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn dragged_eq_is_written_and_reset_restores_only_eq() {
+        let (d, p) = installed("reset-eq");
+        let mut c = Controller::load(Some(p.clone()));
+        let vb = c
+            .builtins
+            .iter()
+            .position(|b| b.id == "voice-boost")
+            .unwrap();
+        c.select_builtin(vb);
+        assert_eq!(c.commit(), Commit::Done);
+        assert!(!c.eq_edited());
+        assert!(!c.reset_eq(), "tidak ada yang dikembalikan");
+
+        let start = c.current.eq[1];
+        c.edit(|p| {
+            p.eq[1] = crate::model::drag_band(start, 0.1, -0.1);
+            p.gate.threshold_db = -40.0;
+        });
+        assert_eq!(c.commit(), Commit::Done);
+        assert!(c.eq_edited());
+        assert_eq!(c.selected_builtin(), None, "daftar tidak disorot");
+
+        // Setelah dibuka ulang, asal preset tetap dikenali dari namanya.
+        let mut again = Controller::load(Some(p));
+        assert!(again.eq_edited());
+        assert!(again.reset_eq());
+        assert_eq!(again.commit(), Commit::Done);
+        assert!(!again.eq_edited());
+        assert_eq!(again.current.eq, again.builtins[vb].preset.eq);
+        assert_eq!(
+            again.current.gate.threshold_db, -40.0,
+            "gate tidak disentuh"
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 

@@ -6,8 +6,8 @@
 //! benar-benar diproses: blok high-pass rantai ditambah semua band EQ.
 
 use dsp_core::biquad::Coeffs;
-use dsp_core::params::BandKind;
-use preset::schema::{BandType, Preset};
+use dsp_core::params::{limits, BandKind};
+use preset::schema::{Band, BandType, Preset};
 
 /// Sample rate rantai (48 kHz).
 const SAMPLE_RATE: f32 = dsp_core::SAMPLE_RATE as f32;
@@ -118,6 +118,56 @@ pub fn eq_curve(p: &Preset, plot: Plot, points: usize) -> Curve {
         commands: commands.trim_end().to_string(),
         nodes,
     }
+}
+
+/// Titik terdekat dari posisi (`px`, `py`, piksel area grafik) dalam jarak
+/// `radius` piksel. Hasilnya indeks band di `preset.eq`.
+pub fn nearest_node(nodes: &[Node], px: f32, py: f32, radius: f32) -> Option<usize> {
+    nodes
+        .iter()
+        .map(|n| (n.band, (n.x - px).hypot(n.y - py)))
+        .filter(|(_, d)| d.is_finite() && *d <= radius)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(band, _)| band)
+}
+
+/// Bulatkan frekuensi ke 3 angka penting (mis. 1234 Hz menjadi 1230 Hz).
+fn round_freq(f: f32) -> f32 {
+    let step = 10f32.powi(f.log10().floor() as i32 - 2).max(1.0);
+    (f / step).round() * step
+}
+
+/// Band setelah titiknya digeser `dx`, `dy` (pecahan lebar dan tinggi grafik,
+/// relatif terhadap posisi saat ditekan): geser mendatar mengubah frekuensi
+/// pada skala log, tegak mengubah gain. Band tanpa gain (high-pass,
+/// low-pass) hanya berubah frekuensinya. Hasil selalu di dalam batas preset;
+/// gain di luar rentang grafik dari preset impor tidak dipotong mendadak.
+pub fn drag_band(start: Band, dx: f32, dy: f32) -> Band {
+    let (dx, dy) = (
+        if dx.is_finite() { dx } else { 0.0 },
+        if dy.is_finite() { dy } else { 0.0 },
+    );
+    let (f_lo, f_hi) = limits::BAND_FREQ_HZ;
+    let freq = (start.freq_hz * (F_MAX / F_MIN).powf(dx)).clamp(f_lo, f_hi);
+    let mut b = Band {
+        freq_hz: round_freq(freq).clamp(f_lo, f_hi),
+        ..start
+    };
+    if matches!(
+        start.kind,
+        BandType::Peak | BandType::LowShelf | BandType::HighShelf
+    ) {
+        let lo = (-DB_RANGE).min(start.gain_db).max(limits::BAND_GAIN_DB.0);
+        let hi = DB_RANGE.max(start.gain_db).min(limits::BAND_GAIN_DB.1);
+        let g = (start.gain_db - dy * 2.0 * DB_RANGE).clamp(lo, hi);
+        b.gain_db = (g * 10.0).round() / 10.0;
+    }
+    b
+}
+
+/// Bagian EQ preset (high-pass rantai dan band) berbeda dari `base`.
+pub fn eq_differs(p: &Preset, base: &Preset) -> bool {
+    p.eq != base.eq || p.high_pass != base.high_pass
 }
 
 /// Angka dengan titik desimal (teks UI berbahasa Inggris), `decimals` digit.
@@ -296,6 +346,107 @@ mod tests {
         assert_eq!(cards[1].title, "Band 2");
         assert_eq!(cards[1].band, Some(0));
         assert_eq!(cards[1].detail, "-3.0 dB, Q 1.2");
+    }
+
+    fn peak(freq_hz: f32, gain_db: f32) -> Band {
+        Band {
+            kind: BandType::Peak,
+            freq_hz,
+            gain_db,
+            q: 1.0,
+        }
+    }
+
+    #[test]
+    fn drag_moves_frequency_on_log_scale_and_gain_vertically() {
+        let b = peak(1000.0, 0.0);
+        assert_eq!(drag_band(b, 0.0, 0.0), b, "tanpa geseran tidak berubah");
+        // Satu dekade = 1/3 lebar grafik (20 Hz..20 kHz).
+        assert_eq!(drag_band(b, 1.0 / 3.0, 0.0).freq_hz, 10_000.0);
+        assert_eq!(drag_band(b, -1.0 / 3.0, 0.0).freq_hz, 100.0);
+        // Ke atas (dy negatif) menaikkan gain; seperempat tinggi = 6 dB.
+        assert_eq!(drag_band(b, 0.0, -0.25).gain_db, 6.0);
+        assert_eq!(drag_band(b, 0.0, 0.25).gain_db, -6.0);
+        assert_eq!(drag_band(b, 0.0, 0.0).q, 1.0, "Q tidak disentuh");
+        // Dibulatkan: 3 angka penting dan 0,1 dB.
+        let r = drag_band(peak(1234.0, 0.0), 0.0, -0.0123);
+        assert_eq!(r.freq_hz, 1230.0);
+        assert_eq!(r.gain_db, 0.3);
+    }
+
+    #[test]
+    fn drag_stays_inside_limits() {
+        let b = peak(1000.0, 0.0);
+        let far = drag_band(b, 5.0, -5.0);
+        assert_eq!(far.freq_hz, limits::BAND_FREQ_HZ.1);
+        assert_eq!(far.gain_db, DB_RANGE);
+        let low = drag_band(b, -5.0, 5.0);
+        assert_eq!(low.freq_hz, limits::BAND_FREQ_HZ.0);
+        assert_eq!(low.gain_db, -DB_RANGE);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(drag_band(b, bad, bad), b);
+        }
+        // Gain preset impor di luar rentang grafik tidak dipotong ke 12 dB.
+        let big = peak(1000.0, 18.0);
+        assert_eq!(drag_band(big, 0.0, 0.0).gain_db, 18.0);
+        assert_eq!(drag_band(big, 0.0, -1.0).gain_db, 18.0);
+        // High-pass di EQ hanya berubah frekuensinya.
+        let hp = Band {
+            kind: BandType::HighPass,
+            freq_hz: 100.0,
+            gain_db: 0.0,
+            q: 0.7,
+        };
+        assert_eq!(drag_band(hp, 0.0, -0.5).gain_db, 0.0);
+        // Hasil selalu lolos validasi preset.
+        let mut p = builtin("voice-boost").unwrap().preset;
+        for (i, (dx, dy)) in [(3.0, -3.0), (-3.0, 3.0), (0.37, 0.11)]
+            .into_iter()
+            .enumerate()
+        {
+            let k = i % p.eq.len();
+            p.eq[k] = drag_band(p.eq[k], dx, dy);
+            p.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn nearest_node_within_radius() {
+        let nodes = [
+            Node {
+                x: 100.0,
+                y: 50.0,
+                band: 0,
+            },
+            Node {
+                x: 110.0,
+                y: 50.0,
+                band: 1,
+            },
+            Node {
+                x: 400.0,
+                y: 80.0,
+                band: 2,
+            },
+        ];
+        assert_eq!(nearest_node(&nodes, 108.0, 52.0, 14.0), Some(1));
+        assert_eq!(nearest_node(&nodes, 395.0, 85.0, 14.0), Some(2));
+        assert_eq!(nearest_node(&nodes, 250.0, 50.0, 14.0), None);
+        assert_eq!(nearest_node(&[], 0.0, 0.0, 14.0), None);
+        assert_eq!(nearest_node(&nodes, f32::NAN, 0.0, 14.0), None);
+    }
+
+    #[test]
+    fn eq_difference_ignores_dynamics() {
+        let base = builtin("voice-boost").unwrap().preset;
+        let mut p = base.clone();
+        p.gate.threshold_db = -30.0;
+        assert!(!eq_differs(&p, &base));
+        p.eq[0].gain_db += 1.0;
+        assert!(eq_differs(&p, &base));
+        let mut h = base.clone();
+        h.high_pass.freq_hz = 120.0;
+        assert!(eq_differs(&h, &base));
     }
 
     #[test]

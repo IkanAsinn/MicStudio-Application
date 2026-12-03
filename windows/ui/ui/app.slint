@@ -312,16 +312,23 @@ component EqualizerPage inherits VerticalLayout {
     in-out property <int> selected-band: -1;
     in property <string> tooltip-title;
     in property <string> tooltip-detail;
+    // EQ berbeda dari preset bawaan asalnya (titik sudah digeser).
+    in property <bool> eq-edited;
     callback toggle-effects;
     callback select-band(int);
     // Ukuran area grafik (piksel logis) berubah: kurva dihitung ulang.
     callback plot-resized(float, float);
+    // Geser titik EQ: posisi penunjuk sebagai pecahan lebar dan tinggi grafik.
+    callback drag-start(float, float);
+    callback drag-move(float, float);
+    callback drag-end;
+    callback reset-eq;
     spacing: 16px;
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
             title: "Equalizer";
-            subtitle: "Preset " + root.preset-name + ".";
+            subtitle: "Preset " + root.preset-name + (root.eq-edited ? " (edited)." : ".");
         }
         HorizontalLayout {
             spacing: 8px;
@@ -332,7 +339,8 @@ component EqualizerPage inherits VerticalLayout {
             }
             Button {
                 text: "Reset";
-                enabled: false;
+                enabled: root.eq-edited;
+                clicked => { root.reset-eq(); }
             }
             PowerToggle {
                 on: root.effects-on;
@@ -385,13 +393,24 @@ component EqualizerPage inherits VerticalLayout {
                 background: sel ? #4cc2b040 : Theme.bg;
                 border-width: sel ? 2.5px : 2px;
                 border-color: Theme.accent;
-                // Area klik lebih besar dari lingkarannya (28 px).
-                TouchArea {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 28px;
-                    height: 28px;
-                    clicked => { root.select-band(n.band); }
+            }
+            // Satu area sentuh untuk seluruh grafik (tidak ikut dibuat ulang saat
+            // titik bergerak): menekan dekat titik memilih band, menyeret mengubah
+            // frekuensi (mendatar) dan gain (tegak). Kartu band tetap tombol
+            // aksesibel untuk memilih band.
+            drag := TouchArea {
+                mouse-cursor: self.pressed && root.selected-band >= 0 ? MouseCursor.grabbing : MouseCursor.default;
+                pointer-event(e) => {
+                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                        root.drag-start(self.mouse-x / self.width, self.mouse-y / self.height);
+                    } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                        root.drag-end();
+                    }
+                }
+                moved => {
+                    if self.pressed {
+                        root.drag-move(self.mouse-x / self.width, self.mouse-y / self.height);
+                    }
                 }
             }
             for n in root.nodes: Rectangle {
@@ -777,6 +796,7 @@ export component AppWindow inherits Window {
     in-out property <int> selected-band: -1;
     in property <string> tooltip-title;
     in property <string> tooltip-detail;
+    in property <bool> eq-edited;
     // Noise dan Gate
     in-out property <float> gate-db;
     in-out property <float> ns-percent;
@@ -800,6 +820,10 @@ export component AppWindow inherits Window {
     callback comp-moved(float);
     callback set-profile(bool);
     callback plot-resized(float, float);
+    callback drag-start(float, float);
+    callback drag-move(float, float);
+    callback drag-end;
+    callback reset-eq;
     callback recheck;
 
     VerticalLayout {
@@ -940,9 +964,14 @@ export component AppWindow inherits Window {
                         selected-band <=> root.selected-band;
                         tooltip-title: root.tooltip-title;
                         tooltip-detail: root.tooltip-detail;
+                        eq-edited: root.eq-edited;
                         toggle-effects => { root.toggle-effects(); }
                         select-band(b) => { root.select-band(b); }
                         plot-resized(w, h) => { root.plot-resized(w, h); }
+                        drag-start(x, y) => { root.drag-start(x, y); }
+                        drag-move(x, y) => { root.drag-move(x, y); }
+                        drag-end => { root.drag-end(); }
+                        reset-eq => { root.reset-eq(); }
                     }
                     if root.page == 1: DynamicsPage {
                         effects-on: root.effects-on;
