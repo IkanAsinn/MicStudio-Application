@@ -524,4 +524,31 @@ DLL dan `MicStudio.exe` baru: rantai tetap mono 48 kHz, format lain disesuaikan 
 | Cloud III, mono 48 kHz (regresi jalur lama) | hidup −42,5 sampai −43,4, mati −54,3 sampai −54,9 dBFS: selisih 12 dB di keempat pasang. Crash 0 |
 | Pelepasan | `FxProperties` ketiga mic identik dengan awal, crash 0 |
 
-Belum diuji di VM: noise suppression pada jalur 44,1 kHz (tes unit di `dsp-core`), mic stereo bersinyal nyata, dan rate 16 kHz/96 kHz di perangkat sungguhan. `capture_format` (health check format) baru dicek kompilasi dan tes palsu.
+Belum diuji di VM saat itu: NS di jalur 44,1 kHz, mic stereo bersinyal, rate 16/96 kHz di perangkat sungguhan, dan `capture_format`. Tiga di antaranya diuji di bagian berikut.
+
+## Format mic di Windows, NS di 44,1 kHz, dan 96 kHz (2026-12-03)
+
+`--status` kini mencetak format tiap mic dari `WinPlatform::capture_format` (`PKEY_AudioEngine_DeviceFormat`). Panel Sound (Advanced) Cloud III menawarkan 1 kanal 16/24 bit pada 44,1, 48, dan 96 kHz; EarPods hanya 44,1 dan 48 kHz. Tidak ada mic di VM yang menawarkan 16 kHz.
+
+| Uji | Hasil |
+| --- | --- |
+| `capture_format` vs registry | Mic VMware `44100 Hz, 2 ch`, Cloud III `48000 Hz, 1 ch`, EarPods `48000 Hz, 1 ch`: sama dengan isi blob di registry. Setelah format Cloud III diubah lewat panel Sound, `--status` langsung membaca `96000 Hz, 1 ch` lalu `44100 Hz, 1 ch`. Health check `[]` saat terpasang di 44,1 kHz |
+| Cloud III 96 kHz | `LockForProcess S_OK ch=1 rate=96000 rust=aktif`. Gain +12 dB bergantian tiap 6 detik: hidup −42,8/−42,3/−44,5/−41,4, mati −53,9/−56,2/−55,3/−53,0 dBFS (rata-rata selisih 11,9 dB). NS (gain +12 dB tetap): mati −42,5, hidup −94,1 lalu −102,3 dan −105,7, mati lagi −42,1 dBFS dalam stream yang sama. Crash 0 |
+| Cloud III 44,1 kHz | `LockForProcess S_OK ch=1 rate=44100 rust=aktif`. NS: mati −41,7, hidup −90,8 lalu −98,0 dan −98,7, mati lagi −41,9 dBFS. Gain bergantian: hidup −41,8/−41,0/−41,2/−42,9, mati −52,8/−52,9/−54,7/−54,6 dBFS (rata-rata 11,6 dB). Crash 0 |
+| Pelepasan | `FxProperties` Cloud III hanya kehilangan nilai Mic Studio. Satu nilai baru `{1da5d803-…},5 = 0` (Disable_SysFx, "audio enhancements" aktif) ditulis panel Sound saat OK ditekan, bukan oleh Mic Studio (EarPods mendapat nilai yang sama pada uji 44,1 kHz sebelumnya). Format Cloud III dikembalikan ke 48 kHz/24-bit |
+
+Sinyal Cloud III di VM hanya derau ruangan (tidak ada suara bicara), jadi NS di sini membuktikan penekanan derau di 44,1/96 kHz, bukan kualitas suara bicara. Belum diuji: rate 16 kHz (tidak ada perangkat yang menawarkannya; tes unit `adapt::tests::every_format_applies_gain_without_underflow` mencakupnya) dan mic stereo bersinyal (lihat bagian berikut).
+
+## Mic stereo bersinyal: mic VMware tersambung ke host (2026-12-03)
+
+Mic VMware senyap karena kartu suara VM tidak tersambung ke host (`sound.startConnected = "FALSE"`). Atas izin pemilik repo, kartu suara disambungkan sementara (`vmrun connectNamedDevice ... sound`), sehingga mic default host masuk ke VM sebagai mic stereo 44,1 kHz 16-bit. Setelah uji diputus lagi (`disconnectNamedDevice`); pengaturan host tidak diubah.
+
+| Uji | Hasil |
+| --- | --- |
+| Level tanpa Mic Studio | −71,4 dBFS rata-rata, `silent=0` (sebelumnya −inf). Level derau host naik turun lebar (−153 sampai −44 dBFS per detik) |
+| APO | `LockForProcess S_OK ch=2 rate=44100 rust=aktif` di kelima stream, crash 0, guard `pending` 0 |
+| Gain +12 dB bergantian tiap 6 detik | hidup −53,3/−64,4/−60,9/−62,3, mati −75,0/−68,9/−76,5/−71,3 dBFS: rata-rata selisih 12,7 dB, per pasang 4,5–21,7 dB karena derau host tidak stabil |
+| NS (gain +12 dB tetap) | mati sekitar −60 dBFS. Hidup: derau tetap turun ke −98 sampai −108,5 dBFS (detik 12–21); bunyi sesaat dari ruangan host sesudahnya tetap lewat (−53 sampai −75 dBFS). Mati lagi −58,1 dBFS |
+| Pelepasan | `FxProperties` ketiga mic identik dengan sebelum pemasangan, crash 0 |
+
+Batas: sinyal dari host kemungkinan mono yang disalin ke dua kanal, jadi uji ini membuktikan jalur stereo (gabung kanal, resampling 44,1 kHz, salin balik) dengan sinyal nyata, bukan perilaku pada dua kanal yang berbeda isinya (dicakup tes unit). `mic_hold` hanya mengukur RMS gabungan, tidak memeriksa kesamaan kanal di perangkat.

@@ -192,7 +192,8 @@ impl Platform for WinPlatform {
     }
 
     /// Format perangkat dari `PKEY_AudioEngine_DeviceFormat` (WAVEFORMATEX
-    /// dalam VT_BLOB). Belum diuji di Windows.
+    /// dalam VT_BLOB). Terbukti di VM 2026-12-03: cocok dengan registry untuk
+    /// mono 48/44,1/96 kHz dan stereo 44,1 kHz, dan mengikuti perubahan format.
     fn capture_format(&self, endpoint_id: &str) -> io::Result<Option<(u32, u32)>> {
         use windows::Win32::Media::Audio::PKEY_AudioEngine_DeviceFormat;
         use windows::Win32::System::Com::StructuredStorage::PropVariantClear;

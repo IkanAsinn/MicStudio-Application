@@ -233,7 +233,17 @@ pub fn status() -> R {
     let platform = WinPlatform::new()?;
     for e in platform.capture_endpoints()? {
         let fx = platform.read_fx(&e.id)?;
-        println!("{} | {} | {:?}", e.friendly_name, e.id, fx);
+        // Format (rate, kanal) dari PKEY_AudioEngine_DeviceFormat; galat baca
+        // tidak menghentikan status.
+        let format = match platform.capture_format(&e.id) {
+            Ok(Some((rate, ch))) => format!("{rate} Hz, {ch} ch"),
+            Ok(None) => "unknown".to_string(),
+            Err(err) => format!("unreadable ({err})"),
+        };
+        println!(
+            "{} | {} | format: {format} | {:?}",
+            e.friendly_name, e.id, fx
+        );
     }
     // Isi folder data hanya dibaca bila foldernya tidak bisa dikendalikan
     // pengguna biasa (status dijalankan tanpa mengunci folder).

@@ -45,8 +45,11 @@ mod tests {
 
     #[test]
     fn clsid_matches_cpp_header() {
+        // Harness L1 (D50) menyalin kedua CLSID dan string install.json-nya.
+        let harness = include_str!("../harness/apo_harness.cpp").to_lowercase();
         let h = include_str!("../shim/clsid.h").to_lowercase();
         for c in [CLSID_RELEASE, CLSID_DEBUG] {
+            assert!(harness.contains(c), "CLSID {c} tidak ada di harness");
             // Bandingkan inisialisasi numerik yang dipakai kompiler, bukan komentar.
             let hex: String = c.chars().filter(|ch| ch.is_ascii_hexdigit()).collect();
             let b = |i: usize, n: usize| format!("0x{}", &hex[i..i + n]);
@@ -61,6 +64,10 @@ mod tests {
             assert!(
                 h.contains(&init),
                 "CLSID {c} tidak cocok dengan shim/clsid.h: {init}"
+            );
+            assert!(
+                harness.contains(&init),
+                "CLSID {c} tidak cocok dengan harness: {init}"
             );
         }
     }
