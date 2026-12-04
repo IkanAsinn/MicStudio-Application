@@ -119,6 +119,9 @@ pub enum InstallError {
     ForeignEffect(String),
     /// CLSID kita sudah terpasang di endpoint lain.
     AlreadyOnOtherEndpoint(String),
+    /// Endpoint yang tercatat saat pemasangan (masih memuat CLSID kita)
+    /// sedang tidak aktif, mis. headset dicabut.
+    InstalledEndpointInactive(String),
     NotInstalled,
     Backup(BackupError),
     Io(io::Error),
@@ -148,6 +151,10 @@ impl std::fmt::Display for InstallError {
             Self::AlreadyOnOtherEndpoint(id) => {
                 write!(f, "the APO is already installed on another endpoint ({id})")
             }
+            Self::InstalledEndpointInactive(id) => write!(
+                f,
+                "MicStudio is installed on a microphone that is not connected ({id});                  plug it in and try again"
+            ),
             Self::NotInstalled => write!(f, "MicStudio APO is not installed"),
             Self::Backup(e) => write!(f, "backup: {e}"),
             Self::Io(e) => write!(f, "{e}"),
@@ -644,21 +651,53 @@ pub struct InstallReport {
     pub repaired: bool,
 }
 
+/// Endpoint tercatat di `install.json` yang slot kita masih berisi CLSID ini:
+/// tujuan pembaruan tanpa `--endpoint`, walau mic default sudah berganti.
+/// Butuh keduanya: FxProperties bisa ditulis pengguna biasa, sedangkan
+/// `install.json` hanya bisa ditulis admin (`win::secure_dir`).
+fn recorded_target<P: Platform>(
+    platform: &P,
+    recorded: Option<&str>,
+    clsid: &str,
+) -> Option<String> {
+    let id = recorded?;
+    let fx = platform.read_fx(id).ok()?;
+    our_slot_clsid(&fx)
+        .is_some_and(|c| c.eq_ignore_ascii_case(clsid))
+        .then(|| id.to_owned())
+}
+
 /// Pemeriksaan awal pemasangan, baca-saja (registry dan daftar endpoint).
 /// Pemanggil menjalankannya sebelum langkah apa pun yang mengubah sistem,
 /// termasuk penyalinan DLL dan penyiapan folder data di `win::cli`, agar
 /// kegagalan di sini tidak meninggalkan apa pun.
+///
+/// Tanpa `explicit_endpoint`: endpoint dari pemasangan sebelumnya
+/// (`recorded_endpoint`, dari `install.json`) bila CLSID kita masih ada di
+/// sana, selain itu mic default Windows (D48).
 pub fn preflight<P: Platform>(
     platform: &P,
     explicit_endpoint: Option<&str>,
+    recorded_endpoint: Option<&str>,
     clsid: &str,
 ) -> Result<Endpoint, InstallError> {
     let list = platform.capture_endpoints()?;
-    let default = match explicit_endpoint {
+    let recorded = match explicit_endpoint {
         Some(_) => None,
-        None => platform.default_capture_endpoint()?,
+        None => recorded_target(platform, recorded_endpoint, clsid),
     };
-    let ep = select_endpoint(&list, explicit_endpoint, default.as_deref())?;
+    let ep = match (explicit_endpoint, recorded) {
+        (Some(id), _) => select_endpoint(&list, Some(id), None)?,
+        (None, Some(id)) => list
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+            .ok_or(InstallError::InstalledEndpointInactive(id))?,
+        (None, None) => {
+            let default = platform.default_capture_endpoint()?;
+            select_endpoint(&list, None, default.as_deref())?
+        }
+    };
     for other in platform.all_endpoint_ids()? {
         if other != ep.id && !our_slots(&platform.read_fx(&other)?).is_empty() {
             return Err(InstallError::AlreadyOnOtherEndpoint(other));
@@ -687,10 +726,15 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
 ) -> Result<InstallReport, InstallError> {
     // 1. Pemeriksaan awal (belum mengubah apa pun). Diulang di sini karena
     //    kondisi bisa berubah sejak pemanggil menjalankan `preflight`.
-    let ep = preflight(&*ctx.platform, explicit_endpoint, ctx.clsid)?;
+    let prev_state = read_install_state(ctx.paths);
+    let ep = preflight(
+        &*ctx.platform,
+        explicit_endpoint,
+        prev_state.as_ref().map(|s| s.endpoint_id.as_str()),
+        ctx.clsid,
+    )?;
     let current = ctx.platform.read_fx(&ep.id)?;
     let ours = our_slots(&current);
-    let prev_state = read_install_state(ctx.paths);
     let mut repair = false;
     if !ours.is_empty() {
         let state_ok = prev_state
@@ -1072,6 +1116,53 @@ mod tests {
         }
     }
 
+    /// Pembaruan lewat Setup (tanpa `--endpoint`) setelah mic default
+    /// berganti: tetap memakai endpoint pemasangan sebelumnya.
+    #[test]
+    fn reinstall_uses_recorded_endpoint_not_new_default() {
+        let mut env = Env::new("recorded");
+        let mut p = platform();
+        let first = install(&mut env.ctx(&mut p), None).unwrap();
+        assert_eq!(first.endpoint.id, CLOUD);
+        p.default = Some(OTHER.into());
+        let again = install(&mut env.ctx(&mut p), None).unwrap();
+        assert_eq!(again.endpoint.id, CLOUD);
+        assert!(again.already_installed);
+        // `--endpoint` eksplisit tetap menang (dan ditolak karena sudah di CLOUD).
+        assert!(matches!(
+            install(&mut env.ctx(&mut p), Some(OTHER)),
+            Err(InstallError::AlreadyOnOtherEndpoint(id)) if id == CLOUD
+        ));
+        // Mic terpasang dicabut: pesan jelas, tidak pindah ke mic default.
+        let before = p.reg.clone();
+        p.endpoints.retain(|e| e.id != CLOUD);
+        assert!(matches!(
+            install(&mut env.ctx(&mut p), None),
+            Err(InstallError::InstalledEndpointInactive(id)) if id == CLOUD
+        ));
+        assert_eq!(p.reg, before);
+    }
+
+    /// Catatan `install.json` tanpa CLSID kita di endpoint itu diabaikan
+    /// (kembali ke mic default), dan CLSID tanaman tanpa catatan tidak
+    /// mengarahkan pemasangan.
+    #[test]
+    fn recorded_endpoint_needs_both_record_and_clsid() {
+        let clsid = micstudio_apo::clsid::CLSID_RELEASE;
+        let p = platform();
+        assert_eq!(preflight(&p, None, Some(OTHER), clsid).unwrap().id, CLOUD);
+        let mut planted = platform();
+        planted.reg.insert(key(OTHER, OUR_FX_SLOT), clsid.into());
+        assert!(matches!(
+            preflight(&planted, None, None, clsid),
+            Err(InstallError::AlreadyOnOtherEndpoint(id)) if id == OTHER
+        ));
+        assert_eq!(
+            preflight(&planted, None, Some(OTHER), clsid).unwrap().id,
+            OTHER
+        );
+    }
+
     #[test]
     fn foreign_effect_is_never_overwritten() {
         for slot in EFFECT_SLOTS {
@@ -1227,7 +1318,7 @@ mod tests {
         none.default = None;
         let before = none.reg.clone();
         assert!(matches!(
-            preflight(&none, None, clsid),
+            preflight(&none, None, None, clsid),
             Err(InstallError::NoTargetEndpoint)
         ));
         assert_eq!(none.reg, before);
@@ -1238,7 +1329,7 @@ mod tests {
             clsid.into(),
         );
         assert!(matches!(
-            preflight(&other, None, clsid),
+            preflight(&other, None, None, clsid),
             Err(InstallError::AlreadyOnOtherEndpoint(_))
         ));
 
@@ -1248,13 +1339,13 @@ mod tests {
             micstudio_apo::clsid::CLSID_DEBUG.into(),
         );
         assert!(matches!(
-            preflight(&foreign, None, clsid),
+            preflight(&foreign, None, None, clsid),
             Err(InstallError::ForeignEffect(_))
         ));
 
         let ok = platform();
         let before = ok.reg.clone();
-        assert_eq!(preflight(&ok, None, clsid).unwrap().id, CLOUD);
+        assert_eq!(preflight(&ok, None, None, clsid).unwrap().id, CLOUD);
         assert_eq!(ok.reg, before);
     }
 

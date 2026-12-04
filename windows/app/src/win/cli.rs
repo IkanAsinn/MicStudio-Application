@@ -161,7 +161,14 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
     let mut platform = WinPlatform::new()?;
     // Pemeriksaan baca-saja lebih dulu: bila mic tidak ada atau ada efek lain,
     // gagal sebelum DLL disalin atau folder data dibuat.
-    install::preflight(&platform, endpoint, clsid)?;
+    // Pembaruan tanpa --endpoint memakai mic dari pemasangan sebelumnya.
+    // `install.json` hanya dipercaya bila folder data lolos pemeriksaan
+    // baca-saja (milik admin, bukan link); folder belum dikunci di sini.
+    let recorded = super::secure_dir::check_readonly(&p)
+        .ok()
+        .and_then(|()| install::read_install_state(&p))
+        .map(|s| s.endpoint_id);
+    install::preflight(&platform, endpoint, recorded.as_deref(), clsid)?;
     // Salin DLL dari samping MicStudio.exe ke Program Files dengan izin aman (D37).
     println!("{}", super::deploy::deploy_dll(&p.dll)?);
     // DLL dimuat ke audiodg.exe: tolak bila pengguna non-admin bisa menulisnya.

@@ -7,7 +7,8 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../ui/assets/micstudio.ico")
             .set("ProductName", "MicStudio")
-            .set("FileDescription", "MicStudio");
+            .set("FileDescription", "MicStudio")
+            .set("CompanyName", "IkanAsinn Apps");
         res.compile().expect("resource Windows MicStudio");
     }
 }

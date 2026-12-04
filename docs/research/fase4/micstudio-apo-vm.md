@@ -654,3 +654,12 @@ Catatan: sesudah diedit, preset Voice Boost di daftar tidak lagi tersorot (prese
 | Pelepas gagal, registrasi sudah dilepas (B) | `--uninstall` manual lebih dulu (CLSID hilang), lalu exe gagal: pelepas lanjut dan menghapus berkas |
 
 Belum diuji: alur UAC biasa (wizard dijalankan dari proses tidak elevated, termasuk "Open MicStudio" sebagai pengguna asli tanpa admin), pemasangan oleh akun admin yang berbeda dari pengguna, dan PC utama.
+
+### Perbaikan setelah review kode PR #6 (2026-12-04, belum diuji di VM)
+
+- Pelepas: bila `MicStudio.exe` hilang dan CLSID APO masih ada, pelepasan dibatalkan (sebelumnya DLL ikut terhapus). Log pelepas pindah ke `{tmp}` milik pelepas.
+- Pembaruan yang dibatalkan atau gagal saat menyalin: `DeinitializeSetup` mengembalikan DLL lama ke nama asli bila DLL baru tidak ada.
+- `--install` tanpa `--endpoint` memakai endpoint di `install.json` bila CLSID kita masih ada di sana (pembaruan setelah mic default berganti); mic itu dicabut memberi galat yang jelas. Tes: `install::tests::reinstall_uses_recorded_endpoint_not_new_default`, `recorded_endpoint_needs_both_record_and_clsid`.
+- RNNoise: tabel window/DCT diisi di `DenoiseFeatures::new`, bukan di thread audio.
+
+Belum diuji di VM: pembatalan di tengah penyalinan, pelepasan tanpa `MicStudio.exe`, dan pembaruan setelah mic default berganti.

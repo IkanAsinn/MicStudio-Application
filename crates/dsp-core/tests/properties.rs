@@ -113,6 +113,10 @@ proptest! {
             p.process(&mut buf[pos..pos + n]);
             pos += n;
         }
+        // Bila semua ukuran 0, sisa buffer belum diproses: proses sekaligus.
+        if pos < buf.len() {
+            p.process(&mut buf[pos..]);
+        }
         // Dorong sinyal sampai keluar FIFO.
         let mut tail = vec![0.25f32; p.latency() + 10];
         p.process(&mut tail);

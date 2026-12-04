@@ -101,7 +101,7 @@ struct CommonState {
 
 static COMMON: OnceCell<CommonState> = OnceCell::new();
 
-fn common() -> &'static CommonState {
+pub(crate) fn common() -> &'static CommonState {
     if COMMON.get().is_none() {
         let pi = std::f64::consts::PI;
         let mut window = [0.0; WINDOW_SIZE];

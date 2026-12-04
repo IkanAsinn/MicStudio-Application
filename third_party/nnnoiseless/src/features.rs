@@ -115,6 +115,9 @@ const fn max(a: usize, b: usize) -> usize {
 impl DenoiseFeatures {
     /// Creates a new, empty, `DenoiseFeatures`.
     pub fn new() -> DenoiseFeatures {
+        // Mic Studio: tabel window/DCT bersama diisi di sini, bukan pada frame
+        // pertama, agar thread audio hanya membaca `OnceCell::get` (tanpa lock).
+        crate::common();
         DenoiseFeatures {
             input_mem: [0.0; max(FRAME_SIZE, PITCH_BUF_SIZE)],
             cepstral_mem: [[0.0; NB_BANDS]; CEPS_MEM],

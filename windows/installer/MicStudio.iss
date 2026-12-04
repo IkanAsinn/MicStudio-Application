@@ -22,7 +22,7 @@ AppId={{6B0E3C1A-8F5D-4C77-9E2B-3D4A5F607182}
 AppName=MicStudio
 AppVersion={#AppVersion}
 AppVerName=MicStudio {#AppVersion}
-AppPublisher=MicStudio
+AppPublisher=IkanAsinn Apps
 ; Harus sama dengan FOLDERID_ProgramFiles\MicStudio (paths.rs); folder tidak bisa dipilih.
 DefaultDirName={commonpf64}\MicStudio
 DisableDirPage=yes
@@ -48,6 +48,14 @@ UninstallDisplayIcon={app}\MicStudioUi.exe
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName=MicStudio
 VersionInfoDescription=MicStudio Setup
+VersionInfoCompany=IkanAsinn Apps
+; Tanda tangan kode (D53): build-installer.ps1 -CertThumbprint mengisi /DSign dan
+; perintah signtool "mssign"; setup dan pelepas ditandatangani. Tanpa itu paket
+; tidak ditandatangani ("Publisher: Unknown").
+#ifdef Sign
+SignTool=mssign
+SignedUninstaller=yes
+#endif
 
 [Messages]
 ReadyLabel2a=Setup will install MicStudio and add it to your Windows default microphone. Audio in all apps will drop for a few seconds while the Windows audio service restarts.%n%nEffects start turned off; turn them on from the MicStudio window.
@@ -71,6 +79,10 @@ const
   DllName = 'MicStudioApo.dll';
   // CLSID APO rilis (windows/apo/src/clsid.rs). Tanpa kunci ini audiodg tidak bisa memuat DLL.
   ApoClsidKey = 'SOFTWARE\Classes\CLSID\{c064b6b4-c9ee-4cd9-8158-1fe81d17868a}';
+
+var
+  // DLL lama yang diganti nama di ssInstall (kosong bila tidak ada).
+  RenamedDll: String;
 
 // Tutup jendela/tray MicStudio di semua sesi dan sisa `MicStudio.exe --autostart`,
 // agar berkasnya bisa diganti atau dihapus.
@@ -123,8 +135,26 @@ begin
   if not FileExists(Dll) then Exit;
   Old := Dll + '.old-' + GetDateTimeString('yyyymmddhhnnss', #0, #0);
   Result := RenameFile(Dll, Old);
-  if Result then Log('DLL lama diganti nama: ' + Old)
+  if Result then
+  begin
+    RenamedDll := Old;
+    Log('DLL lama diganti nama: ' + Old);
+  end
   else Log('DLL lama tidak bisa diganti nama: ' + Dll);
+end;
+
+// Setup dibatalkan atau gagal sesudah DLL lama diganti nama: rollback Inno
+// menghapus DLL baru (dianggap berkas baru), padahal registrasi COM masih
+// menunjuk ke nama asli. Kembalikan DLL lama ke nama asli.
+procedure DeinitializeSetup;
+var
+  Dll: String;
+begin
+  if RenamedDll = '' then Exit;
+  Dll := ExpandConstant('{app}') + DllName;
+  if FileExists(Dll) or not FileExists(RenamedDll) then Exit;
+  if RenameFile(RenamedDll, Dll) then Log('DLL lama dikembalikan: ' + Dll)
+  else Log('DLL lama tidak bisa dikembalikan: ' + RenamedDll);
 end;
 
 procedure DeleteOldDlls;
@@ -181,9 +211,22 @@ begin
   if CurUninstallStep <> usUninstall then Exit;
   CloseMicStudio;
   Exe := ExpandConstant('{app}\MicStudio.exe');
-  if not FileExists(Exe) then Exit;
+  if not FileExists(Exe) then
+  begin
+    // Tanpa MicStudio.exe registrasi tidak bisa dilepas; DLL tidak boleh
+    // dihapus selama CLSID APO masih ada.
+    if RegKeyExists(HKLM64, ApoClsidKey) then
+    begin
+      Log('MicStudio.exe tidak ada dan CLSID APO masih ada: pelepasan dibatalkan');
+      SuppressibleMsgBox('MicStudio.exe is missing, so MicStudio cannot be removed from your ' +
+        'microphone. Nothing was deleted. Run Setup again to repair MicStudio, then remove it.',
+        mbCriticalError, MB_OK, IDOK);
+      Abort;
+    end;
+    Exit;
+  end;
   Code := RunMicStudio(Exe, '--uninstall --restart-audio',
-                       AddBackslash(GetTempDir) + 'micstudio-uninstall.log', Tail);
+                       ExpandConstant('{tmp}\micstudio-uninstall.log'), Tail);
   if Code = 0 then Exit;
   if RegKeyExists(HKLM64, ApoClsidKey) then
   begin
