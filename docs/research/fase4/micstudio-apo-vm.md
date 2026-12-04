@@ -636,3 +636,21 @@ Catatan: sesudah diedit, preset Voice Boost di daftar tidak lagi tersorot (prese
 ## Pelepasan akhir (2026-12-04)
 
 `--uninstall --restart-audio`: exit 0, registry dipulihkan dan COM dihapus, shortcut Start menu dihapus, `install.json`, guard, dan `user\active.json` dihapus, data tersisa hanya `backups`. DLL dan `MicStudioUi.exe` tetap di Program Files (D37). Ekspor `FxProperties` kedua mic (Cloud III dan mic bawaan VM) identik dengan sebelum pemasangan. Crash `audiodg` 0. VM kini tanpa Mic Studio terpasang.
+
+## Paket pemasang Inno Setup (2026-12-04)
+
+`MicStudioSetup-0.1.0.exe` (7,7 MB, Inno Setup 6.7.3, D52) dari `scripts/build-installer.ps1`. Skrip uji `guest-setup.ps1`, `guest-wizard.ps1`, `guest-fail.ps1` (scratchpad). Sebelum uji, sisa berkas tidak terdaftar di `Program Files\MicStudio` dihapus agar pemasangan benar-benar bersih.
+
+| Uji | Hasil |
+| --- | --- |
+| Pasang diam (`/VERYSILENT`) | exit 0 dalam 14 s; APO pada Cloud III, `already_installed` false, audio direstart. Program Files berisi `MicStudio.exe`, `MicStudioUi.exe`, `MicStudioApo.dll`, `unins000.*`, semua milik Administrators tanpa hak tulis non-admin; `--status`: "DLL permissions: secure", health check `[]`. Shortcut ke `Program Files\MicStudio\MicStudioUi.exe`; entri Apps "MicStudio" 0.1.0 |
+| Gain sesudah pasang | efek mati (bawaan) −51,5 dBFS; `active.json` gain +12 ditulis pengguna non-admin: −41,3 dBFS. Crash 0 |
+| Pembaruan saat DLL dimuat `audiodg` dan stream terbuka | exit 0 dalam 9 s. DLL lama diganti nama menjadi `.old-<waktu>`, DLL baru disalin, `--install --restart-audio` (`already_installed` true), lalu `.old` terhapus. Stream yang terbuka berakhir dengan `0x88890004` (perangkat tidak valid) karena layanan audio direstart, seperti `--restart-audio`. Sesudahnya gain +12 tetap (−40,6 dBFS), health check `[]`, crash 0 |
+| Pelepasan diam | selesai dalam 11 s; `--uninstall --restart-audio` lebih dulu (registry dipulihkan, COM dihapus), lalu berkas dan folder Program Files dihapus tanpa perlu restart Windows; shortcut dan entri Apps hilang; data tersisa `backups`; `FxProperties` kedua mic identik dengan sebelum pasang; crash 0 |
+| Wizard pasang | UAC menampilkan "Publisher: Unknown" (paket belum ditandatangani). Wizard diuji lewat Task Scheduler (elevated, tanpa UAC): halaman "Ready to Install" dengan pesan mic default dan restart audio, lalu halaman selesai dengan kotak "Open MicStudio" tercentang; Finish membuka jendela MicStudio (Cloud III, efek mati, preset Flat) |
+| Windows Search sesudah pasang | salinan lepas exe uji dipindah dari folder yang diindeks; hasil teratas "MicStudio" adalah aplikasi (ikon MicStudio, aksi Open/Uninstall). `MicStudioApoHarness.exe` masih muncul sebagai berkas uji VM |
+| Wizard pelepas | konfirmasi "Remove MicStudio? ... Your backups ... are kept."; jendela MicStudio yang terbuka ditutup otomatis; "MicStudio was successfully removed"; semua bersih, `FxProperties` identik |
+| Pelepas gagal, APO masih terdaftar (A) | `MicStudio.exe` diganti program yang selalu gagal: pelepas batal, berkas, entri Apps, dan CLSID tetap ada; diulang dengan exe asli: bersih |
+| Pelepas gagal, registrasi sudah dilepas (B) | `--uninstall` manual lebih dulu (CLSID hilang), lalu exe gagal: pelepas lanjut dan menghapus berkas |
+
+Belum diuji: alur UAC biasa (wizard dijalankan dari proses tidak elevated, termasuk "Open MicStudio" sebagai pengguna asli tanpa admin), pemasangan oleh akun admin yang berbeda dari pengguna, dan PC utama.

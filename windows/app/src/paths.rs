@@ -73,4 +73,17 @@ mod tests {
         let cmake = include_str!("../../apo/shim/CMakeLists.txt");
         assert!(cmake.contains("OUTPUT_NAME \"MicStudioApo-debug\""));
     }
+
+    /// Paket Inno Setup (D52) menyalin isi berkas ini; harus tetap sepakat.
+    #[test]
+    fn installer_script_matches_paths_and_clsid() {
+        let iss = include_str!("../../installer/MicStudio.iss");
+        assert!(iss.contains(&format!("DefaultDirName={{commonpf64}}\\{APP_DIR_NAME}")));
+        assert!(iss.contains(&format!("DllName = '{DLL_NAME_RELEASE}'")));
+        assert!(iss.contains(&format!("\\{WINDOW_EXE_NAME}\"; DestDir")));
+        assert!(iss.contains(&format!(
+            "ApoClsidKey = 'SOFTWARE\\Classes\\CLSID\\{}'",
+            micstudio_apo::clsid::CLSID_RELEASE
+        )));
+    }
 }
