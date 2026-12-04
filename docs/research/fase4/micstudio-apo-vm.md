@@ -589,3 +589,50 @@ Build b686ee4 ditambah perbaikan preset Flat. Headset kini masuk ke VM sendiri s
 | `--uninstall` | Shortcut dihapus ("Start menu shortcut removed."), `FxProperties` kedua mic identik dengan sebelum pemasangan, data hanya `backups`, DLL dan `MicStudioUi.exe` tetap di Program Files (D37), crash 0 |
 
 Sebab preset Flat mengecilkan jendela: Flat tidak punya band, jadi baris kartu band (`for` kosong di `HorizontalLayout`) punya lebar maksimum 0 di Slint. Batas itu merambat ke jendela, yang lalu dipaksa ke `min-width` 900 px. Perbaikan: pengisi `horizontal-stretch: 1` saat daftar kartu kosong.
+
+## Cabut-colok berulang dan CPU audiodg (2026-12-04)
+
+VM 2 CPU logis, Cloud III 48 kHz mono, build b686ee4 (APO sama dengan dad2001). Skrip `guest-l2.ps1` (scratchpad, tidak di repo).
+
+**CPU `audiodg`** (persen satu core, waktu CPU proses selama 60 detik stream `mic_hold` terbuka, tiga kali per keadaan, efek mati dan rantai penuh diselang-seling):
+
+| Keadaan | Per run | Rata-rata | Level mic |
+| --- | --- | --- | --- |
+| Mic Studio tidak terpasang (efek bawaan Windows, Voice Clarity, aktif) | 26,97 / 27,91 / 28,22 | 27,70% | sekitar −150 dBFS (derau ruangan ditekan Voice Clarity) |
+| Terpasang, efek mati | 26,22 / 23,33 / 22,48 | 24,01% | −55 dBFS |
+| Terpasang, rantai penuh Hemat (HP 80 Hz, RNNoise, gate, EQ 3 band, kompresor, limiter) | 25,33 / 23,64 / 24,14 | 24,37% | −157 dBFS (derau ditekan, gate tertutup: rantai aktif) |
+
+Selisih rantai penuh terhadap efek mati 0,36 poin, lebih kecil dari sebaran antar-run (sekitar ±2 poin). Jadi biaya rantai Hemat tidak terukur di atas derau VM; sebagian besar CPU `audiodg` di VM adalah beban mesin audio dan USB virtual, bukan APO. Dengan Mic Studio terpasang, `audiodg` memakai sekitar 3,7 poin lebih sedikit daripada tanpa Mic Studio, karena Voice Clarity tidak lagi berjalan. Memori kerja `audiodg` 19,3 MB (terpasang) lawan 24,2 MB (tanpa). Sejalan dengan benchmark laptop (0,84% tenggat), tetapi angka final gerbang "CPU < 2% di profil Hemat" tetap diukur di laptop (Lapisan 3). Crash 0, `pending` 0.
+
+**Cabut-colok berulang.** Percobaan pertama memakai `pnputil /restart-device` pada perangkat USB induk, tetapi edisi Windows di VM menolak perintah itu ("This command is not supported on this OS product"); 20 siklus itu tidak sah. Percobaan kedua (`Disable-PnpDevice` pada perangkat USB induk saat stream terbuka) gagal di semua siklus dengan "Generic failure", sebabnya tidak diketahui (VM baru di-boot ulang); juga tidak sah, tetapi crash 0. Pemeriksaan terpisah sesudahnya: menonaktifkan fungsi audio (`MEDIA`) maupun `USB Composite Device` berhasil, endpoint mic hilang dan kembali dalam 1 detik.
+
+Percobaan ketiga, sah, 20 siklus. Tiap siklus: (a) stream `mic_hold` terbuka, sesudah 3 detik perangkat USB induk (`USB Composite Device` Cloud III) dinonaktifkan lalu diaktifkan lagi selagi stream berjalan, seperti headset dicabut di tengah panggilan; (b) sesudah stream selesai, perangkat dinonaktifkan lagi (endpoint diperiksa hilang) lalu diaktifkan; (c) setelah endpoint kembali, stream baru 10 detik diukur.
+
+| Hasil | Nilai |
+| --- | --- |
+| Nonaktif saat stream terbuka | 20 dari 20 berhasil, `mic_hold` keluar normal (exit 0, tanpa galat) |
+| Nonaktif saat diam, endpoint hilang | 20 dari 20 |
+| Endpoint kembali | 1 detik di semua siklus |
+| Level sesudah kembali (gain +12) | −40,8 … −43,2 dBFS (tanpa efek sekitar −55): efek tetap aktif |
+| PID `audiodg` | 4548 sepanjang uji (tidak di-restart) |
+| Crash `audiodg` | 0 |
+| Guard | `pending` 0, `disabled` false; health check `[]` |
+
+Batas: menonaktifkan perangkat lewat PnP tidak sama dengan cabut fisik (surprise removal). Cabut fisik dengan stream terbuka tetap diuji di PC utama (Lapisan 3).
+
+## Geser titik EQ dengan Mic Studio terpasang (2026-12-04)
+
+UI build dad2001 (`MicStudioUi.exe` rilis) dijalankan di sesi pengguna VM, input mouse dikirim dari dalam guest (`SetCursorPos`/`mouse_event`), layar 1024×768. Skrip `guest-eq.ps1` (scratchpad).
+
+| Langkah | Hasil |
+| --- | --- |
+| Pilih preset Voice Boost | `active.json` ditulis dengan 3 band EQ preset |
+| Geser titik 3,5 kHz (+2,5 dB) ke kiri atas | Kurva, tooltip, dan kartu Band 3 menjadi 1,5 kHz +11,7 dB; subjudul "Preset Voice Boost (edited)."; tombol Reset aktif; `active.json` berisi `freq_hz` 1500, `gain_db` 11,7 dalam 1 detik |
+| Reset | EQ kembali ke nilai preset (3,5 kHz +2,5 dB); ambang gate yang diubah sebelumnya (−90 dB) tetap, sesuai rancangan (Reset hanya EQ dan high-pass); tombol Reset kembali nonaktif |
+| Efek ke audio | Gate Voice Boost (−50 dB) menutup derau ruangan, jadi level awal tidak bisa dipakai (−69 lalu −92 dBFS). Ambang gate diturunkan lewat slider ke −90 dB. Titik 300 Hz digeser ke 100 Hz +11,9 dB, diukur, lalu Reset, dua kali: −60,2 / −60,1 dBFS (digeser) lawan −63,1 / −62,9 dBFS (Reset). Selisih sekitar 3 dB berulang, jadi perubahan dari UI sampai ke APO. Kecil karena sinyalnya derau ruangan, bukan suara |
+
+Catatan: sesudah diedit, preset Voice Boost di daftar tidak lagi tersorot (preset tidak sama persis dengan bawaan).
+
+## Pelepasan akhir (2026-12-04)
+
+`--uninstall --restart-audio`: exit 0, registry dipulihkan dan COM dihapus, shortcut Start menu dihapus, `install.json`, guard, dan `user\active.json` dihapus, data tersisa hanya `backups`. DLL dan `MicStudioUi.exe` tetap di Program Files (D37). Ekspor `FxProperties` kedua mic (Cloud III dan mic bawaan VM) identik dengan sebelum pemasangan. Crash `audiodg` 0. VM kini tanpa Mic Studio terpasang.
