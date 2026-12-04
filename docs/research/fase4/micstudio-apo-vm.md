@@ -655,11 +655,41 @@ Catatan: sesudah diedit, preset Voice Boost di daftar tidak lagi tersorot (prese
 
 Belum diuji: alur UAC biasa (wizard dijalankan dari proses tidak elevated, termasuk "Open MicStudio" sebagai pengguna asli tanpa admin), pemasangan oleh akun admin yang berbeda dari pengguna, dan PC utama.
 
-### Perbaikan setelah review kode PR #6 (2026-12-04, belum diuji di VM)
+### Perbaikan setelah review kode PR #6 (2026-12-04)
 
 - Pelepas: bila `MicStudio.exe` hilang dan CLSID APO masih ada, pelepasan dibatalkan (sebelumnya DLL ikut terhapus). Log pelepas pindah ke `{tmp}` milik pelepas.
 - Pembaruan yang dibatalkan atau gagal saat menyalin: `DeinitializeSetup` mengembalikan DLL lama ke nama asli bila DLL baru tidak ada.
 - `--install` tanpa `--endpoint` memakai endpoint di `install.json` bila CLSID kita masih ada di sana (pembaruan setelah mic default berganti); mic itu dicabut memberi galat yang jelas. Tes: `install::tests::reinstall_uses_recorded_endpoint_not_new_default`, `recorded_endpoint_needs_both_record_and_clsid`.
 - RNNoise: tabel window/DCT diisi di `DenoiseFeatures::new`, bukan di thread audio.
 
-Belum diuji di VM: pembatalan di tengah penyalinan, pelepasan tanpa `MicStudio.exe`, dan pembaruan setelah mic default berganti.
+Uji di VM (paket bertanda tangan sertifikat uji, skrip `guest-r6.ps1`, Cloud III terpasang, 0 crash audiodg di semua uji):
+
+| Uji | Hasil |
+| --- | --- |
+| UAC dari proses tidak elevated, sertifikat uji dipercaya di VM | "Verified publisher: IkanAsinn Apps", nama program "MicStudio Setup". Tanpa sertifikat dipercaya: `UnknownError` (penerbit tidak dikenal) |
+| Tanda tangan berkas terpasang | MicStudio.exe, MicStudioUi.exe, MicStudioApo.dll, unins000.exe: `Valid`, cap waktu DigiCert |
+| Pasang bersih | exit 0, efek mati −52,7 dBFS, gain +12 −40,8 dBFS |
+| Pembaruan gagal saat menyalin (MicStudioUi.exe dikunci, Setup memilih Abort) | Percobaan pertama menemukan galat: path tanpa `\`, DLL lama dipindah ke `C:\Program Files\MicStudioMicStudioApo.dll`. Diperbaiki (`AddBackslash`). Ulang: exit 5, "DLL lama dikembalikan", DLL identik (SHA-256), gain tetap berlaku setelah restart audio (−38,1 dBFS) |
+| Pembaruan setelah mic default diganti ke mic VMware | Tetap di HyperX (`already_installed: true`), mic lain tidak disentuh, `.old` dihapus, gain −38,5 dBFS |
+| Pembaruan saat HyperX dinonaktifkan | `--install` gagal dengan "installed on a microphone that is not connected"; tidak ada yang dipasang di mic lain; setelah HyperX aktif lagi gain −39,0 dBFS. DLL `.old` tertinggal sampai pembaruan berikutnya atau pelepasan |
+| Pelepasan dengan MicStudio.exe disembunyikan | Pelepas exit 1, "pelepasan dibatalkan", semua berkas, CLSID, dan entri Apps tetap; APO tetap bekerja (−38,1 dBFS) |
+| Pembaruan ke build akhir lalu pelepasan biasa | `.old` dihapus; pelepasan menghapus folder, CLSID, entri Apps, dan CLSID di FxProperties. Sertifikat uji dihapus lagi dari VM |
+
+## UI: tipe dan Q dari kartu, Bandingkan A/B, preset baru (D54, 2026-12-04)
+
+Paket bertanda tangan dipasang diam-diam, lalu `MicStudioUi.exe` dari Program Files dijalankan sebagai pengguna biasa (tidak elevated) dan dikendalikan lewat UI Automation (skrip `guest-ui.ps1`: aksi aksesibel tombol dan kartu, ketik ke kolom nama, gulir daftar). Isi `user\active.json` dibaca setelah tiap langkah; level mic diukur dengan `mic_hold.exe` (derau ruangan, Cloud III).
+
+| Uji | Hasil |
+| --- | --- |
+| Pilih kartu Band 2 (Peak 300 Hz) | Kartu terpilih menampilkan tombol tipe dan Q; tooltip grafik ikut |
+| Tipe: Next, Previous, Next | `active.json`: `peak` -> `low_shelf` -> `peak` -> `low_shelf`; frekuensi, gain, dan Q tetap; kurva berubah bentuk |
+| Q: +, +, - | 1,2 -> 1,5 -> 1,9 -> 1,5; tooltip "Low shelf, Q 1.9" |
+| Bandingkan A/B: A = Voice Boost (diubah), B = Flat | Subjudul "Comparing: you hear B/A". B (Flat) -54,5 dBFS; A (gate -50 dB) -103 sampai -145 dBFS; tiap tukar langsung tertulis |
+| Done saat mendengar B | Flat tetap aktif, tombol kembali ke "Compare A/B" |
+| Preset baru, nama kosong | Ditolak: "Enter a name of 1 to 64 characters."; tidak ada berkas |
+| Preset baru "Test Preset", lalu nama sama lagi | `LocalAppData\MicStudio\presets\user-1.json` "Test Preset" dan `user-2.json` "Test Preset (2)"; preset aktif mengambil nama itu, Reset nonaktif |
+| Jendela ditutup dan dibuka lagi | Kedua preset ada di akhir daftar bertanda "yours"; memilih "Test Preset" menulis isinya ke `active.json` |
+| Akhir | Pelepasan bersih (CLSID dan FxProperties hilang), folder preset uji dihapus, 0 crash audiodg |
+
+Catatan: daftar preset tidak menggulir sendiri ke preset terpilih, jadi preset pengguna di akhir daftar baru terlihat setelah digulir.
+

@@ -153,7 +153,7 @@ impl std::fmt::Display for InstallError {
             }
             Self::InstalledEndpointInactive(id) => write!(
                 f,
-                "MicStudio is installed on a microphone that is not connected ({id});                  plug it in and try again"
+                "MicStudio is installed on a microphone that is not connected ({id}); plug it in and try again"
             ),
             Self::NotInstalled => write!(f, "MicStudio APO is not installed"),
             Self::Backup(e) => write!(f, "backup: {e}"),

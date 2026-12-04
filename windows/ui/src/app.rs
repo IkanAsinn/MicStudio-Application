@@ -141,10 +141,27 @@ fn refresh_curve(ui: &AppWindow, p: &Preset) {
     }
 }
 
+/// Daftar preset jendela: bawaan lalu milik pengguna (D54).
+fn refresh_presets(ui: &AppWindow, c: &Controller) {
+    let items: Vec<PresetItem> = c
+        .preset_names()
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| PresetItem {
+            id: i.to_string().into(),
+            name: name.into(),
+            user: i >= c.builtins.len(),
+        })
+        .collect();
+    ui.set_presets(ModelRc::new(VecModel::from(items)));
+}
+
 fn refresh_equalizer(ui: &AppWindow, c: &Controller) {
     let p = &c.current;
-    ui.set_selected_preset(c.selected_builtin().map_or(-1, |i| i as i32));
+    ui.set_selected_preset(c.selected_preset().map_or(-1, |i| i as i32));
     ui.set_eq_edited(c.eq_edited());
+    ui.set_ab_active(c.ab_state().is_some());
+    ui.set_ab_listening_b(c.ab_state().unwrap_or(false));
     let curve = model::eq_curve(p, PLOT, 2);
     ui.set_preset_name(SharedString::from(p.name.as_str()));
     refresh_curve(ui, p);
@@ -165,6 +182,8 @@ fn refresh_equalizer(ui: &AppWindow, c: &Controller) {
             kind: c.kind.into(),
             freq: c.freq.into(),
             detail: c.detail.into(),
+            gain: c.gain.into(),
+            q: c.q.into(),
             band: c.band.map_or(-1, |b| b as i32),
         })
         .collect();
@@ -422,16 +441,9 @@ fn start_checks(ui: &AppWindow) {
 fn build_window(ctrl: &Shared, timer: &Rc<Timer>) -> Result<AppWindow, slint::PlatformError> {
     let ui = AppWindow::new()?;
     {
-        let c = ctrl.borrow();
-        let items: Vec<PresetItem> = c
-            .builtins
-            .iter()
-            .map(|b| PresetItem {
-                id: b.id.into(),
-                name: b.preset.name.as_str().into(),
-            })
-            .collect();
-        ui.set_presets(ModelRc::new(VecModel::from(items)));
+        let mut c = ctrl.borrow_mut();
+        c.load_user_presets(micstudio_app::paths::user_presets_dir());
+        refresh_presets(&ui, &c);
     }
     let ticks: Vec<TickData> = model::freq_ticks(PLOT)
         .into_iter()
@@ -449,7 +461,7 @@ fn build_window(ctrl: &Shared, timer: &Rc<Timer>) -> Result<AppWindow, slint::Pl
         if let (Some(ui), Ok(i)) = (weak.upgrade(), usize::try_from(i)) {
             let ok = {
                 let mut c = st.borrow_mut();
-                let ok = c.select_builtin(i);
+                let ok = c.select_preset(i);
                 if ok {
                     ui.set_selected_band(-1);
                     refresh_equalizer(&ui, &c);
@@ -575,6 +587,82 @@ fn build_window(ctrl: &Shared, timer: &Rc<Timer>) -> Result<AppWindow, slint::Pl
         }
     });
 
+    // Tipe dan Q band dari kartu (D54): langsung ditulis.
+    let weak = ui.as_weak();
+    let (st, tm) = (ctrl.clone(), timer.clone());
+    ui.on_band_kind(move |band, step| {
+        edit_band(&weak, &st, &tm, band, |b| model::cycle_kind(b, step));
+    });
+    let weak = ui.as_weak();
+    let (st, tm) = (ctrl.clone(), timer.clone());
+    ui.on_band_q(move |band, step| {
+        edit_band(&weak, &st, &tm, band, |b| model::step_q(b, step));
+    });
+
+    // Preset baru dari setelan saat ini (D54).
+    let weak = ui.as_weak();
+    let (st, tm) = (ctrl.clone(), timer.clone());
+    ui.on_save_preset(move |name| {
+        let Some(ui) = weak.upgrade() else {
+            return false;
+        };
+        let saved = {
+            let mut c = st.borrow_mut();
+            let r = c.save_new_preset(name.as_str());
+            match &r {
+                Ok(()) => {
+                    refresh_presets(&ui, &c);
+                    refresh_equalizer(&ui, &c);
+                    ui.set_preset_error(SharedString::new());
+                }
+                Err(e) => ui.set_preset_error(e.as_str().into()),
+            }
+            r.is_ok()
+        };
+        if saved {
+            changed(&ui, &st, &tm, None);
+        }
+        saved
+    });
+
+    // Bandingkan A/B (D54).
+    let weak = ui.as_weak();
+    let st = ctrl.clone();
+    ui.on_ab_start(move || {
+        if let Some(ui) = weak.upgrade() {
+            let mut c = st.borrow_mut();
+            c.ab_start();
+            refresh_equalizer(&ui, &c);
+        }
+    });
+    let weak = ui.as_weak();
+    let (st, tm) = (ctrl.clone(), timer.clone());
+    ui.on_ab_listen(move |b| {
+        let Some(ui) = weak.upgrade() else { return };
+        let switched = {
+            let mut c = st.borrow_mut();
+            let switched = c.ab_listen(b);
+            if switched {
+                ui.set_selected_band(-1);
+                refresh_equalizer(&ui, &c);
+                refresh_dynamics(&ui, &c.current);
+            }
+            switched
+        };
+        if switched {
+            changed(&ui, &st, &tm, None);
+        }
+    });
+    let weak = ui.as_weak();
+    let st = ctrl.clone();
+    ui.on_ab_end(move || {
+        if let Some(ui) = weak.upgrade() {
+            let mut c = st.borrow_mut();
+            c.ab_end();
+            refresh_equalizer(&ui, &c);
+        }
+    });
+
     let weak = ui.as_weak();
     let (st, tm) = (ctrl.clone(), timer.clone());
     ui.on_gate_moved(move |v| {
@@ -637,6 +725,32 @@ fn build_window(ctrl: &Shared, timer: &Rc<Timer>) -> Result<AppWindow, slint::Pl
         CloseRequestResponse::HideWindow
     });
     Ok(ui)
+}
+
+/// Ubah satu band EQ dari kartunya lalu tulis langsung.
+fn edit_band(
+    weak: &slint::Weak<AppWindow>,
+    st: &Shared,
+    tm: &Timer,
+    band: i32,
+    f: impl FnOnce(preset::schema::Band) -> preset::schema::Band,
+) {
+    let (Some(ui), Ok(i)) = (weak.upgrade(), usize::try_from(band)) else {
+        return;
+    };
+    {
+        let mut c = st.borrow_mut();
+        let Some(old) = c.current.eq.get(i).copied() else {
+            return;
+        };
+        let new = f(old);
+        if new == old {
+            return;
+        }
+        c.edit(|p| p.eq[i] = new);
+        refresh_equalizer(&ui, &c);
+    }
+    changed(&ui, st, tm, None);
 }
 
 /// Buka jendela, atau munculkan bila sudah ada.

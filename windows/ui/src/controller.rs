@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 
 use preset::builtin::{builtin_presets, BuiltinPreset};
+use preset::library::{AbCompare, Group, PresetLibrary};
 use preset::schema::Preset;
 use preset::settings::{ActiveConfig, Profile};
 
@@ -15,6 +16,13 @@ use crate::store::{self, Link, Loaded};
 
 pub struct Controller {
     pub builtins: Vec<BuiltinPreset>,
+    /// Preset pengguna (id dan isi), urut nama; ditampilkan setelah bawaan (D54).
+    pub user: Vec<(String, Preset)>,
+    /// Folder preset pengguna di profil pengguna, atau `None` bila tidak diketahui.
+    presets_dir: Option<PathBuf>,
+    /// Bandingkan A/B yang sedang berjalan (D54). Slot yang sedang didengar
+    /// ada di `current`; slot lainnya di sini.
+    ab: Option<AbCompare>,
     /// Preset yang ditampilkan dan ditulis ke APO.
     pub current: Preset,
     pub effects_on: bool,
@@ -59,6 +67,9 @@ impl Controller {
         let mut c = Controller {
             saved: ActiveConfig::new(fallback.clone(), false, Profile::Hemat),
             builtins,
+            user: Vec::new(),
+            presets_dir: None,
+            ab: None,
             current: fallback,
             effects_on: false,
             profile: Profile::Hemat,
@@ -105,6 +116,123 @@ impl Controller {
         self.current = c.preset.clone();
         self.effects_on = c.effects_enabled;
         self.profile = c.profile;
+    }
+
+    /// Muat preset pengguna dari `dir` bila folder itu ada. Folder tidak
+    /// dibuat di sini (baru dibuat saat preset pertama disimpan); berkas
+    /// rusak dilewati.
+    pub fn load_user_presets(&mut self, dir: Option<PathBuf>) {
+        self.presets_dir = dir;
+        self.user.clear();
+        let Some(d) = self.presets_dir.as_deref() else {
+            return;
+        };
+        if !d.is_dir() {
+            return;
+        }
+        if let Ok((lib, _problems)) = PresetLibrary::open(d) {
+            self.user = user_entries(&lib);
+        }
+    }
+
+    /// Nama semua preset untuk daftar jendela: bawaan, lalu milik pengguna.
+    pub fn preset_names(&self) -> Vec<String> {
+        self.builtins
+            .iter()
+            .map(|b| b.preset.name.clone())
+            .chain(self.user.iter().map(|(_, p)| p.name.clone()))
+            .collect()
+    }
+
+    /// Indeks di [`Self::preset_names`] yang isinya sama persis dengan preset
+    /// saat ini.
+    pub fn selected_preset(&self) -> Option<usize> {
+        self.selected_builtin().or_else(|| {
+            self.user
+                .iter()
+                .position(|(_, p)| *p == self.current)
+                .map(|i| i + self.builtins.len())
+        })
+    }
+
+    /// Pilih preset dari daftar jendela (bawaan atau milik pengguna).
+    pub fn select_preset(&mut self, index: usize) -> bool {
+        if index < self.builtins.len() {
+            return self.select_builtin(index);
+        }
+        let Some((_, p)) = self.user.get(index - self.builtins.len()) else {
+            return false;
+        };
+        self.current = p.clone();
+        self.pending = true;
+        true
+    }
+
+    /// Simpan setelan saat ini sebagai preset pengguna baru bernama `name`
+    /// (nama kembar diberi akhiran). Preset saat ini mengambil nama itu,
+    /// sehingga daftar menyorot preset baru. Galat dalam bahasa Inggris untuk UI.
+    pub fn save_new_preset(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        preset::schema::validate_name(name).map_err(|_| {
+            format!(
+                "Enter a name of 1 to {} characters.",
+                preset::schema::MAX_NAME_CHARS
+            )
+        })?;
+        let dir = self
+            .presets_dir
+            .clone()
+            .ok_or("The folder for your presets is unknown.")?;
+        let (mut lib, _) =
+            PresetLibrary::open(&dir).map_err(|e| format!("Could not open your presets: {e}"))?;
+        let mut p = self.current.clone();
+        p.name = name.to_string();
+        let id = lib
+            .create(p)
+            .map_err(|e| format!("Could not save the preset: {e}"))?;
+        if let Some(saved) = lib.get(&id) {
+            self.current.name = saved.name.clone();
+        }
+        self.user = user_entries(&lib);
+        self.pending = true;
+        Ok(())
+    }
+
+    /// Bandingkan A/B sedang berjalan, dan apakah yang didengar B.
+    pub fn ab_state(&self) -> Option<bool> {
+        self.ab.as_ref().map(|ab| ab.listening_b)
+    }
+
+    /// Mulai Bandingkan A/B: setelan saat ini menjadi A, dan perubahan
+    /// berikutnya (pilih preset lain, geser EQ) menjadi B.
+    pub fn ab_start(&mut self) {
+        let mut ab = AbCompare::new(self.current.clone(), self.current.clone());
+        ab.listening_b = true;
+        self.ab = Some(ab);
+    }
+
+    /// Dengarkan A (`b` = false) atau B. `false` bila tidak ada yang berubah.
+    pub fn ab_listen(&mut self, b: bool) -> bool {
+        let Some(ab) = self.ab.as_mut() else {
+            return false;
+        };
+        if ab.listening_b == b {
+            return false;
+        }
+        // Simpan slot yang ditinggalkan (termasuk perubahan selama didengar).
+        if ab.listening_b {
+            ab.b = self.current.clone();
+        } else {
+            ab.a = self.current.clone();
+        }
+        self.current = ab.toggle().clone();
+        self.pending = true;
+        true
+    }
+
+    /// Akhiri Bandingkan A/B; slot yang sedang didengar tetap dipakai.
+    pub fn ab_end(&mut self) {
+        self.ab = None;
     }
 
     /// Indeks preset bawaan yang sama persis dengan preset saat ini.
@@ -214,6 +342,15 @@ impl Controller {
             Link::Saved | Link::Loaded => "Effects off".into(),
         }
     }
+}
+
+/// Preset pengguna dari pustaka, urut seperti daftar UI.
+fn user_entries(lib: &PresetLibrary) -> Vec<(String, Preset)> {
+    lib.list()
+        .into_iter()
+        .filter(|e| e.group == Group::User)
+        .map(|e| (e.id.to_string(), e.preset.clone()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -345,6 +482,96 @@ mod tests {
             again.current.gate.threshold_db, -40.0,
             "gate tidak disentuh"
         );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn new_preset_is_saved_listed_selected_and_reloaded() {
+        let (d, p) = installed("new-preset");
+        let presets = d.join("presets");
+        let mut c = Controller::load(Some(p.clone()));
+        c.load_user_presets(Some(presets.clone()));
+        assert!(c.user.is_empty());
+        assert!(!presets.exists(), "folder belum dibuat sebelum menyimpan");
+        let n = c.builtins.len();
+
+        c.edit(|p| p.gate.threshold_db = -33.0);
+        assert!(c.save_new_preset("").is_err());
+        assert!(c.save_new_preset(&"x".repeat(200)).is_err());
+        c.save_new_preset("  My voice ").unwrap();
+        assert_eq!(c.current.name, "My voice");
+        assert_eq!(c.preset_names().len(), n + 1);
+        assert_eq!(c.selected_preset(), Some(n));
+        assert_eq!(c.commit(), Commit::Done);
+
+        // Nama kembar diberi akhiran; preset asli tidak berubah.
+        c.save_new_preset("My voice").unwrap();
+        assert_eq!(c.current.name, "My voice (2)");
+        assert_eq!(c.user.len(), 2);
+
+        // Dibuka ulang: preset pengguna dimuat dan bisa dipilih.
+        let mut again = Controller::load(Some(p));
+        again.load_user_presets(Some(presets));
+        assert_eq!(again.user.len(), 2);
+        assert!(again.select_preset(n));
+        assert_eq!(again.current.name, "My voice");
+        assert_eq!(again.current.gate.threshold_db, -33.0);
+        assert!(!again.select_preset(n + 5));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn new_preset_without_folder_reports_error() {
+        let mut c = Controller::load(None);
+        c.load_user_presets(None);
+        assert!(c.save_new_preset("Mine").is_err());
+        assert_eq!(c.preset_names().len(), c.builtins.len());
+    }
+
+    #[test]
+    fn ab_compare_switches_and_keeps_edits_per_slot() {
+        let (d, p) = installed("ab");
+        let mut c = Controller::load(Some(p.clone()));
+        let vb = c
+            .builtins
+            .iter()
+            .position(|b| b.id == "voice-boost")
+            .unwrap();
+        let warm = c.builtins.iter().position(|b| b.id == "warm").unwrap();
+        c.select_builtin(vb);
+        c.commit();
+        assert_eq!(c.ab_state(), None);
+        assert!(!c.ab_listen(false), "tanpa A/B tidak ada yang berubah");
+
+        c.ab_start();
+        assert_eq!(c.ab_state(), Some(true));
+        // B: preset lain lalu diubah.
+        c.select_builtin(warm);
+        c.edit(|p| p.gate.threshold_db = -44.0);
+        assert_eq!(c.commit(), Commit::Done);
+        let b = c.current.clone();
+
+        assert!(c.ab_listen(false));
+        assert_eq!(c.ab_state(), Some(false));
+        assert_eq!(c.current, c.builtins[vb].preset);
+        assert!(c.pending, "A ditulis agar terdengar");
+        assert_eq!(c.commit(), Commit::Done);
+        assert!(!c.ab_listen(false));
+
+        // Ubahan di A disimpan di slot A.
+        c.edit(|p| p.noise.strength = 0.3);
+        let a = c.current.clone();
+        assert!(c.ab_listen(true));
+        assert_eq!(c.current, b);
+        assert!(c.ab_listen(false));
+        assert_eq!(c.current, a);
+
+        // Selesai: yang sedang didengar tetap dipakai dan tertulis.
+        c.ab_end();
+        assert_eq!(c.ab_state(), None);
+        assert_eq!(c.commit(), Commit::Done);
+        let again = Controller::load(Some(p));
+        assert_eq!(again.current, a);
         std::fs::remove_dir_all(d).unwrap();
     }
 

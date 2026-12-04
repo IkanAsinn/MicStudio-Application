@@ -1,7 +1,7 @@
 // Jendela MicStudio, mengikuti docs/mockup/*.dc.html (D43).
 // Setelan ditulis ke user\active.json oleh src/app.rs (D42); file ini hanya tampilan.
 
-import { Slider, ScrollView, AboutSlint } from "std-widgets.slint";
+import { Slider, ScrollView, AboutSlint, LineEdit } from "std-widgets.slint";
 
 export global Theme {
     out property <color> bg: #17181b;
@@ -30,6 +30,8 @@ export global Theme {
 export struct PresetItem {
     id: string,
     name: string,
+    // Preset pengguna (D54), ditampilkan setelah preset bawaan.
+    user: bool,
 }
 
 export struct BandCardData {
@@ -37,6 +39,9 @@ export struct BandCardData {
     kind: string,
     freq: string,
     detail: string,
+    // Gain saja (kosong untuk high-pass/low-pass) dan Q saja, untuk kartu terpilih.
+    gain: string,
+    q: string,
     // Indeks band EQ, -1 untuk high-pass rantai.
     band: int,
 }
@@ -101,6 +106,33 @@ component Button inherits Rectangle {
     }
     touch := TouchArea {
         enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Tombol kecil di kartu band (ganti tipe, ubah Q).
+component MiniButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    callback clicked;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    background: touch.has-hover ? Theme.selected : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -314,7 +346,16 @@ component EqualizerPage inherits VerticalLayout {
     in property <string> tooltip-detail;
     // EQ berbeda dari preset bawaan asalnya (titik sudah digeser).
     in property <bool> eq-edited;
+    // Bandingkan A/B berjalan, dan slot yang sedang didengar.
+    in property <bool> ab-active;
+    in property <bool> ab-listening-b;
     callback toggle-effects;
+    // Kartu band terpilih: ganti tipe (langkah -1/+1) dan Q (-1/+1).
+    callback band-kind(int, int);
+    callback band-q(int, int);
+    callback ab-start;
+    callback ab-listen(bool);
+    callback ab-end;
     callback select-band(int);
     // Ukuran area grafik (piksel logis) berubah: kurva dihitung ulang.
     callback plot-resized(float, float);
@@ -328,14 +369,29 @@ component EqualizerPage inherits VerticalLayout {
         spacing: 16px;
         PageHeader {
             title: "Equalizer";
-            subtitle: "Preset " + root.preset-name + (root.eq-edited ? " (edited)." : ".");
+            subtitle: "Preset " + root.preset-name + (root.eq-edited ? " (edited)." : ".")
+                + (root.ab-active ? (root.ab-listening-b ? " Comparing: you hear B." : " Comparing: you hear A.") : "");
         }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            Button {
+            if !root.ab-active: Button {
                 text: "Compare A/B";
-                enabled: false;
+                clicked => { root.ab-start(); }
+            }
+            if root.ab-active: Button {
+                text: "A";
+                primary: !root.ab-listening-b;
+                clicked => { root.ab-listen(false); }
+            }
+            if root.ab-active: Button {
+                text: "B";
+                primary: root.ab-listening-b;
+                clicked => { root.ab-listen(true); }
+            }
+            if root.ab-active: Button {
+                text: "Done";
+                clicked => { root.ab-end(); }
             }
             Button {
                 text: "Reset";
@@ -460,31 +516,78 @@ component EqualizerPage inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 12px;
-        height: 96px;
+        // Kartu terpilih memuat tombol tipe dan Q.
+        height: root.selected-band >= 0 ? 140px : 96px;
         opacity: root.effects-on ? 1 : 0.45;
         // Preset tanpa band (Flat): `for` kosong membuat lebar maksimum baris 0,
         // yang merambat ke jendela dan mengecilkannya. Pengisi ini mencegahnya.
         if root.cards.length == 0: Rectangle { horizontal-stretch: 1; }
         for c in root.cards: Rectangle {
+            property <bool> sel: c.band >= 0 && c.band == root.selected-band;
             horizontal-stretch: 1;
             border-radius: 10px;
             background: Theme.surface;
             border-width: 1px;
-            border-color: c.band >= 0 && c.band == root.selected-band ? Theme.accent : Theme.border;
+            border-color: sel ? Theme.accent : Theme.border;
             accessible-role: button;
             accessible-label: c.title + ", " + c.kind + ", " + c.freq + ", " + c.detail;
             accessible-action-default => { if c.band >= 0 { root.select-band(c.band); } }
-            VerticalLayout {
-                padding: 12px;
-                spacing: 4px;
-                Text { text: c.title; font-size: 12px; color: Theme.muted; }
-                Text { text: c.kind; font-size: 14px; font-weight: 600; color: Theme.text; }
-                Text { text: c.freq; font-size: 13px; color: Theme.text-soft; }
-                Text { text: c.detail; font-size: 13px; color: Theme.text-soft; }
-            }
+            // Di bawah tombol kartu: klik di luar tombol memilih band.
             TouchArea {
                 clicked => {
                     if c.band >= 0 { root.select-band(c.band); }
+                }
+            }
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                alignment: start;
+                Text { text: c.title; font-size: 12px; color: Theme.muted; }
+                if !sel: Text { text: c.kind; font-size: 14px; font-weight: 600; color: Theme.text; }
+                if sel: HorizontalLayout {
+                    spacing: 6px;
+                    MiniButton {
+                        text: "<";
+                        label: "Previous band type";
+                        clicked => { root.band-kind(c.band, -1); }
+                    }
+                    Text {
+                        text: c.kind;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    MiniButton {
+                        text: ">";
+                        label: "Next band type";
+                        clicked => { root.band-kind(c.band, 1); }
+                    }
+                }
+                Text { text: c.freq; font-size: 13px; color: Theme.text-soft; }
+                Text { text: sel ? c.gain : c.detail; font-size: 13px; color: Theme.text-soft; }
+                if sel: HorizontalLayout {
+                    spacing: 6px;
+                    MiniButton {
+                        text: "-";
+                        label: "Lower Q (wider)";
+                        clicked => { root.band-q(c.band, -1); }
+                    }
+                    Text {
+                        text: c.q;
+                        font-size: 13px;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    MiniButton {
+                        text: "+";
+                        label: "Higher Q (narrower)";
+                        clicked => { root.band-q(c.band, 1); }
+                    }
                 }
             }
         }
@@ -797,6 +900,12 @@ export component AppWindow inherits Window {
     in property <string> tooltip-title;
     in property <string> tooltip-detail;
     in property <bool> eq-edited;
+    in property <bool> ab-active;
+    in property <bool> ab-listening-b;
+    // Galat simpan preset baru (kosong bila tidak ada).
+    in-out property <string> preset-error;
+    // Kolom nama preset baru sedang terbuka.
+    in-out property <bool> naming: false;
     // Noise dan Gate
     in-out property <float> gate-db;
     in-out property <float> ns-percent;
@@ -825,6 +934,13 @@ export component AppWindow inherits Window {
     callback drag-end;
     callback reset-eq;
     callback recheck;
+    callback band-kind(int, int);
+    callback band-q(int, int);
+    // Simpan setelan saat ini sebagai preset pengguna; `true` bila berhasil.
+    callback save-preset(string) -> bool;
+    callback ab-start;
+    callback ab-listen(bool);
+    callback ab-end;
 
     VerticalLayout {
         HorizontalLayout {
@@ -891,9 +1007,19 @@ export component AppWindow inherits Window {
                                     accessible-action-default => { root.select-preset(i); }
                                     Text {
                                         x: 12px;
+                                        width: parent.width - 24px;
                                         height: parent.height;
                                         text: p.name;
                                         color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if p.user: Text {
+                                        x: parent.width - self.width - 10px;
+                                        height: parent.height;
+                                        text: "yours";
+                                        font-size: 11px;
+                                        color: Theme.muted;
                                         vertical-alignment: center;
                                     }
                                     ta := TouchArea {
@@ -902,7 +1028,48 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        Button { text: "New preset"; enabled: false; }
+                        if !root.naming: Button {
+                            text: "New preset";
+                            clicked => {
+                                root.preset-error = "";
+                                root.naming = true;
+                            }
+                        }
+                        if root.naming: VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "Save current settings as"; font-size: 12px; color: Theme.muted; }
+                            name-edit := LineEdit {
+                                text: root.preset-name;
+                                placeholder-text: "Preset name";
+                                accessible-label: "New preset name";
+                                init => { self.focus(); self.select-all(); }
+                                accepted(t) => {
+                                    if root.save-preset(t) { root.naming = false; }
+                                }
+                            }
+                            if root.preset-error != "": Text {
+                                text: root.preset-error;
+                                font-size: 12px;
+                                color: Theme.bad;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button {
+                                    text: "Save";
+                                    primary: true;
+                                    horizontal-stretch: 1;
+                                    clicked => {
+                                        if root.save-preset(name-edit.text) { root.naming = false; }
+                                    }
+                                }
+                                Button {
+                                    text: "Cancel";
+                                    horizontal-stretch: 1;
+                                    clicked => { root.naming = false; }
+                                }
+                            }
+                        }
                     }
                     if root.page == 1: VerticalLayout {
                         vertical-stretch: 1;
@@ -965,6 +1132,13 @@ export component AppWindow inherits Window {
                         tooltip-title: root.tooltip-title;
                         tooltip-detail: root.tooltip-detail;
                         eq-edited: root.eq-edited;
+                        ab-active: root.ab-active;
+                        ab-listening-b: root.ab-listening-b;
+                        band-kind(b, s) => { root.band-kind(b, s); }
+                        band-q(b, s) => { root.band-q(b, s); }
+                        ab-start => { root.ab-start(); }
+                        ab-listen(b) => { root.ab-listen(b); }
+                        ab-end => { root.ab-end(); }
                         toggle-effects => { root.toggle-effects(); }
                         select-band(b) => { root.select-band(b); }
                         plot-resized(w, h) => { root.plot-resized(w, h); }

@@ -151,7 +151,7 @@ var
   Dll: String;
 begin
   if RenamedDll = '' then Exit;
-  Dll := ExpandConstant('{app}') + DllName;
+  Dll := AddBackslash(ExpandConstant('{app}')) + DllName;
   if FileExists(Dll) or not FileExists(RenamedDll) then Exit;
   if RenameFile(RenamedDll, Dll) then Log('DLL lama dikembalikan: ' + Dll)
   else Log('DLL lama tidak bisa dikembalikan: ' + RenamedDll);

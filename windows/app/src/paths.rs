@@ -52,6 +52,20 @@ pub fn system_paths() -> Option<Paths> {
     Some(paths_from(&pd, &pf))
 }
 
+/// Subfolder preset pengguna di `LocalAppData\MicStudio` (D54).
+pub const USER_PRESETS_DIR_NAME: &str = "presets";
+
+/// Folder preset pengguna: `LocalAppData\MicStudio\presets` milik akun yang
+/// sedang login (BELUM DIUJI DI WINDOWS). Bukan `ProgramData`: preset pengguna
+/// tidak pernah dibaca APO (yang dibaca hanya `userctive.json`), jadi cukup
+/// di profil pengguna, tanpa hak admin, dan tidak dihapus pelepas.
+#[cfg(windows)]
+pub fn user_presets_dir() -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
+    let base = crate::win::known_folder(&FOLDERID_LocalAppData)?;
+    Some(base.join(APP_DIR_NAME).join(USER_PRESETS_DIR_NAME))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
