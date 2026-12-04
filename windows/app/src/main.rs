@@ -36,8 +36,7 @@ enum Command {
 }
 
 const RESTART_AUDIO: &str = "--restart-audio";
-const INSTALL_USAGE: &str =
-    "pemakaian: --install [--endpoint ID] [--user-sid SID] [--restart-audio]";
+const INSTALL_USAGE: &str = "usage: --install [--endpoint ID] [--user-sid SID] [--restart-audio]";
 
 /// Nilai opsi: tidak kosong, bukan opsi lain, dan dibatasi panjangnya.
 fn option_value(v: Option<&str>, max: usize) -> Option<String> {
@@ -78,7 +77,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             let restart_audio = match it.next() {
                 None => false,
                 Some(RESTART_AUDIO) => true,
-                Some(_) => return Err("pemakaian: --uninstall [--restart-audio]".into()),
+                Some(_) => return Err("usage: --uninstall [--restart-audio]".into()),
             };
             Command::Uninstall { restart_audio }
         }
@@ -86,27 +85,28 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         Some("--repair") => Command::Repair,
         Some("--status") => Command::Status,
         Some(micstudio_app::autostart::AUTOSTART_FLAG) => Command::Autostart,
-        Some(other) => return Err(format!("perintah tidak dikenal: {other}")),
+        Some(other) => return Err(format!("unknown command: {other}")),
     };
     if it.next().is_some() {
-        return Err("argumen berlebih".into());
+        return Err("too many arguments".into());
     }
     Ok(cmd)
 }
 
-const HELP: &str = "Mic Studio (kerangka; BELUM DIUJI DI WINDOWS)
+const HELP: &str = "MicStudio
   --install [--endpoint ID] [--user-sid SID] [--restart-audio]
-                              pasang APO pada mic HyperX Cloud III (mode bypass)
-  --user-sid SID              akun yang boleh mengubah setelan tanpa admin
-                              (bawaan: akun yang menjalankan pemasang)
+                              install the APO on one mic (bypass mode); without
+                              --endpoint: the Windows default mic
+  --user-sid SID              account allowed to change settings without admin
+                              (default: the account running the installer)
   --uninstall [--restart-audio]
-                              lepas APO dan pulihkan registry dari cadangan pre-install
-  --restart-audio             sesudahnya restart layanan audio Windows agar
-                              perubahan langsung berlaku (suara semua aplikasi
-                              terputus beberapa detik)
-  --restore-last-good         pulihkan titik terakhir baik
-  --repair                    aktifkan kembali APO setelah dinonaktifkan otomatis
-  --status                    tampilkan status";
+                              remove the APO and restore the registry from the pre-install backup
+  --restart-audio             afterwards, restart the Windows audio service so
+                              changes apply right away (audio in every app
+                              drops for a few seconds)
+  --restore-last-good         restore the last good point
+  --repair                    re-enable the APO after it was turned off automatically
+  --status                    show status";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -143,7 +143,7 @@ fn run(cmd: Command) -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("gagal: {e}");
+            eprintln!("failed: {e}");
             ExitCode::FAILURE
         }
     }
@@ -151,7 +151,7 @@ fn run(cmd: Command) -> ExitCode {
 
 #[cfg(not(windows))]
 fn run(cmd: Command) -> ExitCode {
-    eprintln!("{cmd:?}: hanya tersedia di Windows. Di Linux gunakan dsp-cli dan harness-stub.");
+    eprintln!("{cmd:?}: only available on Windows. On Linux use dsp-cli and harness-stub.");
     ExitCode::FAILURE
 }
 

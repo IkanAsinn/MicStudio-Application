@@ -20,8 +20,8 @@ Sesi sebelumnya berjalan di cloud; uji Windows dijalankan pemilik repo di VM. Se
 3. ~~Lapisan 2 nomor 5 (penanda inisialisasi)~~ **Lolos** 2026-12-01 (`docs/research/fase4/micstudio-apo-vm.md`): 3 crash lalu bypass tanpa crash, 5 stream bersamaan tidak menonaktifkan, `--repair` memulihkan; restart dengan mic terbuka dihitung crash (DECISIONS P8). Cara uji (D41): Paket debug: `cargo build -p micstudio-apo -p micstudio-app`, `cargo build --release -p micstudio-app --example mic_hold`, `cmake -S windows/apo/shim -B build/shim-debug -A x64 -DRUST_PROFILE=debug` lalu `cmake --build build/shim-debug --config Release`; salin `target\debug\MicStudio.exe`, `MicStudioApo-debug.dll`, dan `mic_hold.exe` ke satu folder. Urutan uji (headset di VM, dari Clean): `--install --restart-audio`; 5 `mic_hold` bersamaan (penanda tidak boleh menonaktifkan); buat `guard\debug-crash-on-open` lalu buka mic berulang (harapan: 3 crash audiodg, lalu bypass tanpa crash, `--status` "dinonaktifkan otomatis: true"); hapus pemicu, `--repair`, buka mic (efek aktif lagi); D30: `mic_hold` terbuka saat Windows direstart, lalu baca `apo-guard.json` sebelum mic dibuka lagi (`pending` 1 = restart dihitung crash); `--uninstall --restart-audio`.
 4. ~~Empat uji singkat dengan headset~~ **Selesai** 2026-12-01 (`docs/research/fase4/micstudio-apo-vm.md`): saklar efek di audiodg lolos; CPU di VM efek mati 3,12% dan rantai penuh Hemat 3,23% satu core (pembanding tanpa APO belum valid); cabut-colok USB lolos; `--restart-audio` dengan dependen aktif lolos. Untuk uji berikutnya: izinkan mic untuk `mic_hold.exe` di VM (`ConsentStore\microphone\NonPackaged\C:#Users#Public#ms#mic_hold.exe` = `Allow`), atau semua tangkapan sunyi.
 5. Lapisan 2 nomor 4 (soak 8 jam) terakhir; pantau juga aliran Cloud III yang macet tanpa error (terjadi beberapa kali di VM, juga tanpa APO) dan mic diam setelah pemasangan.
-6. Lapisan 1 (harness Windows di CI) dan pekerjaan di bagian "Yang juga masih harus dikerjakan".
-7. UI (D43, Slint): pratinjau `MicStudioUi.exe` sudah jalan di host (`cargo run -p micstudio-ui`, aman, tidak menulis apa pun). Jalur tulis folder pengguna D42 selesai dan terbukti di VM (2026-12-01: pengguna tanpa admin menulis `user\active.json`, APO menerapkannya, hardlink/symlink diabaikan; `docs/research/fase4/micstudio-apo-vm.md`). Jendela kini membaca dan menulis berkas itu (D44), terbukti di VM: akun tanpa admin mengubah suara lewat jendela, dan akun yang ditolak tidak bisa menulis. Berikutnya: tray, data Cadangan/Status, meter, gain mic, dan deteksi izin mic per aplikasi.
+6. Lapisan 1: harness selesai (D50), tinggal jalan pertama di CI. Lalu pekerjaan di bagian "Yang juga masih harus dikerjakan".
+7. UI (D43, Slint): pratinjau `MicStudioUi.exe` sudah jalan di host (`cargo run -p micstudio-ui`, aman, tidak menulis apa pun). Jalur tulis folder pengguna D42 selesai dan terbukti di VM (2026-12-01: pengguna tanpa admin menulis `user\active.json`, APO menerapkannya, hardlink/symlink diabaikan; `docs/research/fase4/micstudio-apo-vm.md`). Jendela kini membaca dan menulis berkas itu (D44), terbukti di VM: akun tanpa admin mengubah suara lewat jendela, dan akun yang ditolak tidak bisa menulis. Tray dan layar Status/Cadangan (D46) terbukti di VM 2026-12-03, termasuk langkah (a)–(g) dan revert D44. Temuan: `last-good` belum pernah dibuat aplikasi. Berikutnya: meter, gain mic, dan deteksi izin mic per aplikasi.
 
 ## 0. Persiapan (laptop, tanpa menyentuh audio)
 
@@ -61,15 +61,15 @@ Hasil sejauh ini ada di `docs/research/fase4/equalizer-apo-vm.md`. VM: VMware Wo
 
 ## 2. Lapisan 1: harness di Windows
 
-1. Tulis aplikasi uji yang memuat `MicStudioApo.dll` langsung (tanpa registrasi), memanggil `DllGetClassObject`, lalu menjalankan siklus `Initialize/IsInputFormatSupported/LockForProcess/APOProcess/UnlockForProcess` untuk semua format dan ukuran buffer, ribuan kali, termasuk konfigurasi rusak. Skenario di `crates/harness-stub` menjadi acuan.
-2. Tambahkan ke CI `windows-latest`. Gerbang: "Harness lolos di runner Windows untuk semua format dan siklus".
+1. ~~Tulis aplikasi uji yang memuat `MicStudioApo.dll` langsung~~ **Selesai** 2026-12-03 (D50): `windows/apo/harness/apo_harness.cpp`, dibangun bersama DLL (`cmake --build build/shim --config Release` menghasilkan `MicStudioApoHarness.exe`). Mode salin aman dijalankan di mana saja (tidak menulis berkas); mode aktif (`--active`) hanya di runner CI atau VM tanpa pemasangan. Lolos di host dan VM.
+2. Ditambahkan ke CI `windows-latest` (langkah "Harness L1"); belum pernah berjalan di sana. Gerbang: "Harness lolos di runner Windows untuk semua format dan siklus".
 
 ## 3. Lapisan 2: terisolasi (VM/VHDX dengan snapshot)
 
 1. Ekspor dulu key `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture` (cadangan manual).
 2. `MicStudio.exe --uninstall` pada sistem bersih (harus no-op), lalu `--install`, `--status`, `--uninstall`. Bandingkan ekspor registry sebelum dan sesudah: **harus identik**. Gerbang: "Installer dan uninstaller lolos uji registry sebelum-sesudah". **Lolos di VM** (2026-11-30, langkah 7 Fase 4).
 3. Uji gagal di tengah (cabut hak admin, DLL hilang): pastikan rollback.
-4. Soak 8 jam dengan rekaman berjalan, cabut-colok USB berulang, sleep/resume, cold boot. Pantau Event Viewer (Application, faulting application `audiodg.exe`).
+4. Soak 8 jam dengan rekaman berjalan, cabut-colok USB berulang, sleep/resume, cold boot. Sleep/resume (S1) dan cold boot **lolos di VM** 2026-12-03 (`docs/research/fase4/micstudio-apo-vm.md`); di laptop perlu diulang dengan S3/Modern Standby yang sungguhan. Pantau Event Viewer (Application, faulting application `audiodg.exe`).
 5. Uji penanda inisialisasi: paksa crash `audiodg.exe` (build debug dengan panic sengaja) 3 kali, pastikan APO bypass, lalu `--repair`. Uji juga kebalikannya: 4 aplikasi atau lebih membuka mic bersamaan, lalu tutup; APO **tidak** boleh bypass. Catat juga apakah shutdown/restart Windows saat mic sedang dipakai (mis. Discord terbuka) dihitung sebagai crash; bila ya, tiga kali restart seperti itu mematikan efek (D30).
 6. Uji pemulihan dari cadangan: `--restore-last-good`.
 
@@ -98,8 +98,8 @@ Ikuti "Risiko dan pemulihan" di `docs/PLAN.md`: saklar Efek Mati, `Restart-Servi
 
 ## Yang juga masih harus dikerjakan
 
-- UI tray dan jendela EQ (setelah keputusan kerangka UI).
+- ~~UI tray dan jendela EQ~~ Ditulis 2026-12-02 (D43, D46); uji di VM menyusul (nomor 7 di atas).
 - Reload konfigurasi di APO tanpa restart stream (IPC aman); sekarang APO membaca `active.json` hanya saat `LockForProcess`.
 - Terapkan ulang gain setelah resume dari sleep (notifikasi perangkat sudah ada, resume belum).
-- Fork `nnnoiseless` agar tidak ada alokasi di frame pertama (DECISIONS D8).
+- ~~Fork `nnnoiseless` agar tidak ada alokasi di frame pertama (DECISIONS D8).~~ Selesai 2026-12-02 (`third_party/nnnoiseless`).
 - Rekaman asli mic Cloud III untuk tuning preset (Fase 1).

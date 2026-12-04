@@ -86,13 +86,13 @@ pub fn create_suppressor(profile: NsProfile, sample_rate: u32) -> Option<Box<dyn
 pub mod rnnoise {
     //! RNNoise lewat crate `nnnoiseless` (Rust murni).
     //!
-    //! Catatan keamanan: `nnnoiseless` 0.5 memakai `easyfft`, yang menyimpan
-    //! rencana FFT di thread-local dan membuatnya (dengan alokasi) pada
-    //! pemanggilan pertama di setiap thread. Jadi frame pertama pada thread
-    //! audio baru mengalokasikan memori sekali; frame berikutnya bebas
-    //! alokasi (lihat tes `no_alloc`). Gagal alokasi di sana berarti abort
-    //! proses (bukan panic), yang tidak tertangkap `catch_unwind`. Tercatat
-    //! di DECISIONS.md (D8) sebagai risiko yang wajib ditutup sebelum Fase 5.
+    //! Catatan keamanan: memakai salinan `third_party/nnnoiseless` (D8).
+    //! `nnnoiseless` 0.5 asli memakai `easyfft`, yang membuat rencana FFT
+    //! thread-local (dengan alokasi) pada frame pertama di setiap thread;
+    //! di `audiodg.exe` gagal alokasi berarti abort. Salinan ini membuat
+    //! rencana dan buffer FFT saat `RnnoiseSuppressor::new`, sehingga semua
+    //! frame bebas alokasi, juga di thread baru (tes `no_alloc`). Keluaran
+    //! sama dengan crate asli (tes `rnnoise_vendored`).
 
     use super::NoiseSuppressor;
     use nnnoiseless::DenoiseState;

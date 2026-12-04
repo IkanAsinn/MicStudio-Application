@@ -24,7 +24,7 @@ pub enum Issue {
     /// Nilai EFX atau mode EFX hilang/berubah, mis. setelah update driver,
     /// atau dihapus pengguna biasa (FxProperties bisa ditulis tanpa admin).
     RegistrationMissing(String),
-    /// CLSID Mic Studio ada di endpoint lain (capture atau render). APO
+    /// CLSID MicStudio ada di endpoint lain (capture atau render). APO
     /// menolak dimuat di sana; bersihkan dengan `--uninstall` lalu `--install`.
     RegisteredOnOtherEndpoint(String),
     ComServerMissing,
@@ -33,8 +33,36 @@ pub enum Issue {
     /// Folder penanda (`guard`) tidak ada: APO tidak bisa menulis penanda
     /// dan selalu bypass. Perbaiki dengan `--install`.
     GuardDirMissing,
+    /// Format mic (rate, kanal) tidak bisa diproses APO: audio lewat tanpa
+    /// efek (D49).
+    FormatUnsupported {
+        rate: u32,
+        channels: u32,
+    },
     /// `active.json` tidak ada atau rusak: APO berjalan bypass.
     ActiveConfigInvalid(String),
+}
+
+/// Nama mic tempat APO terpasang, untuk ditampilkan UI: endpoint di
+/// `install.json` dicocokkan dengan endpoint capture yang aktif. `None` bila
+/// belum terpasang, catatan rusak, atau endpoint itu tidak aktif.
+pub fn installed_device_name<P: Platform>(
+    platform: &P,
+    paths: &Paths,
+) -> io::Result<Option<String>> {
+    let state = match preset::fsio::read_limited(&paths.data_dir.join(INSTALL_STATE_FILE), 4096) {
+        Ok(b) => match InstallState::parse(&b) {
+            Some(s) => s,
+            None => return Ok(None),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(platform
+        .capture_endpoints()?
+        .into_iter()
+        .find(|e| e.id == state.endpoint_id)
+        .map(|e| e.friendly_name))
 }
 
 pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>> {
@@ -58,6 +86,11 @@ pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>>
             && our_slots(&fx).len() == 1;
         if !ok {
             issues.push(Issue::RegistrationMissing(state.endpoint_id.clone()));
+        }
+        if let Some((rate, channels)) = platform.capture_format(&state.endpoint_id)? {
+            if micstudio_apo::ffi::msapo_format_supported(rate, channels) != 1 {
+                issues.push(Issue::FormatUnsupported { rate, channels });
+            }
         }
     } else {
         issues.push(Issue::EndpointAbsent(state.endpoint_id.clone()));
@@ -109,6 +142,7 @@ mod tests {
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         let mut p = FakePlatform::new(&[("ep1", "HyperX Cloud III")]);
         assert_eq!(check(&p, &paths).unwrap(), vec![Issue::NotInstalled]);
+        assert_eq!(installed_device_name(&p, &paths).unwrap(), None);
 
         let store = BackupStore::new(DirStorage::open(&paths.backup_dir).unwrap(), "0.1.0");
         let mut state = FolderState::new(&paths.data_dir).unwrap();
@@ -125,6 +159,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(check(&p, &paths).unwrap(), Vec::<Issue>::new());
+        assert_eq!(
+            installed_device_name(&p, &paths).unwrap().as_deref(),
+            Some("HyperX Cloud III")
+        );
+
+        // Stereo 44,1 kHz diproses (D49); rate di luar daftar tidak.
+        p.formats.insert("ep1".into(), (44_100, 2));
+        assert_eq!(check(&p, &paths).unwrap(), Vec::<Issue>::new());
+        p.formats.insert("ep1".into(), (47_000, 2));
+        assert_eq!(
+            check(&p, &paths).unwrap(),
+            vec![Issue::FormatUnsupported {
+                rate: 47_000,
+                channels: 2
+            }]
+        );
+        p.formats.clear();
 
         // CLSID kita ditulis pengguna biasa ke endpoint lain.
         p.others.push("render1".into());
@@ -154,6 +205,7 @@ mod tests {
         assert!(check(&p, &paths)
             .unwrap()
             .contains(&Issue::EndpointAbsent("ep1".into())));
+        assert_eq!(installed_device_name(&p, &paths).unwrap(), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

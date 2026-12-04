@@ -116,7 +116,9 @@ pub fn formats_and_buffers() -> Vec<Outcome> {
                     }
                     let sig = test_signal(rate as usize / 2, ch, rate + block as u32);
                     let (out, bad) = stream(h, &sig, ch, block, in_place);
-                    let ok = bad == 0 && all_finite_bounded(&out, 1.0) && (ch == 1 || out == sig);
+                    // Multikanal (D49): kanal digabung, hasil mono disalin ke semua kanal.
+                    let same = out.chunks(ch).all(|f| f.iter().all(|&v| v == f[0]));
+                    let ok = bad == 0 && all_finite_bounded(&out, 1.0) && same;
                     r.push(outcome(name, ok, format!("kode buruk={bad}")));
                     // SAFETY: h dari msapo_create.
                     unsafe { msapo_close(h, 1) };

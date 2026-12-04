@@ -10,6 +10,7 @@ members = [
     "windows/apo",
     "windows/app",
     "windows/ui",
+    "third_party/nnnoiseless",
 ]
 
 [workspace.package]
@@ -26,7 +27,8 @@ preset = { path = "crates/preset" }
 backup = { path = "crates/backup" }
 micstudio-apo = { path = "windows/apo" }
 micstudio-app = { path = "windows/app" }
-nnnoiseless = { version = "0.5.2", default-features = false }
+# Salinan dengan rencana FFT dibuat saat init (D8); lihat third_party/nnnoiseless/README.md.
+nnnoiseless = { path = "third_party/nnnoiseless" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"

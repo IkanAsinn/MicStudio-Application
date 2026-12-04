@@ -1,7 +1,7 @@
-// Jendela Mic Studio, mengikuti docs/mockup/*.dc.html (D43).
+// Jendela MicStudio, mengikuti docs/mockup/*.dc.html (D43).
 // Setelan ditulis ke user\active.json oleh src/app.rs (D42); file ini hanya tampilan.
 
-import { Slider, ScrollView, AboutSlint } from "std-widgets.slint";
+import { Slider, ScrollView, AboutSlint, LineEdit } from "std-widgets.slint";
 
 export global Theme {
     out property <color> bg: #17181b;
@@ -23,12 +23,15 @@ export global Theme {
     out property <color> warn-text: #f0c46a;
     out property <color> warn-bg: #2a2518;
     out property <color> warn-border: #5a4a22;
+    out property <color> bad: #e5736b;
     out property <length> radius: 10px;
 }
 
 export struct PresetItem {
     id: string,
     name: string,
+    // Preset pengguna (D54), ditampilkan setelah preset bawaan.
+    user: bool,
 }
 
 export struct BandCardData {
@@ -36,6 +39,9 @@ export struct BandCardData {
     kind: string,
     freq: string,
     detail: string,
+    // Gain saja (kosong untuk high-pass/low-pass) dan Q saja, untuk kartu terpilih.
+    gain: string,
+    q: string,
     // Indeks band EQ, -1 untuk high-pass rantai.
     band: int,
 }
@@ -50,6 +56,14 @@ export struct NodeData {
 export struct TickData {
     x: float,
     label: string,
+}
+
+// Baris layar Status/Cadangan (src/screens.rs). tone: 0 baik, 1 peringatan,
+// 2 masalah, 3 netral.
+export struct RowData {
+    title: string,
+    note: string,
+    tone: int,
 }
 
 // Titik status 8px. Lebarnya tetap, tingginya mengikuti baris, dan
@@ -96,6 +110,33 @@ component Button inherits Rectangle {
     }
 }
 
+// Tombol kecil di kartu band (ganti tipe, ubah Q).
+component MiniButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    callback clicked;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    background: touch.has-hover ? Theme.selected : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
 // Saklar Efek Aktif/Mati: ikon power teal saat aktif, abu-abu saat mati.
 // Ikon dan teks sama-sama ditengahkan pada tinggi tombol.
 component PowerToggle inherits Rectangle {
@@ -109,7 +150,7 @@ component PowerToggle inherits Rectangle {
     background: touch.has-hover ? Theme.selected : transparent;
     accessible-role: switch;
     accessible-checked: on;
-    accessible-label: on ? "Efek aktif" : "Efek mati";
+    accessible-label: on ? "Effects on" : "Effects off";
     accessible-action-default => { root.toggled(); }
     row := HorizontalLayout {
         padding-left: 10px;
@@ -129,7 +170,7 @@ component PowerToggle inherits Rectangle {
             }
         }
         Text {
-            text: root.on ? "Efek aktif" : "Efek mati";
+            text: root.on ? "Effects on" : "Effects off";
             color: root.on ? Theme.text : Theme.text-soft;
             font-size: 14px;
             font-weight: 600;
@@ -204,7 +245,7 @@ component EffectsOffBanner inherits Rectangle {
             tone: Theme.warn;
         }
         Text {
-            text: "Efek mati. Suara asli dikirim ke Discord dan Teams. Pengaturan di bawah tetap bisa diubah dan aktif lagi saat efek dinyalakan.";
+            text: "Effects are off. Your unprocessed voice goes to Discord and Teams. You can still change the settings below; they apply when effects are turned back on.";
             color: Theme.warn-text;
             font-size: 13px;
             wrap: word-wrap;
@@ -303,27 +344,59 @@ component EqualizerPage inherits VerticalLayout {
     in-out property <int> selected-band: -1;
     in property <string> tooltip-title;
     in property <string> tooltip-detail;
+    // EQ berbeda dari preset bawaan asalnya (titik sudah digeser).
+    in property <bool> eq-edited;
+    // Bandingkan A/B berjalan, dan slot yang sedang didengar.
+    in property <bool> ab-active;
+    in property <bool> ab-listening-b;
     callback toggle-effects;
+    // Kartu band terpilih: ganti tipe (langkah -1/+1) dan Q (-1/+1).
+    callback band-kind(int, int);
+    callback band-q(int, int);
+    callback ab-start;
+    callback ab-listen(bool);
+    callback ab-end;
     callback select-band(int);
     // Ukuran area grafik (piksel logis) berubah: kurva dihitung ulang.
     callback plot-resized(float, float);
+    // Geser titik EQ: posisi penunjuk sebagai pecahan lebar dan tinggi grafik.
+    callback drag-start(float, float);
+    callback drag-move(float, float);
+    callback drag-end;
+    callback reset-eq;
     spacing: 16px;
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
             title: "Equalizer";
-            subtitle: "Preset " + root.preset-name + ".";
+            subtitle: "Preset " + root.preset-name + (root.eq-edited ? " (edited)." : ".")
+                + (root.ab-active ? (root.ab-listening-b ? " Comparing: you hear B." : " Comparing: you hear A.") : "");
         }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            Button {
-                text: "Bandingkan A/B";
-                enabled: false;
+            if !root.ab-active: Button {
+                text: "Compare A/B";
+                clicked => { root.ab-start(); }
+            }
+            if root.ab-active: Button {
+                text: "A";
+                primary: !root.ab-listening-b;
+                clicked => { root.ab-listen(false); }
+            }
+            if root.ab-active: Button {
+                text: "B";
+                primary: root.ab-listening-b;
+                clicked => { root.ab-listen(true); }
+            }
+            if root.ab-active: Button {
+                text: "Done";
+                clicked => { root.ab-end(); }
             }
             Button {
                 text: "Reset";
-                enabled: false;
+                enabled: root.eq-edited;
+                clicked => { root.reset-eq(); }
             }
             PowerToggle {
                 on: root.effects-on;
@@ -364,7 +437,7 @@ component EqualizerPage inherits VerticalLayout {
                 stroke-width: 2.5px;
                 fill: transparent;
                 accessible-role: image;
-                accessible-label: "Kurva EQ preset " + root.preset-name;
+                accessible-label: "EQ curve for preset " + root.preset-name;
             }
             for n in root.nodes: Rectangle {
                 property <bool> sel: n.band == root.selected-band;
@@ -376,13 +449,24 @@ component EqualizerPage inherits VerticalLayout {
                 background: sel ? #4cc2b040 : Theme.bg;
                 border-width: sel ? 2.5px : 2px;
                 border-color: Theme.accent;
-                // Area klik lebih besar dari lingkarannya (28 px).
-                TouchArea {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 28px;
-                    height: 28px;
-                    clicked => { root.select-band(n.band); }
+            }
+            // Satu area sentuh untuk seluruh grafik (tidak ikut dibuat ulang saat
+            // titik bergerak): menekan dekat titik memilih band, menyeret mengubah
+            // frekuensi (mendatar) dan gain (tegak). Kartu band tetap tombol
+            // aksesibel untuk memilih band.
+            drag := TouchArea {
+                mouse-cursor: self.pressed && root.selected-band >= 0 ? MouseCursor.grabbing : MouseCursor.default;
+                pointer-event(e) => {
+                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                        root.drag-start(self.mouse-x / self.width, self.mouse-y / self.height);
+                    } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                        root.drag-end();
+                    }
+                }
+                moved => {
+                    if self.pressed {
+                        root.drag-move(self.mouse-x / self.width, self.mouse-y / self.height);
+                    }
                 }
             }
             for n in root.nodes: Rectangle {
@@ -432,28 +516,78 @@ component EqualizerPage inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 12px;
-        height: 96px;
+        // Kartu terpilih memuat tombol tipe dan Q.
+        height: root.selected-band >= 0 ? 140px : 96px;
         opacity: root.effects-on ? 1 : 0.45;
+        // Preset tanpa band (Flat): `for` kosong membuat lebar maksimum baris 0,
+        // yang merambat ke jendela dan mengecilkannya. Pengisi ini mencegahnya.
+        if root.cards.length == 0: Rectangle { horizontal-stretch: 1; }
         for c in root.cards: Rectangle {
+            property <bool> sel: c.band >= 0 && c.band == root.selected-band;
             horizontal-stretch: 1;
             border-radius: 10px;
             background: Theme.surface;
             border-width: 1px;
-            border-color: c.band >= 0 && c.band == root.selected-band ? Theme.accent : Theme.border;
+            border-color: sel ? Theme.accent : Theme.border;
             accessible-role: button;
             accessible-label: c.title + ", " + c.kind + ", " + c.freq + ", " + c.detail;
             accessible-action-default => { if c.band >= 0 { root.select-band(c.band); } }
-            VerticalLayout {
-                padding: 12px;
-                spacing: 4px;
-                Text { text: c.title; font-size: 12px; color: Theme.muted; }
-                Text { text: c.kind; font-size: 14px; font-weight: 600; color: Theme.text; }
-                Text { text: c.freq; font-size: 13px; color: Theme.text-soft; }
-                Text { text: c.detail; font-size: 13px; color: Theme.text-soft; }
-            }
+            // Di bawah tombol kartu: klik di luar tombol memilih band.
             TouchArea {
                 clicked => {
                     if c.band >= 0 { root.select-band(c.band); }
+                }
+            }
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                alignment: start;
+                Text { text: c.title; font-size: 12px; color: Theme.muted; }
+                if !sel: Text { text: c.kind; font-size: 14px; font-weight: 600; color: Theme.text; }
+                if sel: HorizontalLayout {
+                    spacing: 6px;
+                    MiniButton {
+                        text: "<";
+                        label: "Previous band type";
+                        clicked => { root.band-kind(c.band, -1); }
+                    }
+                    Text {
+                        text: c.kind;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    MiniButton {
+                        text: ">";
+                        label: "Next band type";
+                        clicked => { root.band-kind(c.band, 1); }
+                    }
+                }
+                Text { text: c.freq; font-size: 13px; color: Theme.text-soft; }
+                Text { text: sel ? c.gain : c.detail; font-size: 13px; color: Theme.text-soft; }
+                if sel: HorizontalLayout {
+                    spacing: 6px;
+                    MiniButton {
+                        text: "-";
+                        label: "Lower Q (wider)";
+                        clicked => { root.band-q(c.band, -1); }
+                    }
+                    Text {
+                        text: c.q;
+                        font-size: 13px;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    MiniButton {
+                        text: "+";
+                        label: "Higher Q (narrower)";
+                        clicked => { root.band-q(c.band, 1); }
+                    }
                 }
             }
         }
@@ -476,8 +610,8 @@ component DynamicsPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
-            title: "Noise dan Gate";
-            subtitle: "Atur sensitivitas mic dan seberapa kuat noise dibuang.";
+            title: "Noise and Gate";
+            subtitle: "Set mic sensitivity and how strongly noise is removed.";
         }
         HorizontalLayout {
             alignment: end;
@@ -495,18 +629,18 @@ component DynamicsPage inherits VerticalLayout {
             spacing: 12px;
             alignment: start;
             ControlCard {
-                label: "Gain mic";
-                value-text: "Belum tersambung";
-                hint: "Gain hardware dari Windows. Tetap aktif walau efek mati. Disambungkan bersama jalur tulis setelan.";
+                label: "Mic gain";
+                value-text: "Not connected yet";
+                hint: "Hardware gain from Windows. Stays active even when effects are off. Not connected yet.";
                 minimum: 0;
                 maximum: 100;
                 enabled: false;
             }
             ControlCard {
                 opacity: root.effects-on ? 1 : 0.45;
-                label: "Ambang gate (sensitivitas)";
-                value-text: root.gate-on ? (round(root.gate-db) + " dB") : "Gate mati";
-                hint: "Suara di bawah ambang dipotong, misalnya kipas atau keyboard. Terlalu tinggi membuat mic terasa mati.";
+                label: "Gate threshold (sensitivity)";
+                value-text: root.gate-on ? (round(root.gate-db) + " dB") : "Gate off";
+                hint: "Sound below the threshold is cut, such as a fan or keyboard. Set it too high and the mic seems dead.";
                 minimum: -90;
                 maximum: 0;
                 value <=> root.gate-db;
@@ -514,9 +648,9 @@ component DynamicsPage inherits VerticalLayout {
             }
             ControlCard {
                 opacity: root.effects-on ? 1 : 0.45;
-                label: "Kekuatan noise suppression";
-                value-text: root.ns-on ? (round(root.ns-percent) + "%") : "Mati";
-                hint: "Campuran suara asli dan suara hasil proses. Turunkan jika suara terdengar seperti robot.";
+                label: "Noise suppression strength";
+                value-text: root.ns-on ? (round(root.ns-percent) + "%") : "Off";
+                hint: "Mix of the original and the processed sound. Lower it if your voice sounds robotic.";
                 minimum: 0;
                 maximum: 100;
                 value <=> root.ns-percent;
@@ -524,9 +658,9 @@ component DynamicsPage inherits VerticalLayout {
             }
             ControlCard {
                 opacity: root.effects-on ? 1 : 0.45;
-                label: "Kompresor";
+                label: "Compressor";
                 value-text: root.comp-text;
-                hint: "Meratakan suara keras dan pelan.";
+                hint: "Evens out loud and quiet sounds.";
                 minimum: 0;
                 maximum: 3;
                 value <=> root.comp-level;
@@ -541,7 +675,7 @@ component DynamicsPage inherits VerticalLayout {
                 padding-right: 16px;
                 spacing: 10px;
                 Text {
-                    text: "Level mic";
+                    text: "Mic level";
                     font-size: 14px;
                     font-weight: 600;
                     color: Theme.text;
@@ -551,17 +685,17 @@ component DynamicsPage inherits VerticalLayout {
                     spacing: 16px;
                     alignment: center;
                     Meter {
-                        label: "Masuk";
+                        label: "In";
                         level: 0;
                         marker: root.gate-on ? (root.gate-db + 90) / 90 : -1;
                     }
                     Meter {
-                        label: "Keluar";
+                        label: "Out";
                         level: 0;
                     }
                 }
                 Text {
-                    text: "Garis kuning: ambang gate. Meter belum tersambung; nanti hanya bergerak saat jendela terbuka.";
+                    text: "Yellow line: gate threshold. The meters are not connected yet; they will only move while the window is open.";
                     font-size: 12px;
                     color: Theme.muted;
                     wrap: word-wrap;
@@ -595,65 +729,121 @@ component EmptyState inherits Card {
     }
 }
 
+// Daftar baris bertitik warna, digulir bila panjang.
+component RowList inherits Card {
+    in property <[RowData]> rows;
+    ScrollView {
+        VerticalLayout {
+            padding: 8px;
+            alignment: start;
+            for r[i] in root.rows: Rectangle {
+                height: line.preferred-height;
+                accessible-role: list-item;
+                accessible-label: r.title;
+                accessible-description: r.note;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: i == 0 ? transparent : Theme.border;
+                }
+                line := HorizontalLayout {
+                    padding: 10px;
+                    spacing: 12px;
+                    Dot {
+                        tone: r.tone == 0 ? Theme.good : r.tone == 1 ? Theme.warn : r.tone == 2 ? Theme.bad : Theme.off-icon;
+                    }
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: r.title; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                        Text { text: r.note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component BackupPage inherits VerticalLayout {
+    in property <[RowData]> rows;
+    // Dipakai bila daftar kosong (memuat, belum terpasang, atau gagal dibaca).
+    in property <string> empty-title;
+    in property <string> empty-body;
     spacing: 16px;
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
-            title: "Cadangan";
-            subtitle: "Salinan otomatis registrasi APO, preset, pengaturan, dan DLL terakhir yang berfungsi.";
+            title: "Backups";
+            subtitle: "Automatic copies of the APO registration, presets, settings, and the last working DLL.";
         }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            Button { text: "Ekspor"; enabled: false; }
-            Button { text: "Cadangkan sekarang"; primary: true; enabled: false; }
+            Button { text: "Export"; enabled: false; }
+            Button { text: "Back up now"; primary: true; enabled: false; }
         }
     }
-    EmptyState {
+    if root.rows.length == 0: EmptyState {
         vertical-stretch: 1;
-        title: "Daftar cadangan belum tersambung";
-        body: "Layar ini akan membaca cadangan di ProgramData\\MicStudio\\backups. Pemulihan registri meminta izin admin.";
+        title: root.empty-title;
+        body: root.empty-body;
+    }
+    if root.rows.length > 0: RowList {
+        vertical-stretch: 1;
+        rows: root.rows;
     }
     Text {
-        text: "Menyimpan 10 cadangan terbaru, ditambah terakhir baik dan sebelum pemasangan.";
+        text: "Keeps the 10 most recent backups, plus last good and before install. Creating and restoring backups needs admin: MicStudio --restore-last-good.";
         font-size: 12px;
         color: Theme.muted;
+        wrap: word-wrap;
     }
 }
 
 component StatusPage inherits VerticalLayout {
+    in property <[RowData]> rows;
+    in property <string> summary;
+    in property <bool> checking;
     callback disable-effects;
+    callback recheck;
     spacing: 16px;
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
-            title: "Status dan Perbaikan";
-            subtitle: "Pemeriksaan saat start, tombol Perbaiki, dan langkah darurat.";
+            title: "Status and Repair";
+            subtitle: root.checking ? "Checking..." : root.summary != "" ? root.summary : "Installation checks and emergency steps.";
+        }
+        HorizontalLayout {
+            alignment: end;
+            Button { text: "Check again"; enabled: !root.checking; clicked => { root.recheck(); } }
         }
     }
-    EmptyState {
+    if root.rows.length == 0: EmptyState {
         vertical-stretch: 1;
-        title: "Pemeriksaan saat start belum tersambung";
-        body: "Nanti di sini tampil hasil health check: APO terpasang di Cloud 3, preset terbaca, mode fail-open siap, efek dinonaktifkan otomatis (dengan tombol Perbaiki), dan peringatan Voice Focus.";
+        title: root.checking ? "Checking the installation" : "Checks have not run yet";
+        body: "Reads the APO registration, the init guard, and the active settings. Nothing is changed.";
+    }
+    if root.rows.length > 0: RowList {
+        vertical-stretch: 1;
+        rows: root.rows;
     }
     Card {
         height: col.preferred-height;
         col := VerticalLayout {
             padding: 16px;
             spacing: 10px;
-            Text { text: "Darurat"; font-size: 14px; font-weight: 600; color: Theme.text; }
+            Text { text: "Emergency"; font-size: 14px; font-weight: 600; color: Theme.text; }
             Text {
-                text: "Jika suara bermasalah, matikan efek dulu, lalu reset device.";
+                text: "If the audio misbehaves, turn effects off first. Run the repair commands above as admin from the MicStudio folder.";
                 font-size: 13px;
                 color: Theme.muted;
+                wrap: word-wrap;
             }
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
-                Button { text: "Matikan efek sekarang"; warning: true; clicked => { root.disable-effects(); } }
-                Button { text: "Reset device Cloud 3"; enabled: false; }
-                Button { text: "Copot APO"; enabled: false; }
+                Button { text: "Turn effects off now"; warning: true; clicked => { root.disable-effects(); } }
+                Button { text: "Reset mic device"; enabled: false; }
+                Button { text: "Remove APO"; enabled: false; }
             }
         }
     }
@@ -664,8 +854,8 @@ component AboutPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 16px;
         PageHeader {
-            title: "Tentang";
-            subtitle: "Mic Studio untuk HyperX Cloud III. Tanpa telemetri; audio tidak pernah ditulis ke disk atau dikirim ke jaringan.";
+            title: "About";
+            subtitle: "MicStudio: EQ, gate and noise suppression for your microphone. No telemetry; audio is never written to disk or sent over the network.";
         }
     }
     Card {
@@ -679,7 +869,7 @@ component AboutPage inherits VerticalLayout {
 }
 
 export component AppWindow inherits Window {
-    title: "Mic Studio";
+    title: "MicStudio";
     icon: @image-url("../assets/micstudio-256.png");
     preferred-width: 1040px;
     preferred-height: 680px;
@@ -693,6 +883,9 @@ export component AppWindow inherits Window {
     in property <[PresetItem]> presets;
     in-out property <int> selected-preset: 0;
     in-out property <bool> effects-on: false;
+    // Kartu perangkat: diisi dari pemeriksaan (nama mic tempat APO terpasang).
+    in property <string> device-name: "Microphone";
+    in property <string> device-note: "Checking...";
     in-out property <bool> profile-quality: false;
     // Bilah status: sambungan ke setelan yang dibaca APO.
     in property <bool> link-ok;
@@ -706,6 +899,16 @@ export component AppWindow inherits Window {
     in-out property <int> selected-band: -1;
     in property <string> tooltip-title;
     in property <string> tooltip-detail;
+    in property <bool> eq-edited;
+    in property <bool> ab-active;
+    in property <bool> ab-listening-b;
+    // Galat simpan preset baru (kosong bila tidak ada).
+    in-out property <string> preset-error;
+    // Kolom nama preset baru sedang terbuka.
+    in-out property <bool> naming: false;
+    // Kolom nama dibangun ulang saat halaman berganti; tutup agar ketikan
+    // tidak hilang diam-diam dan kolom tidak terbuka lagi dengan teks lain.
+    changed page => { root.naming = false; }
     // Noise dan Gate
     in-out property <float> gate-db;
     in-out property <float> ns-percent;
@@ -713,6 +916,13 @@ export component AppWindow inherits Window {
     in property <string> comp-text;
     in property <bool> gate-on;
     in property <bool> ns-on;
+    // Cadangan dan Status (hanya baca, src/screens.rs).
+    in property <[RowData]> backup-rows;
+    in property <string> backup-empty-title: "Reading backups";
+    in property <string> backup-empty-body;
+    in property <[RowData]> status-rows;
+    in property <string> status-summary;
+    in property <bool> status-checking;
 
     callback select-preset(int);
     callback toggle-effects;
@@ -722,6 +932,18 @@ export component AppWindow inherits Window {
     callback comp-moved(float);
     callback set-profile(bool);
     callback plot-resized(float, float);
+    callback drag-start(float, float);
+    callback drag-move(float, float);
+    callback drag-end;
+    callback reset-eq;
+    callback recheck;
+    callback band-kind(int, int);
+    callback band-q(int, int);
+    // Simpan setelan saat ini sebagai preset pengguna; `true` bila berhasil.
+    callback save-preset(string) -> bool;
+    callback ab-start;
+    callback ab-listen(bool);
+    callback ab-end;
 
     VerticalLayout {
         HorizontalLayout {
@@ -742,8 +964,8 @@ export component AppWindow inherits Window {
                         device := VerticalLayout {
                             padding: 12px;
                             spacing: 4px;
-                            Text { text: "HyperX Cloud 3"; font-weight: 600; color: Theme.text; }
-                            Text { text: "USB, mono, 48 kHz"; font-size: 12px; color: Theme.muted; }
+                            Text { text: root.device-name; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                            Text { text: root.device-note; font-size: 12px; color: Theme.muted; }
                             HorizontalLayout {
                                 spacing: 6px;
                                 padding-top: 4px;
@@ -752,7 +974,7 @@ export component AppWindow inherits Window {
                                     tone: root.effects-on ? Theme.good : Theme.warn;
                                 }
                                 Text {
-                                    text: root.effects-on ? "Efek aktif" : "Efek mati";
+                                    text: root.effects-on ? "Effects on" : "Effects off";
                                     font-size: 12px;
                                     color: root.effects-on ? Theme.good : Theme.warn;
                                     vertical-alignment: center;
@@ -763,10 +985,10 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         spacing: 2px;
                         NavItem { text: "Equalizer"; active: root.page == 0; clicked => { root.page = 0; } }
-                        NavItem { text: "Noise dan Gate"; active: root.page == 1; clicked => { root.page = 1; } }
-                        NavItem { text: "Cadangan"; active: root.page == 2; clicked => { root.page = 2; } }
-                        NavItem { text: "Status dan Perbaikan"; active: root.page == 3; clicked => { root.page = 3; } }
-                        NavItem { text: "Tentang"; active: root.page == 4; clicked => { root.page = 4; } }
+                        NavItem { text: "Noise and Gate"; active: root.page == 1; clicked => { root.page = 1; } }
+                        NavItem { text: "Backups"; active: root.page == 2; clicked => { root.page = 2; } }
+                        NavItem { text: "Status and Repair"; active: root.page == 3; clicked => { root.page = 3; } }
+                        NavItem { text: "About"; active: root.page == 4; clicked => { root.page = 4; } }
                     }
                     if root.page == 0: VerticalLayout {
                         vertical-stretch: 1;
@@ -784,13 +1006,24 @@ export component AppWindow inherits Window {
                                     border-color: i == root.selected-preset ? Theme.accent : transparent;
                                     background: i == root.selected-preset ? Theme.selected : ta.has-hover ? #222428 : transparent;
                                     accessible-role: list-item;
-                                    accessible-label: p.name;
+                                    accessible-label: p.user ? p.name + ", your preset" : p.name;
                                     accessible-action-default => { root.select-preset(i); }
                                     Text {
                                         x: 12px;
+                                        // Sisakan tempat untuk tag "yours" agar nama tidak tertutup.
+                                        width: parent.width - (p.user ? 60px : 24px);
                                         height: parent.height;
                                         text: p.name;
                                         color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if p.user: Text {
+                                        x: parent.width - self.width - 10px;
+                                        height: parent.height;
+                                        text: "yours";
+                                        font-size: 11px;
+                                        color: Theme.muted;
                                         vertical-alignment: center;
                                     }
                                     ta := TouchArea {
@@ -799,13 +1032,54 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        Button { text: "Preset baru"; enabled: false; }
+                        if !root.naming: Button {
+                            text: "New preset";
+                            clicked => {
+                                root.preset-error = "";
+                                root.naming = true;
+                            }
+                        }
+                        if root.naming: VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "Save current settings as"; font-size: 12px; color: Theme.muted; }
+                            name-edit := LineEdit {
+                                text: root.preset-name;
+                                placeholder-text: "Preset name";
+                                accessible-label: "New preset name";
+                                init => { self.focus(); self.select-all(); }
+                                accepted(t) => {
+                                    if root.save-preset(t) { root.naming = false; }
+                                }
+                            }
+                            if root.preset-error != "": Text {
+                                text: root.preset-error;
+                                font-size: 12px;
+                                color: Theme.bad;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button {
+                                    text: "Save";
+                                    primary: true;
+                                    horizontal-stretch: 1;
+                                    clicked => {
+                                        if root.save-preset(name-edit.text) { root.naming = false; }
+                                    }
+                                }
+                                Button {
+                                    text: "Cancel";
+                                    horizontal-stretch: 1;
+                                    clicked => { root.naming = false; }
+                                }
+                            }
+                        }
                     }
                     if root.page == 1: VerticalLayout {
                         vertical-stretch: 1;
                         alignment: end;
                         spacing: 8px;
-                        Text { text: "PROFIL"; font-size: 11px; letter-spacing: 0.9px; color: Theme.muted; }
+                        Text { text: "PROFILE"; font-size: 11px; letter-spacing: 0.9px; color: Theme.muted; }
                         Rectangle {
                             height: 36px;
                             border-radius: 8px;
@@ -816,23 +1090,23 @@ export component AppWindow inherits Window {
                                 Rectangle {
                                     background: !root.profile-quality ? Theme.selected : transparent;
                                     accessible-role: button;
-                                    accessible-label: "Profil Hemat";
+                                    accessible-label: "Eco profile";
                                     accessible-action-default => { root.set-profile(false); }
-                                    Text { text: "Hemat"; color: Theme.text; font-weight: !root.profile-quality ? 600 : 400; }
+                                    Text { text: "Eco"; color: Theme.text; font-weight: !root.profile-quality ? 600 : 400; }
                                     TouchArea { clicked => { root.set-profile(false); } }
                                 }
                                 Rectangle {
                                     background: root.profile-quality ? Theme.selected : transparent;
                                     accessible-role: button;
-                                    accessible-label: "Profil Kualitas";
+                                    accessible-label: "Quality profile";
                                     accessible-action-default => { root.set-profile(true); }
-                                    Text { text: "Kualitas"; color: Theme.text; font-weight: root.profile-quality ? 600 : 400; }
+                                    Text { text: "Quality"; color: Theme.text; font-weight: root.profile-quality ? 600 : 400; }
                                     TouchArea { clicked => { root.set-profile(true); } }
                                 }
                             }
                         }
                         Text {
-                            text: "Hemat memakai RNNoise. Kualitas nanti memakai model yang lebih kuat; untuk sekarang juga RNNoise.";
+                            text: "Eco uses RNNoise. Quality will use a stronger model later; for now it also uses RNNoise.";
                             font-size: 12px;
                             color: Theme.muted;
                             wrap: word-wrap;
@@ -861,9 +1135,21 @@ export component AppWindow inherits Window {
                         selected-band <=> root.selected-band;
                         tooltip-title: root.tooltip-title;
                         tooltip-detail: root.tooltip-detail;
+                        eq-edited: root.eq-edited;
+                        ab-active: root.ab-active;
+                        ab-listening-b: root.ab-listening-b;
+                        band-kind(b, s) => { root.band-kind(b, s); }
+                        band-q(b, s) => { root.band-q(b, s); }
+                        ab-start => { root.ab-start(); }
+                        ab-listen(b) => { root.ab-listen(b); }
+                        ab-end => { root.ab-end(); }
                         toggle-effects => { root.toggle-effects(); }
                         select-band(b) => { root.select-band(b); }
                         plot-resized(w, h) => { root.plot-resized(w, h); }
+                        drag-start(x, y) => { root.drag-start(x, y); }
+                        drag-move(x, y) => { root.drag-move(x, y); }
+                        drag-end => { root.drag-end(); }
+                        reset-eq => { root.reset-eq(); }
                     }
                     if root.page == 1: DynamicsPage {
                         effects-on: root.effects-on;
@@ -878,8 +1164,16 @@ export component AppWindow inherits Window {
                         ns-moved(v) => { root.ns-moved(v); }
                         comp-moved(v) => { root.comp-moved(v); }
                     }
-                    if root.page == 2: BackupPage { }
+                    if root.page == 2: BackupPage {
+                        rows: root.backup-rows;
+                        empty-title: root.backup-empty-title;
+                        empty-body: root.backup-empty-body;
+                    }
                     if root.page == 3: StatusPage {
+                        rows: root.status-rows;
+                        summary: root.status-summary;
+                        checking: root.status-checking;
+                        recheck => { root.recheck(); }
                         disable-effects => {
                             if root.effects-on { root.toggle-effects(); }
                         }

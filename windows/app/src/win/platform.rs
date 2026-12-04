@@ -25,8 +25,8 @@ use backup::items::RegistryValue;
 use windows::core::PWSTR;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
-    eAll, eCapture, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATEMASK_ALL,
-    DEVICE_STATE_ACTIVE,
+    eAll, eCapture, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
+    DEVICE_STATEMASK_ALL, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
@@ -48,7 +48,7 @@ const IID_AUDIO_PROCESSING_OBJECT: &str = "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10
 /// `APO_FLAG_INPLACE | SAMPLESPERFRAME_MUST_MATCH | FRAMESPERSECOND_MUST_MATCH
 /// | BITSPERSAMPLE_MUST_MATCH` = 0xF. Harus sama dengan `sm_RegProperties` di
 /// `windows/apo/shim/MicStudioApo.cpp`. Equalizer APO memakai 0xD (tanpa
-/// SAMPLESPERFRAME) karena bisa mengubah jumlah kanal; Mic Studio tidak.
+/// SAMPLESPERFRAME) karena bisa mengubah jumlah kanal; MicStudio tidak.
 const APO_FLAGS: u32 = 0xF;
 
 /// Nilai DWORD entri `AudioProcessingObjects` (urutan sama dengan Equalizer APO).
@@ -100,7 +100,7 @@ fn is_clsid(s: &str) -> bool {
 
 fn fx_path(id: &str) -> io::Result<String> {
     let (flow, g) = endpoint_guid(id)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "id endpoint tidak sah"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid endpoint id"))?;
     Ok(format!(r"{MMDEVICES_AUDIO}\{flow}\{g}\FxProperties"))
 }
 
@@ -191,6 +191,52 @@ impl Platform for WinPlatform {
         Ok(out)
     }
 
+    /// Format perangkat dari `PKEY_AudioEngine_DeviceFormat` (WAVEFORMATEX
+    /// dalam VT_BLOB). Terbukti di VM 2026-12-03: cocok dengan registry untuk
+    /// mono 48/44,1/96 kHz dan stereo 44,1 kHz, dan mengikuti perubahan format.
+    fn capture_format(&self, endpoint_id: &str) -> io::Result<Option<(u32, u32)>> {
+        use windows::Win32::Media::Audio::PKEY_AudioEngine_DeviceFormat;
+        use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+        use windows::Win32::System::Variant::VT_BLOB;
+        let dev = device(&self.enumerator, endpoint_id)?;
+        // SAFETY: pemanggilan COM standar; PROPVARIANT dibersihkan sebelum
+        // keluar, blob hanya dibaca sebatas `cbSize`.
+        unsafe {
+            let store = dev.OpenPropertyStore(STGM_READ).map_err(com_err)?;
+            let mut pv = store
+                .GetValue(&PKEY_AudioEngine_DeviceFormat)
+                .map_err(com_err)?;
+            let inner = &pv.Anonymous.Anonymous;
+            let mut out = None;
+            if inner.vt == VT_BLOB {
+                let b = inner.Anonymous.blob;
+                if !b.pBlobData.is_null() && b.cbSize >= 16 {
+                    let d = std::slice::from_raw_parts(b.pBlobData, b.cbSize as usize);
+                    // WAVEFORMATEX: nChannels di byte 2, nSamplesPerSec di byte 4.
+                    let ch = u16::from_le_bytes([d[2], d[3]]);
+                    let rate = u32::from_le_bytes([d[4], d[5], d[6], d[7]]);
+                    out = Some((rate, u32::from(ch)));
+                }
+            }
+            let _ = PropVariantClear(&mut pv);
+            Ok(out)
+        }
+    }
+
+    /// Belum diuji di Windows.
+    fn default_capture_endpoint(&self) -> io::Result<Option<String>> {
+        // HRESULT_FROM_WIN32(ERROR_NOT_FOUND): tidak ada mic aktif.
+        const E_NOTFOUND: windows::core::HRESULT = windows::core::HRESULT(0x8007_0490_u32 as i32);
+        // SAFETY: pemanggilan COM standar; objek dilepas oleh Drop.
+        unsafe {
+            match self.enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
+                Ok(dev) => Ok(Some(pwstr_to_string(dev.GetId().map_err(com_err)?))),
+                Err(e) if e.code() == E_NOTFOUND => Ok(None),
+                Err(e) => Err(com_err(e)),
+            }
+        }
+    }
+
     fn all_endpoint_ids(&self) -> io::Result<Vec<String>> {
         let mut out = Vec::new();
         // SAFETY: pemanggilan COM standar; semua objek dilepas oleh Drop.
@@ -247,7 +293,12 @@ impl Platform for WinPlatform {
         set: &[RegistryValue],
         remove: &[&str],
     ) -> io::Result<()> {
-        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "nilai tidak dikelola");
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "value not managed by MicStudio",
+            )
+        };
         for v in set {
             if !WRITABLE_FX_VALUES.contains(&v.name.as_str())
                 || !matches!(v.kind.as_str(), "string" | "multi_sz")
@@ -268,7 +319,7 @@ impl Platform for WinPlatform {
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::NotFound,
-                    "key FxProperties endpoint tidak ada",
+                    "endpoint FxProperties key does not exist",
                 ))
             };
         };
@@ -283,7 +334,7 @@ impl Platform for WinPlatform {
             if !READ_FX_VALUES.contains(n) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "nilai tidak dikelola",
+                    "value not managed by MicStudio",
                 ));
             }
             reg::delete_value(&key, n)?;
@@ -316,13 +367,13 @@ impl Platform for WinPlatform {
         if !is_clsid(clsid) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "CLSID bukan milik Mic Studio",
+                "CLSID does not belong to MicStudio",
             ));
         }
         let dll = dll
             .to_str()
             .filter(|s| !s.contains('"'))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path DLL tidak sah"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid DLL path"))?;
         let base = format!(r"SOFTWARE\Classes\CLSID\{clsid}");
         let k = reg::create(HKEY_LOCAL_MACHINE, &base, KEY_WRITE)?;
         reg::set_sz(&k, "", micstudio_apo::clsid::FRIENDLY_NAME)?;
@@ -348,11 +399,11 @@ impl Platform for WinPlatform {
     }
 
     fn unregister_com(&mut self, clsid: &str) -> io::Result<bool> {
-        // Hanya CLSID milik Mic Studio yang boleh dihapus.
+        // Hanya CLSID milik MicStudio yang boleh dihapus.
         if !is_clsid(clsid) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "CLSID bukan milik Mic Studio",
+                "CLSID does not belong to MicStudio",
             ));
         }
         let mut removed = false;

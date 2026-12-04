@@ -395,3 +395,317 @@ Paket rilis dari snapshot bersih, Cloud III di VM. `MicStudio.exe --install --re
 Saat ditolak, bilah status kuning menulis "Akun Windows ini tidak diizinkan mengubah setelan. Pasang ulang Mic Studio dari akun ini." Hanya `active.json` yang ada di folder `user`, tanpa berkas sementara yang tertinggal. Pelepasan: exit 0, folder `user` hilang, `FxProperties` identik dengan awal, crash `audiodg` 0.
 
 Temuan (dicatat di D44): selama penulisan ditolak, jendela tetap menampilkan pilihan yang belum tersimpan (misalnya Siaran dan "Efek aktif"), sedangkan APO masih memakai setelan lama; peringatan hanya ada di bilah status.
+
+## Perbaikan review PR #5 (D45) di VM (2026-12-03)
+
+Paket rilis dari commit `fca319e` (cabang `dev-ui-tray`), snapshot Clean, headset Cloud III di VM, `--install --endpoint {57fa6f1c-…} --restart-audio`. Akun pengguna (BINTANGH) dijalankan tanpa admin lewat `runas /trustlevel:0x20000`. Level mic diukur `mic_hold` (RMS dBFS, preset uji `gain_db` 12).
+
+| D45 | Uji | Hasil |
+| --- | --- | --- |
+| (1) | ACL sesudah pemasangan | `user\` dilindungi (tidak mewarisi), hanya BINTANGH yang bisa mengubah; `guard\` hanya LOCAL SERVICE yang menulis; `backups\` dan `install.json` dibaca Users. Lolos |
+| (1) | Pengguna menanam hardlink `user\planted.txt` ke berkas miliknya, lalu `--install` ulang | ACL target tidak berubah (SDDL sama), isi utuh. Lolos |
+| (1) | Admin menanam hardlink di `user\` ke berkas milik admin (DACL dilindungi, hanya SYSTEM dan Administrators), lalu `--repair` | ACL target tidak berubah. Lolos |
+| (2) | Mic terbuka dengan +12 dB, pengguna menghapus `active.json`, lalu menulis JSON rusak, lalu menulis lagi +12 dB | -41,9 → **-54,2** (hilang) → **-54,0** (rusak) → **-41,9** (diperbaiki, tanpa membuka ulang). Guard `pending` 1 saat terbuka, `disabled` false, tanpa crash. Lolos |
+| (2) | Mic **dibuka** saat `active.json` rusak, lalu berkas diperbaiki | stream normal +12 dB: -42,8; dibuka saat rusak: **-54,7**; sesudah diperbaiki: **-42,7** (tanpa membuka ulang). Log trace: satu `LockForProcess rust=aktif` per stream. Lolos |
+| (3), (6) | `--install --user-sid` akun lain (`msd46test`), lalu jendela dibuka sebagai BINTANGH | membaca `active.json` ditolak (Access is denied); bilah status: "Akun Windows ini tidak diizinkan mengubah setelan. Minta admin memasang ulang Mic Studio untuk akun ini (MicStudio.exe --install --user-sid <SID akun ini>)." Lolos |
+| (5) | `active.json` dibuka tanpa berbagi hapus oleh proses lain, lalu `--uninstall --restart-audio` | exit 0, registry dan COM bersih, audio di-restart, `user\` tertinggal dengan peringatan. Lolos, tetapi peringatan menyebut sebab yang salah: "The directory name is invalid (os error 267)". Sebab sebenarnya adalah berkas sedang dipakai: `remove_user_dir` mencoba `remove_dir` sesudah `remove_file` gagal, lalu melaporkan galat yang kedua. Diperbaiki sesudah uji ini: galat `remove_file` yang dilaporkan |
+| (4) | Terpasang, folder data dihapus, lalu `--repair` | exit 1, "Mic Studio belum terpasang (C:\ProgramData\MicStudio belum ada)", folder tidak dibuat. Lolos |
+| (4) | Lanjut `--uninstall --restart-audio` | exit 0, folder data tidak dibuat, COM terhapus, ekspor `FxProperties` identik byte per byte dengan sebelum pemasangan. Lolos |
+
+Temuan sampingan, belum dipastikan: sesudah `--uninstall --restart-audio`, `--install` **tanpa** `--restart-audio` tidak memberi efek pada stream baru (dibuka sesudah pemasangan). Level tetap sekitar -58,6 dBFS sebelum dan sesudah berkas diperbaiki; log trace belum aktif pada percobaan itu. Dengan restart Audiosrv, efek berlaku. Pemasang sudah mencetak petunjuk restart bila opsi itu tidak dipakai; UI nanti sebaiknya selalu menawarkan restart.
+
+Catatan: jendela untuk akun yang ditolak menampilkan model bawaan (preset Voice Boost terpilih, Efek mati), karena berkas tidak bisa dibaca.
+
+## Tray, layar Status/Cadangan (D46), dan revert D44 di VM (2026-12-03)
+
+Paket dan VM sama dengan bagian D45 di atas. `MicStudioUi.exe` dijalankan tanpa admin (`runas /trustlevel:0x20000`) di sesi interaktif. Klik dan menu dikendalikan lewat UI Automation dan `SendInput` dari skrip di VM; layar diambil dengan `vmrun captureScreen`.
+
+| Langkah | Hasil |
+| --- | --- |
+| (a) Jendela ditutup, `MicStudioUi.exe` dijalankan lagi | jendela muncul lagi di proses yang sama (satu PID), instance kedua keluar. Lolos |
+| (b) Menu tray | baris status abu-abu, 9 preset (radio pada preset aktif, tanpa tanda untuk preset kustom), Efek aktif ✓, Mulai bersama Windows, Buka Mic Studio (tebal, default), Keluar. Lolos |
+| (b) Pilih Siaran dari menu | `active.json` menjadi Siaran, jendela ikut berubah, tooltip "Mic Studio: Efek aktif: Siaran". Lolos |
+| (b) Efek aktif dua kali | `effects_enabled` false lalu true. Lolos |
+| (b) Mulai bersama Windows | nilai Run `MicStudio = "C:\Users\Public\ms\MicStudioUi.exe" --autostart`, menu menampilkan ✓. Lolos |
+| (c) Explorer di-restart | ikon kembali dengan tooltip yang benar. Lolos |
+| (d) Jendela ditutup | proses tetap di tray, working set 42,5 → 37,6 MB. Lolos |
+| (e) Status: sehat | empat baris hijau, "Semua pemeriksaan lolos". Lolos |
+| (e) Status: perangkat USB Cloud III dinonaktifkan (`Disable-PnpDevice`, setara dicabut) | baris kuning "Mic Cloud 3 tidak terhubung" dengan ID endpoint. Lolos |
+| (e) Status: guard `disabled` true | baris merah "Efek dinonaktifkan otomatis" dengan petunjuk `--repair`; sesudah `--repair` kembali hijau. Lolos |
+| (e) Cadangan | "Sebelum pemasangan (dikunci)", jam lokal benar. `last-good` tidak ada karena belum pernah dibuat (lihat temuan) |
+| (f) Akun ditolak (`--install --user-sid` akun lain), klik Podcast di jendela | tampilan kembali ke Siaran (setelan di berkas), bilah status kuning menyebut akun ditolak; berkas tidak berubah. Lolos (D44) |
+| (g) VM di-restart, pengguna login | `MicStudioUi.exe --autostart` mulai sekitar satu menit sesudah Explorer (penundaan startup Windows ditambah penundaan aplikasi), hanya ikon tray, tanpa jendela, 25,9 MB. Lolos |
+| Keluar (dengan jendela terbuka, dan pada proses `--autostart` yang belum pernah membuka jendela, 12,8 MB) | proses keluar, `active.json` tidak berubah (efek tetap berjalan). Lolos |
+
+Temuan:
+
+- `last-good.mss` tidak pernah dibuat: `BackupStore::mark_last_good` ada di crate `backup`, tetapi belum dipanggil oleh pemasang maupun UI. `--restore-last-good` dan layar Cadangan karena itu belum berguna.
+- Kartu perangkat di sidebar tetap menulis "HyperX Cloud 3 · Efek aktif" saat headset dinonaktifkan; hanya layar Status yang memperbarui keadaan. (Sebagian diperbaiki 2026-12-03, lihat bagian headset kedua: kartu kini ikut pemeriksaan Status, belum seketika.)
+- Tooltip ikon tray bisa menutupi sebagian menu, karena tooltip muncul saat kursor masih di atas ikon. Ini perilaku bawaan Windows, hanya kosmetik.
+- Butir menu tray (menu Win32) tidak terlihat oleh UI Automation di VM ini, jadi uji menu memakai klik koordinat.
+
+## Noise suppression di audiodg (D8) dan uji ulang pesan 267 (2026-12-03)
+
+Paket sama dengan dua bagian di atas (`MicStudioApo.dll` rilis yang memuat salinan `third_party/nnnoiseless`, `MicStudio.exe` dari commit 1a818a8). Mic Studio masih terpasang dari uji tray; guard `pending` 0.
+
+**D8.** Satu stream `mic_hold` 52 detik. Akun tanpa admin menulis `active.json` empat kali saat stream berjalan: gain +12 dB, blok lain mati, lalu noise suppression (profil Hemat, kekuatan 1,0) bergantian mati dan hidup. Ruangan sunyi, tanpa suara bicara, jadi yang terukur hanya derau latar.
+
+| Rentang | NS | RMS |
+| --- | --- | --- |
+| 3–11 s | mati | −42,2 dBFS |
+| 16–24 s | hidup | −88,5 dBFS (turun bertahap: −65 → −88 → −102 dalam 10 detik pertama) |
+| 29–37 s | mati | −41,8 dBFS |
+| 42–50 s | hidup | −102,8 dBFS (langsung, sekitar 1 detik) |
+
+- crash audiodg baru 0, guard `pending` 0 `disabled` false;
+- `apo-trace.log`: `LockForProcess S_OK ch=1 rate=48000 rust=aktif`, tanpa kegagalan;
+- audiodg sesudah 45 detik: private 7,7 MB, CPU 0–1,6 % (VM, angka relatif).
+
+Belum diuji: mutu suara bicara dengan NS hidup (butuh orang berbicara ke mic), stream yang berpindah thread, dan profil Kualitas (masih fallback ke RNNoise).
+
+**Pesan 267.** Fase `d45-lock` diulang: `active.json` dibuka tanpa izin hapus, lalu `--uninstall --restart-audio`. Peringatan kini menyebut sebab yang benar: "being used by another process. (os error 32); delete it manually as admin". Exit 0, registry dipulihkan, COM dilepas. Sesudah kunci dilepas, `--uninstall` kedua menghapus `user\`; `FxProperties` identik dengan awal, crash 0.
+
+Keadaan VM sesudahnya: Mic Studio dilepas (tersisa `backups`, sesuai rancangan). Nilai `HKCU\...\Run\MicStudio` dari uji tray masih ada, karena pelepas tidak menyentuh HKCU.
+
+## Headset kedua: Apple EarPods USB-C (2026-12-03)
+
+Paket sama dengan bagian di atas. EarPods (`USB\VID_05AC&PID_110B`, driver kelas audio USB bawaan Windows) dan Cloud III sama-sama tersambung ke VM. Skrip: `guest-mic2.ps1` (scratchpad, tidak di repo).
+
+Endpoint capture yang aktif:
+
+| Endpoint | Format perangkat | FxProperties sebelum pemasangan |
+| --- | --- | --- |
+| EarPods `{c5afdda6-…}` | mono, 48 kHz, 24-bit | `{d04e05a6-…},0`, `{b725f130-…},10`, daftar mode `,5` dan `,6`, tanpa `,7` |
+| Cloud III `{57fa6f1c-…}` | mono, 48 kHz, 24-bit | daftar mode `,7` |
+| Mic virtual VMware `{5279508c-…}` | stereo, 44,1 kHz, 16-bit | daftar mode `,5` |
+
+| Langkah | Hasil |
+| --- | --- |
+| Level EarPods tanpa Mic Studio | −32,6 dBFS (ruangan sama; jauh di atas Cloud III yang sekitar −54) |
+| `--install --endpoint <EarPods> --restart-audio` | exit 0, mode bypass; `--status`: CLSID kita di EarPods (`,7` dan daftar mode `,7`), Cloud III dan mic VMware tidak berubah, health check kosong |
+| `apo-trace.log` | `Initialize S_OK` dengan endpoint EarPods, format float32 mono 48 kHz, tanpa kegagalan |
+| Gain +12 dB (akun tanpa admin menulis `active.json`) | −32,6 → −20,1 dBFS. Lolos |
+| NS hidup 40 detik dalam stream yang sama | rata-rata sekitar −37 dBFS, naik-turun antara −26 dan −61 dBFS; dimatikan lagi −19,4 dBFS. Lihat temuan |
+| `active.json` dihapus saat stream berjalan | kembali ke level mentah −32,3 dBFS (efek mati, fail-open) |
+| Jendela dan layar Status | berjalan; semua pemeriksaan hijau. Lihat temuan |
+| `--uninstall --restart-audio` | exit 0; `FxProperties` ketiga endpoint identik byte per byte dengan sebelum pemasangan; crash audiodg 0, guard `pending` 0 sepanjang uji |
+
+Temuan:
+
+- **Teks perangkat ditanam di UI.** Kartu di sidebar menulis "HyperX Cloud 3 · USB, mono, 48 kHz", dan layar Status menulis "APO installed on Cloud 3" serta tombol "Reset Cloud 3 device", padahal APO terpasang di EarPods. Nama dan format sebaiknya dibaca dari endpoint di `install.json`. **Diperbaiki dan terbukti di VM pada hari yang sama:** kartu dan layar Status kini memakai nama endpoint di `install.json` (`health::installed_device_name`). Kartu menampilkan "Headset Microphone (EarPods) · Connected"; Status: "APO installed on Headset Microphone (EarPods)". Saat EarPods dinonaktifkan (`Disable-PnpDevice`) lalu Check again ditekan, kartu menjadi "Mic not connected · Plug in the headset". Kartu diperbarui saat pemeriksaan berjalan (jendela dibuka atau Check again), belum seketika saat perangkat dicabut. Baris format ("USB, mono, 48 kHz") dihapus karena tidak dibaca dari perangkat. Pelepasan sesudahnya: `FxProperties` ketiga endpoint identik, crash 0.
+- **NS di EarPods tidak setenang di Cloud III.** Pada Cloud III, derau latar turun rata ke sekitar −100 dBFS. Pada EarPods, level hanya turun sekitar 16 dB dan naik-turun. Penyebabnya belum diketahui: bisa suara di dekat EarPods yang dikenali RNNoise sebagai suara bicara, atau sifat derau EarPods yang jauh lebih keras. Perlu didengarkan atau direkam dengan alat uji.
+- Pemilihan otomatis tanpa `--endpoint` tidak diuji ulang, karena dengan Cloud III tersambung hasilnya hanya memasang ulang ke Cloud III (sudah tercakup tes `select_endpoint`).
+- Belum diuji: mic dengan format lain (mic VMware stereo 44,1 kHz 16-bit tersedia di VM) dan driver yang sudah memakai slot `,7` sendiri.
+
+## Mic generik (D48) di VM (2026-12-03)
+
+`MicStudio.exe` baru (pemilihan mic default Windows), DLL sama. Tiga mic capture aktif: EarPods, Cloud III, dan mic virtual VMware (stereo, 44,1 kHz, 16-bit). Perangkat dinonaktifkan dengan `Disable-PnpDevice` untuk mengganti mic default.
+
+| Langkah | Hasil |
+| --- | --- |
+| `--install --restart-audio` tanpa `--endpoint`, tiga mic aktif | Windows memakai EarPods sebagai default (dicek dengan `mic_hold` tanpa id); `install.json` mencatat EarPods. Lolos |
+| Cloud III dan EarPods dinonaktifkan; `--install` tanpa `--endpoint` | default berpindah ke mic VMware, pemasang memilihnya. Lolos |
+| Mic VMware dengan efek aktif (+12 dB di `active.json`) | `apo-trace.log`: `IsInputFormatSupported req=float/2ch/44100Hz -> APOERR_FORMAT_NOT_SUPPORTED`, tanpa `LockForProcess`; stream `mic_hold` tetap terbuka 15 detik (exit 0), crash audiodg 0 |
+| Semua mic dinonaktifkan; `--install` | exit 1, "no active default microphone; pick one with --endpoint"; folder data dan CLSID tidak berubah. Lolos |
+| Semua perangkat diaktifkan lagi | `FxProperties` ketiga mic identik dengan sebelum uji EarPods; crash 0 |
+
+Batas uji: mic VMware mengirim senyap total (−inf dBFS) dengan maupun tanpa Mic Studio, jadi uji ini membuktikan stream tetap berjalan saat format ditolak, tetapi tidak bisa membuktikan isi audio lewat utuh. Perlu diulang dengan mic stereo yang benar-benar menangkap suara (mis. mic array laptop).
+
+Temuan: saat format ditolak, `--status` dan layar Status tetap "semua lolos", padahal efek tidak pernah berjalan di mic itu. Health check belum tahu format mic (P9).
+
+## Semua format mic diproses (D49) di VM (2026-12-03)
+
+DLL dan `MicStudio.exe` baru: rantai tetap mono 48 kHz, format lain disesuaikan di `dsp_core::adapt` (gabung kanal, resampling polifase, salin ke semua kanal). Format EarPods diubah lewat panel Sound (Advanced, "1 channel, 24 bit, 44100 Hz") untuk mendapat mic 44,1 kHz bersinyal, lalu dikembalikan ke 48 kHz.
+
+| Mic dan format | Hasil |
+| --- | --- |
+| Mic VMware, stereo 44,1 kHz | `IsInputFormatSupported 2ch/44100Hz -> basis S_OK`, `LockForProcess S_OK ch=2 rate=44100 rust=aktif` (sebelumnya ditolak); stream berjalan, crash 0. Mic ini senyap, jadi level tidak terukur |
+| EarPods, mono 44,1 kHz | `LockForProcess ch=1 rate=44100 rust=aktif`. Gain +12 dB hidup/mati bergantian tiap 6 detik: rata-rata hidup −18,3, mati −30,3 dBFS (selisih 12,0 dB; per pasang 8–16 dB karena derau EarPods tidak stabil). Crash 0, guard `pending` 0 |
+| Cloud III, mono 48 kHz (regresi jalur lama) | hidup −42,5 sampai −43,4, mati −54,3 sampai −54,9 dBFS: selisih 12 dB di keempat pasang. Crash 0 |
+| Pelepasan | `FxProperties` ketiga mic identik dengan awal, crash 0 |
+
+Belum diuji di VM saat itu: NS di jalur 44,1 kHz, mic stereo bersinyal, rate 16/96 kHz di perangkat sungguhan, dan `capture_format`. Tiga di antaranya diuji di bagian berikut.
+
+## Format mic di Windows, NS di 44,1 kHz, dan 96 kHz (2026-12-03)
+
+`--status` kini mencetak format tiap mic dari `WinPlatform::capture_format` (`PKEY_AudioEngine_DeviceFormat`). Panel Sound (Advanced) Cloud III menawarkan 1 kanal 16/24 bit pada 44,1, 48, dan 96 kHz; EarPods hanya 44,1 dan 48 kHz. Tidak ada mic di VM yang menawarkan 16 kHz.
+
+| Uji | Hasil |
+| --- | --- |
+| `capture_format` vs registry | Mic VMware `44100 Hz, 2 ch`, Cloud III `48000 Hz, 1 ch`, EarPods `48000 Hz, 1 ch`: sama dengan isi blob di registry. Setelah format Cloud III diubah lewat panel Sound, `--status` langsung membaca `96000 Hz, 1 ch` lalu `44100 Hz, 1 ch`. Health check `[]` saat terpasang di 44,1 kHz |
+| Cloud III 96 kHz | `LockForProcess S_OK ch=1 rate=96000 rust=aktif`. Gain +12 dB bergantian tiap 6 detik: hidup −42,8/−42,3/−44,5/−41,4, mati −53,9/−56,2/−55,3/−53,0 dBFS (rata-rata selisih 11,9 dB). NS (gain +12 dB tetap): mati −42,5, hidup −94,1 lalu −102,3 dan −105,7, mati lagi −42,1 dBFS dalam stream yang sama. Crash 0 |
+| Cloud III 44,1 kHz | `LockForProcess S_OK ch=1 rate=44100 rust=aktif`. NS: mati −41,7, hidup −90,8 lalu −98,0 dan −98,7, mati lagi −41,9 dBFS. Gain bergantian: hidup −41,8/−41,0/−41,2/−42,9, mati −52,8/−52,9/−54,7/−54,6 dBFS (rata-rata 11,6 dB). Crash 0 |
+| Pelepasan | `FxProperties` Cloud III hanya kehilangan nilai Mic Studio. Satu nilai baru `{1da5d803-…},5 = 0` (Disable_SysFx, "audio enhancements" aktif) ditulis panel Sound saat OK ditekan, bukan oleh Mic Studio (EarPods mendapat nilai yang sama pada uji 44,1 kHz sebelumnya). Format Cloud III dikembalikan ke 48 kHz/24-bit |
+
+Sinyal Cloud III di VM hanya derau ruangan (tidak ada suara bicara), jadi NS di sini membuktikan penekanan derau di 44,1/96 kHz, bukan kualitas suara bicara. Belum diuji: rate 16 kHz (tidak ada perangkat yang menawarkannya; tes unit `adapt::tests::every_format_applies_gain_without_underflow` mencakupnya) dan mic stereo bersinyal (lihat bagian berikut).
+
+## Mic stereo bersinyal: mic VMware tersambung ke host (2026-12-03)
+
+Mic VMware senyap karena kartu suara VM tidak tersambung ke host (`sound.startConnected = "FALSE"`). Atas izin pemilik repo, kartu suara disambungkan sementara (`vmrun connectNamedDevice ... sound`), sehingga mic default host masuk ke VM sebagai mic stereo 44,1 kHz 16-bit. Setelah uji diputus lagi (`disconnectNamedDevice`); pengaturan host tidak diubah.
+
+| Uji | Hasil |
+| --- | --- |
+| Level tanpa Mic Studio | −71,4 dBFS rata-rata, `silent=0` (sebelumnya −inf). Level derau host naik turun lebar (−153 sampai −44 dBFS per detik) |
+| APO | `LockForProcess S_OK ch=2 rate=44100 rust=aktif` di kelima stream, crash 0, guard `pending` 0 |
+| Gain +12 dB bergantian tiap 6 detik | hidup −53,3/−64,4/−60,9/−62,3, mati −75,0/−68,9/−76,5/−71,3 dBFS: rata-rata selisih 12,7 dB, per pasang 4,5–21,7 dB karena derau host tidak stabil |
+| NS (gain +12 dB tetap) | mati sekitar −60 dBFS. Hidup: derau tetap turun ke −98 sampai −108,5 dBFS (detik 12–21); bunyi sesaat dari ruangan host sesudahnya tetap lewat (−53 sampai −75 dBFS). Mati lagi −58,1 dBFS |
+| Pelepasan | `FxProperties` ketiga mic identik dengan sebelum pemasangan, crash 0 |
+
+Batas: sinyal dari host kemungkinan mono yang disalin ke dua kanal, jadi uji ini membuktikan jalur stereo (gabung kanal, resampling 44,1 kHz, salin balik) dengan sinyal nyata, bukan perilaku pada dua kanal yang berbeda isinya (dicakup tes unit). `mic_hold` hanya mengukur RMS gabungan, tidak memeriksa kesamaan kanal di perangkat.
+
+## Sleep/resume dan cold boot di VM (2026-12-03)
+
+Mic Studio dipasang di Cloud III (48 kHz) dengan `user/active.json` gain +12 dB. Yang diuji adalah gain APO dari berkas itu. Penerapan ulang gain mic Windows (IAudioEndpointVolume) setelah resume belum ada di aplikasi (PROGRESS, "Belum dikerjakan"), jadi tidak diuji.
+
+Cara ukur: gain hidup/mati bergantian tiap 6 detik (fase `ab`). Peralihan terjadi sekitar 3 detik setelah jadwal (runas ditambah interval pantau 500 ms), jadi rata-rata diambil dari detik ke-4 sampai ke-7 tiap segmen. Jendela lama (detik 2–5) mencampur dua keadaan dan memberi angka sekitar 7,6 dB pada data yang sama.
+
+| Keadaan | Hasil |
+| --- | --- |
+| Sebelum tidur | hidup −41,0/−42,7/−42,4/−42,8, mati −53,7/−54,8/−54,8/−54,1 dBFS: 12,1 dB rata-rata (per pasang 11,3–12,7). Crash 0, `pending` 0 |
+| Tidur | Guest hanya mendukung Standby S1 (`powercfg -a`: S2, S3, hibernate, dan S0 tidak didukung firmware VM). Saat guest masuk S1, VMware men-suspend seluruh VM ke disk, sehingga timer bangun guest tidak bisa membangunkannya; VM dilanjutkan dengan `vmrun start`. Windows di guest mencatat "The system has returned from a low power state" (tidur 14:45:18Z, bangun 14:48:14Z) |
+| Stream terbuka melewati tidur | `mic_hold` berjalan sampai tidur, lalu sesudah resume berhenti dengan `AUDCLNT_E_DEVICE_INVALIDATED` (0x88890004) karena headset USB terlepas. APO menutup bersih (`UnlockForProcess`), crash 0, `pending` 0 |
+| USB sesudah resume | VMware mengembalikan Cloud III dan EarPods ke host ("Disconnecting missing device") dan tidak menyambungkannya lagi; pemilik repo menyambungkan ulang lewat menu VM. Ini perilaku USB passthrough VMware, bukan Mic Studio |
+| Sesudah resume (headset disambung ulang) | hidup −44,1/−44,8/−43,6/−43,4, mati −56,2/−54,6/−54,2/−55,0 dBFS: 11,0 dB rata-rata (per pasang 9,8–12,1; plateau per detik sekitar −43,5 lawan −55). Crash 0, `pending` 0 |
+| Cold boot | `vmrun stop soft` lalu `start`. Crash 0, `pending` 0. Headset lagi-lagi tidak tersambung otomatis; health check melaporkan `EndpointAbsent` dengan benar sampai headset disambung ulang, lalu `[]` |
+| Sesudah cold boot | Percobaan pertama tidak terpakai: mic senyap digital (−inf) 20 detik pertama setelah USB tersambung, dan runas pertama setelah boot lambat (jeda sampai 18 detik), jadi peralihan meleset. APO sudah aktif (`LockForProcess S_OK ch=1 rate=48000 rust=aktif`). Ulangan: hidup −42,5/−41,0/−41,5/−42,0, mati −55,5/−51,7/−53,7/−52,5 dBFS: 11,6 dB rata-rata (per pasang 10,5–13,0). Crash 0 |
+| Pelepasan | `FxProperties` ketiga mic identik dengan ekspor bersih sesudah pelepasan sebelumnya (06:16), crash 0, folder data hanya berisi `backups` |
+
+Batas: VM tidak punya S3 atau Modern Standby, dan USB passthrough terlepas saat VM di-suspend, jadi ini bukan tidur laptop yang sesungguhnya. Di laptop (Lapisan 3), headset USB biasanya tetap terhubung atau dienumerasi ulang oleh Windows sendiri; uji itu perlu diulang di sana. Senyap 20 detik setelah USB tersambung sejalan dengan temuan lama "mic diam setelah pemasangan" dan juga perlu diamati di laptop.
+
+## Nama MicStudio, shortcut, dan preset Flat (2026-12-04)
+
+Build b686ee4 ditambah perbaikan preset Flat. Headset kini masuk ke VM sendiri saat VM menyala: `.vmx` (enkripsi parsial, entri biasa berlaku) diberi `usb.autoConnect.device0 = "0x03f0:0x089d"` saat VM mati. Selama VM berjalan, headset tidak tersedia di host.
+
+| Uji | Hasil |
+| --- | --- |
+| Cold boot dengan sambung otomatis | Cloud III `OK` di guest tanpa sambung ulang manual |
+| Mic tanpa pengguna login | Setelah cold boot tanpa login, `mic_hold` lewat vmrun membaca senyap digital (−inf) 50 detik walau APO termuat (`LockForProcess`). Setelah pengguna login, sinyal normal. Uji audio di VM harus menunggu login |
+| `--install --endpoint` Cloud III | DLL dan `MicStudioUi.exe` disalin ke `Program Files\MicStudio`; `MicStudio.lnk` dibuat di Start menu semua pengguna (target salinan Program Files, folder kerja dan ikon dari exe itu, deskripsi "MicStudio"). Pemilik folder, kedua berkas, dan shortcut: Administrators; pengguna biasa tidak punya hak tulis. Nama COM dan APO "MicStudio APO". `FileDescription`/`ProductName` kedua exe "MicStudio". Health check `[]`, crash 0 |
+| Gain +12 dB A/B (setelah login) | hidup −43,1/−42,7/−43,2/−43,3, mati −55,2/−55,2/−55,1/−55,3 dBFS: 12,1 dB rata-rata. Crash 0, `pending` 0 |
+| Pasang ulang berkas sama | `--uninstall` menghapus shortcut; `--install` lagi: DLL dan jendela "used as is", shortcut dibuat lagi |
+| Windows Search "MicStudio" | Shortcut "MicStudio" muncul di Apps. Tetapi hasil teratas adalah `MicStudioUi.exe`, dan `MicStudio.exe` serta `MicStudioApoHarness.exe` juga muncul: indeks Windows Search memuat salinan lepas di `C:\Users\Public\ms` (folder di bawah `C:\Users` diindeks). Salinan di Program Files tidak diindeks. Pada pengguna sungguhan, folder unduhan berisi `MicStudio.exe` dan `MicStudioUi.exe` akan menimbulkan entri yang sama |
+| Buka lewat shortcut | Proses `C:\Program Files\MicStudio\MicStudioUi.exe`, judul "MicStudio", kartu perangkat "Microphone (HyperX Cloud III)", Effects on |
+| Preset Flat | Ukuran jendela tetap 1040×680 saat berganti Voice Boost, Flat, Broadcast, Flat (UI Automation). Di host, build lama mengecil 1300→1125 px saat Flat, build baru tetap 1300 px |
+| `--uninstall` | Shortcut dihapus ("Start menu shortcut removed."), `FxProperties` kedua mic identik dengan sebelum pemasangan, data hanya `backups`, DLL dan `MicStudioUi.exe` tetap di Program Files (D37), crash 0 |
+
+Sebab preset Flat mengecilkan jendela: Flat tidak punya band, jadi baris kartu band (`for` kosong di `HorizontalLayout`) punya lebar maksimum 0 di Slint. Batas itu merambat ke jendela, yang lalu dipaksa ke `min-width` 900 px. Perbaikan: pengisi `horizontal-stretch: 1` saat daftar kartu kosong.
+
+## Cabut-colok berulang dan CPU audiodg (2026-12-04)
+
+VM 2 CPU logis, Cloud III 48 kHz mono, build b686ee4 (APO sama dengan dad2001). Skrip `guest-l2.ps1` (scratchpad, tidak di repo).
+
+**CPU `audiodg`** (persen satu core, waktu CPU proses selama 60 detik stream `mic_hold` terbuka, tiga kali per keadaan, efek mati dan rantai penuh diselang-seling):
+
+| Keadaan | Per run | Rata-rata | Level mic |
+| --- | --- | --- | --- |
+| Mic Studio tidak terpasang (efek bawaan Windows, Voice Clarity, aktif) | 26,97 / 27,91 / 28,22 | 27,70% | sekitar −150 dBFS (derau ruangan ditekan Voice Clarity) |
+| Terpasang, efek mati | 26,22 / 23,33 / 22,48 | 24,01% | −55 dBFS |
+| Terpasang, rantai penuh Hemat (HP 80 Hz, RNNoise, gate, EQ 3 band, kompresor, limiter) | 25,33 / 23,64 / 24,14 | 24,37% | −157 dBFS (derau ditekan, gate tertutup: rantai aktif) |
+
+Selisih rantai penuh terhadap efek mati 0,36 poin, lebih kecil dari sebaran antar-run (sekitar ±2 poin). Jadi biaya rantai Hemat tidak terukur di atas derau VM; sebagian besar CPU `audiodg` di VM adalah beban mesin audio dan USB virtual, bukan APO. Dengan Mic Studio terpasang, `audiodg` memakai sekitar 3,7 poin lebih sedikit daripada tanpa Mic Studio, karena Voice Clarity tidak lagi berjalan. Memori kerja `audiodg` 19,3 MB (terpasang) lawan 24,2 MB (tanpa). Sejalan dengan benchmark laptop (0,84% tenggat), tetapi angka final gerbang "CPU < 2% di profil Hemat" tetap diukur di laptop (Lapisan 3). Crash 0, `pending` 0.
+
+**Cabut-colok berulang.** Percobaan pertama memakai `pnputil /restart-device` pada perangkat USB induk, tetapi edisi Windows di VM menolak perintah itu ("This command is not supported on this OS product"); 20 siklus itu tidak sah. Percobaan kedua (`Disable-PnpDevice` pada perangkat USB induk saat stream terbuka) gagal di semua siklus dengan "Generic failure", sebabnya tidak diketahui (VM baru di-boot ulang); juga tidak sah, tetapi crash 0. Pemeriksaan terpisah sesudahnya: menonaktifkan fungsi audio (`MEDIA`) maupun `USB Composite Device` berhasil, endpoint mic hilang dan kembali dalam 1 detik.
+
+Percobaan ketiga, sah, 20 siklus. Tiap siklus: (a) stream `mic_hold` terbuka, sesudah 3 detik perangkat USB induk (`USB Composite Device` Cloud III) dinonaktifkan lalu diaktifkan lagi selagi stream berjalan, seperti headset dicabut di tengah panggilan; (b) sesudah stream selesai, perangkat dinonaktifkan lagi (endpoint diperiksa hilang) lalu diaktifkan; (c) setelah endpoint kembali, stream baru 10 detik diukur.
+
+| Hasil | Nilai |
+| --- | --- |
+| Nonaktif saat stream terbuka | 20 dari 20 berhasil, `mic_hold` keluar normal (exit 0, tanpa galat) |
+| Nonaktif saat diam, endpoint hilang | 20 dari 20 |
+| Endpoint kembali | 1 detik di semua siklus |
+| Level sesudah kembali (gain +12) | −40,8 … −43,2 dBFS (tanpa efek sekitar −55): efek tetap aktif |
+| PID `audiodg` | 4548 sepanjang uji (tidak di-restart) |
+| Crash `audiodg` | 0 |
+| Guard | `pending` 0, `disabled` false; health check `[]` |
+
+Batas: menonaktifkan perangkat lewat PnP tidak sama dengan cabut fisik (surprise removal). Cabut fisik dengan stream terbuka tetap diuji di PC utama (Lapisan 3).
+
+## Geser titik EQ dengan Mic Studio terpasang (2026-12-04)
+
+UI build dad2001 (`MicStudioUi.exe` rilis) dijalankan di sesi pengguna VM, input mouse dikirim dari dalam guest (`SetCursorPos`/`mouse_event`), layar 1024×768. Skrip `guest-eq.ps1` (scratchpad).
+
+| Langkah | Hasil |
+| --- | --- |
+| Pilih preset Voice Boost | `active.json` ditulis dengan 3 band EQ preset |
+| Geser titik 3,5 kHz (+2,5 dB) ke kiri atas | Kurva, tooltip, dan kartu Band 3 menjadi 1,5 kHz +11,7 dB; subjudul "Preset Voice Boost (edited)."; tombol Reset aktif; `active.json` berisi `freq_hz` 1500, `gain_db` 11,7 dalam 1 detik |
+| Reset | EQ kembali ke nilai preset (3,5 kHz +2,5 dB); ambang gate yang diubah sebelumnya (−90 dB) tetap, sesuai rancangan (Reset hanya EQ dan high-pass); tombol Reset kembali nonaktif |
+| Efek ke audio | Gate Voice Boost (−50 dB) menutup derau ruangan, jadi level awal tidak bisa dipakai (−69 lalu −92 dBFS). Ambang gate diturunkan lewat slider ke −90 dB. Titik 300 Hz digeser ke 100 Hz +11,9 dB, diukur, lalu Reset, dua kali: −60,2 / −60,1 dBFS (digeser) lawan −63,1 / −62,9 dBFS (Reset). Selisih sekitar 3 dB berulang, jadi perubahan dari UI sampai ke APO. Kecil karena sinyalnya derau ruangan, bukan suara |
+
+Catatan: sesudah diedit, preset Voice Boost di daftar tidak lagi tersorot (preset tidak sama persis dengan bawaan).
+
+## Pelepasan akhir (2026-12-04)
+
+`--uninstall --restart-audio`: exit 0, registry dipulihkan dan COM dihapus, shortcut Start menu dihapus, `install.json`, guard, dan `user\active.json` dihapus, data tersisa hanya `backups`. DLL dan `MicStudioUi.exe` tetap di Program Files (D37). Ekspor `FxProperties` kedua mic (Cloud III dan mic bawaan VM) identik dengan sebelum pemasangan. Crash `audiodg` 0. VM kini tanpa Mic Studio terpasang.
+
+## Paket pemasang Inno Setup (2026-12-04)
+
+`MicStudioSetup-0.1.0.exe` (7,7 MB, Inno Setup 6.7.3, D52) dari `scripts/build-installer.ps1`. Skrip uji `guest-setup.ps1`, `guest-wizard.ps1`, `guest-fail.ps1` (scratchpad). Sebelum uji, sisa berkas tidak terdaftar di `Program Files\MicStudio` dihapus agar pemasangan benar-benar bersih.
+
+| Uji | Hasil |
+| --- | --- |
+| Pasang diam (`/VERYSILENT`) | exit 0 dalam 14 s; APO pada Cloud III, `already_installed` false, audio direstart. Program Files berisi `MicStudio.exe`, `MicStudioUi.exe`, `MicStudioApo.dll`, `unins000.*`, semua milik Administrators tanpa hak tulis non-admin; `--status`: "DLL permissions: secure", health check `[]`. Shortcut ke `Program Files\MicStudio\MicStudioUi.exe`; entri Apps "MicStudio" 0.1.0 |
+| Gain sesudah pasang | efek mati (bawaan) −51,5 dBFS; `active.json` gain +12 ditulis pengguna non-admin: −41,3 dBFS. Crash 0 |
+| Pembaruan saat DLL dimuat `audiodg` dan stream terbuka | exit 0 dalam 9 s. DLL lama diganti nama menjadi `.old-<waktu>`, DLL baru disalin, `--install --restart-audio` (`already_installed` true), lalu `.old` terhapus. Stream yang terbuka berakhir dengan `0x88890004` (perangkat tidak valid) karena layanan audio direstart, seperti `--restart-audio`. Sesudahnya gain +12 tetap (−40,6 dBFS), health check `[]`, crash 0 |
+| Pelepasan diam | selesai dalam 11 s; `--uninstall --restart-audio` lebih dulu (registry dipulihkan, COM dihapus), lalu berkas dan folder Program Files dihapus tanpa perlu restart Windows; shortcut dan entri Apps hilang; data tersisa `backups`; `FxProperties` kedua mic identik dengan sebelum pasang; crash 0 |
+| Wizard pasang | UAC menampilkan "Publisher: Unknown" (paket belum ditandatangani). Wizard diuji lewat Task Scheduler (elevated, tanpa UAC): halaman "Ready to Install" dengan pesan mic default dan restart audio, lalu halaman selesai dengan kotak "Open MicStudio" tercentang; Finish membuka jendela MicStudio (Cloud III, efek mati, preset Flat) |
+| Windows Search sesudah pasang | salinan lepas exe uji dipindah dari folder yang diindeks; hasil teratas "MicStudio" adalah aplikasi (ikon MicStudio, aksi Open/Uninstall). `MicStudioApoHarness.exe` masih muncul sebagai berkas uji VM |
+| Wizard pelepas | konfirmasi "Remove MicStudio? ... Your backups ... are kept."; jendela MicStudio yang terbuka ditutup otomatis; "MicStudio was successfully removed"; semua bersih, `FxProperties` identik |
+| Pelepas gagal, APO masih terdaftar (A) | `MicStudio.exe` diganti program yang selalu gagal: pelepas batal, berkas, entri Apps, dan CLSID tetap ada; diulang dengan exe asli: bersih |
+| Pelepas gagal, registrasi sudah dilepas (B) | `--uninstall` manual lebih dulu (CLSID hilang), lalu exe gagal: pelepas lanjut dan menghapus berkas |
+
+Belum diuji: alur UAC biasa (wizard dijalankan dari proses tidak elevated, termasuk "Open MicStudio" sebagai pengguna asli tanpa admin), pemasangan oleh akun admin yang berbeda dari pengguna, dan PC utama.
+
+### Perbaikan setelah review kode PR #6 (2026-12-04)
+
+- Pelepas: bila `MicStudio.exe` hilang dan CLSID APO masih ada, pelepasan dibatalkan (sebelumnya DLL ikut terhapus). Log pelepas pindah ke `{tmp}` milik pelepas.
+- Pembaruan yang dibatalkan atau gagal saat menyalin: `DeinitializeSetup` mengembalikan DLL lama ke nama asli bila DLL baru tidak ada.
+- `--install` tanpa `--endpoint` memakai endpoint di `install.json` bila CLSID kita masih ada di sana (pembaruan setelah mic default berganti); mic itu dicabut memberi galat yang jelas. Tes: `install::tests::reinstall_uses_recorded_endpoint_not_new_default`, `recorded_endpoint_needs_both_record_and_clsid`.
+- RNNoise: tabel window/DCT diisi di `DenoiseFeatures::new`, bukan di thread audio.
+
+Uji di VM (paket bertanda tangan sertifikat uji, skrip `guest-r6.ps1`, Cloud III terpasang, 0 crash audiodg di semua uji):
+
+| Uji | Hasil |
+| --- | --- |
+| UAC dari proses tidak elevated, sertifikat uji dipercaya di VM | "Verified publisher: IkanAsinn Apps", nama program "MicStudio Setup". Tanpa sertifikat dipercaya: `UnknownError` (penerbit tidak dikenal) |
+| Tanda tangan berkas terpasang | MicStudio.exe, MicStudioUi.exe, MicStudioApo.dll, unins000.exe: `Valid`, cap waktu DigiCert |
+| Pasang bersih | exit 0, efek mati −52,7 dBFS, gain +12 −40,8 dBFS |
+| Pembaruan gagal saat menyalin (MicStudioUi.exe dikunci, Setup memilih Abort) | Percobaan pertama menemukan galat: path tanpa `\`, DLL lama dipindah ke `C:\Program Files\MicStudioMicStudioApo.dll`. Diperbaiki (`AddBackslash`). Ulang: exit 5, "DLL lama dikembalikan", DLL identik (SHA-256), gain tetap berlaku setelah restart audio (−38,1 dBFS) |
+| Pembaruan setelah mic default diganti ke mic VMware | Tetap di HyperX (`already_installed: true`), mic lain tidak disentuh, `.old` dihapus, gain −38,5 dBFS |
+| Pembaruan saat HyperX dinonaktifkan | `--install` gagal dengan "installed on a microphone that is not connected"; tidak ada yang dipasang di mic lain; setelah HyperX aktif lagi gain −39,0 dBFS. DLL `.old` tertinggal sampai pembaruan berikutnya atau pelepasan |
+| Pelepasan dengan MicStudio.exe disembunyikan | Pelepas exit 1, "pelepasan dibatalkan", semua berkas, CLSID, dan entri Apps tetap; APO tetap bekerja (−38,1 dBFS) |
+| Pembaruan ke build akhir lalu pelepasan biasa | `.old` dihapus; pelepasan menghapus folder, CLSID, entri Apps, dan CLSID di FxProperties. Sertifikat uji dihapus lagi dari VM |
+
+## UI: tipe dan Q dari kartu, Bandingkan A/B, preset baru (D54, 2026-12-04)
+
+Paket bertanda tangan dipasang diam-diam, lalu `MicStudioUi.exe` dari Program Files dijalankan sebagai pengguna biasa (tidak elevated) dan dikendalikan lewat UI Automation (skrip `guest-ui.ps1`: aksi aksesibel tombol dan kartu, ketik ke kolom nama, gulir daftar). Isi `user\active.json` dibaca setelah tiap langkah; level mic diukur dengan `mic_hold.exe` (derau ruangan, Cloud III).
+
+| Uji | Hasil |
+| --- | --- |
+| Pilih kartu Band 2 (Peak 300 Hz) | Kartu terpilih menampilkan tombol tipe dan Q; tooltip grafik ikut |
+| Tipe: Next, Previous, Next | `active.json`: `peak` -> `low_shelf` -> `peak` -> `low_shelf`; frekuensi, gain, dan Q tetap; kurva berubah bentuk |
+| Q: +, +, - | 1,2 -> 1,5 -> 1,9 -> 1,5; tooltip "Low shelf, Q 1.9" |
+| Bandingkan A/B: A = Voice Boost (diubah), B = Flat | Subjudul "Comparing: you hear B/A". B (Flat) -54,5 dBFS; A (gate -50 dB) -103 sampai -145 dBFS; tiap tukar langsung tertulis |
+| Done saat mendengar B | Flat tetap aktif, tombol kembali ke "Compare A/B" |
+| Preset baru, nama kosong | Ditolak: "Enter a name of 1 to 64 characters."; tidak ada berkas |
+| Preset baru "Test Preset", lalu nama sama lagi | `LocalAppData\MicStudio\presets\user-1.json` "Test Preset" dan `user-2.json` "Test Preset (2)"; preset aktif mengambil nama itu, Reset nonaktif |
+| Jendela ditutup dan dibuka lagi | Kedua preset ada di akhir daftar bertanda "yours"; memilih "Test Preset" menulis isinya ke `active.json` |
+| Akhir | Pelepasan bersih (CLSID dan FxProperties hilang), folder preset uji dihapus, 0 crash audiodg |
+
+Catatan: daftar preset tidak menggulir sendiri ke preset terpilih, jadi preset pengguna di akhir daftar baru terlihat setelah digulir.
+
+
+### Perbaikan setelah review kode kedua (2026-12-04)
+
+Paket tanpa tanda tangan dari build perbaikan, dipasang bersih di VM, lalu diuji dengan cara yang sama (`guest-r6.ps1`, `guest-ui.ps1`).
+
+| Uji | Hasil |
+| --- | --- |
+| Pasang bersih | exit 0, efek mati −54,1 dBFS, gain +12 −42,2 dBFS |
+| Pembaruan saat HyperX dinonaktifkan | `--install` gagal ("installed on a microphone that is not connected"). Pesan Setup (dari log, kotak pesan disembunyikan) kini menyarankan colok mic lalu jalankan Setup lagi, dan menjelaskan bahwa pembaruan tetap di mic yang sama. Setelah HyperX aktif lagi gain −41,4 dBFS |
+| Q band Peak 3,5 kHz dinaikkan ke 7,6, lalu tipe Next, Next, Previous, Previous | `active.json`: `low_shelf` q 0,707, `high_shelf` q 0,707, `low_shelf` q 0,707, `peak` q 0,707. Q tinggi tidak terbawa ke shelf |
+| Bandingkan A/B aktif (mendengar B = Warm), jendela ditutup (tombol X lewat UI Automation), dibuka lagi dari instance kedua | Header kembali "Compare A/B"; Warm tetap aktif |
+| New preset, ketik tanpa Enter, pindah ke Noise and Gate lalu kembali | Kolom nama tertutup, tombol New preset tampil lagi |
+| Preset baru bernama panjang | Nama terpotong "..." sebelum tag "yours"; nama aksesibel baris "..., your preset" |
+| Akhir | Pelepasan bersih (folder, CLSID, entri Apps, CLSID di FxProperties hilang), folder preset uji dihapus, 0 crash audiodg. Level mic sesudahnya −70 sampai −96 dBFS per detik (derau ruangan, tidak senyap) |
+
+Belum diuji di VM: pesan saat DLL lama gagal dikembalikan (butuh rename yang gagal saat rollback, sulit dipicu) dan A/B saat penulisan gagal (dicakup tes `failed_write_ends_ab_compare`).

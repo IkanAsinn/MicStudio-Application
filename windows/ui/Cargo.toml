@@ -16,11 +16,25 @@ path = "src/main.rs"
 [dependencies]
 preset.workspace = true
 dsp-core.workspace = true
+# Lokasi data (D42) dan aturan autostart; bagian portabelnya diuji di Linux.
+micstudio-app.workspace = true
+# Daftar cadangan untuk layar Cadangan (hanya baca).
+backup.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Lokasi `user\active.json` sama persis dengan pemasang dan APO (D42).
-micstudio-app.workspace = true
 micstudio-apo.workspace = true
+# Ikon tray, menu, dan pesan antar-instance (D46).
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 # Hanya backend winit + renderer software: tanpa Qt, tanpa OpenGL (D43).
 slint = { version = "1.19", default-features = false, features = [
     "std",

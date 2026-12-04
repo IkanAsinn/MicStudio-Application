@@ -32,3 +32,15 @@ target_link_options(MicStudioApo PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT /CETCO
 # synchronization: WaitOnAddress/WakeByAddress* yang dipakai std Rust.
 target_link_libraries(MicStudioApo PRIVATE "${RUST_LIB}" audiobaseprocessingobject audiomediatypecrt
                       ole32 shell32 uuid ws2_32 userenv ntdll bcrypt advapi32 synchronization)
+
+# Harness Lapisan 1 (windows/apo/harness, DECISIONS D50): memuat DLL di atas
+# lewat LoadLibrary, tanpa registrasi. Tidak ditautkan ke DLL.
+option(MICSTUDIO_BUILD_HARNESS "Bangun MicStudioApoHarness.exe" ON)
+if(MICSTUDIO_BUILD_HARNESS)
+  add_executable(MicStudioApoHarness ${CMAKE_SOURCE_DIR}/../harness/apo_harness.cpp)
+  set_property(TARGET MicStudioApoHarness PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+  target_compile_definitions(MicStudioApoHarness PRIVATE UNICODE _UNICODE)
+  target_compile_options(MicStudioApoHarness PRIVATE /W4 /permissive- /EHsc)
+  target_link_libraries(MicStudioApoHarness PRIVATE audiomediatypecrt ole32 uuid shell32)
+  add_dependencies(MicStudioApoHarness MicStudioApo)
+endif()

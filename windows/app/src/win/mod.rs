@@ -11,6 +11,7 @@ pub mod notify;
 pub mod platform;
 pub mod reg;
 pub mod secure_dir;
+pub mod shortcut;
 pub mod user_sid;
 pub mod volume;
 

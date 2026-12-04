@@ -1,7 +1,8 @@
 # CI Mic Studio.
 # - ubuntu: gerbang utama (fmt, clippy, tes, miri, fuzz singkat, benchmark tenggat relatif).
 # - windows-latest: tes portabel di Windows + kompilasi modul Windows dan shim C++.
-#   Ini BUKAN pengujian APO di audiodg; lihat NEXT_STEPS_WINDOWS.md.
+#   Juga harness L1 (D50): DLL APO dimuat tanpa registrasi. Ini BUKAN
+#   pengujian APO di audiodg; lihat NEXT_STEPS_WINDOWS.md.
 name: ci
 
 on:
@@ -74,10 +75,15 @@ jobs:
           Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Lib" -Recurse -Filter *.lib |
             Where-Object { $_.FullName -match 'um\\x64' -and $_.Name -match 'audio|apo' } |
             ForEach-Object { $_.FullName }
-      - name: Build DLL APO (shim COM C++ + staticlib Rust; dibangun, BELUM DIJALANKAN)
+      - name: Build DLL APO dan harness L1 (shim COM C++ + staticlib Rust)
         run: |
           cmake -S windows/apo/shim -B build/shim -A x64
           cmake --build build/shim --config Release
+      # Lapisan 1 (D50): DLL dimuat lewat LoadLibrary tanpa registrasi COM.
+      # Mode aktif menulis lalu menghapus berkas uji di ProgramData\MicStudio
+      # pada runner sekali pakai.
+      - name: Harness L1 (DLL sungguhan, mode salin + aktif)
+        run: build\shim\Release\MicStudioApoHarness.exe build\shim\Release\MicStudioApo.dll --active
       - name: DLL dan exe tidak bergantung pada VC++ Redistributable
         shell: pwsh
         run: |

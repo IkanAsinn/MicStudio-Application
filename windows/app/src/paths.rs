@@ -23,6 +23,8 @@ pub const DLL_NAME: &str = if cfg!(debug_assertions) {
 };
 pub const DLL_NAME_RELEASE: &str = "MicStudioApo.dll";
 pub const DLL_NAME_DEBUG: &str = "MicStudioApo-debug.dll";
+/// Jendela dan tray; disalin pemasang ke samping DLL, tujuan shortcut (D51).
+pub const WINDOW_EXE_NAME: &str = "MicStudioUi.exe";
 
 /// Bangun [`Paths`] dari folder dasar (`ProgramData` dan `ProgramFiles`).
 pub fn paths_from(program_data: &Path, program_files: &Path) -> Paths {
@@ -50,6 +52,20 @@ pub fn system_paths() -> Option<Paths> {
     Some(paths_from(&pd, &pf))
 }
 
+/// Subfolder preset pengguna di `LocalAppData\MicStudio` (D54).
+pub const USER_PRESETS_DIR_NAME: &str = "presets";
+
+/// Folder preset pengguna: `LocalAppData\MicStudio\presets` milik akun yang
+/// sedang login (BELUM DIUJI DI WINDOWS). Bukan `ProgramData`: preset pengguna
+/// tidak pernah dibaca APO (yang dibaca hanya `userctive.json`), jadi cukup
+/// di profil pengguna, tanpa hak admin, dan tidak dihapus pelepas.
+#[cfg(windows)]
+pub fn user_presets_dir() -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
+    let base = crate::win::known_folder(&FOLDERID_LocalAppData)?;
+    Some(base.join(APP_DIR_NAME).join(USER_PRESETS_DIR_NAME))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,5 +86,18 @@ mod tests {
         // CMake memberi nama yang sama per profil.
         let cmake = include_str!("../../apo/shim/CMakeLists.txt");
         assert!(cmake.contains("OUTPUT_NAME \"MicStudioApo-debug\""));
+    }
+
+    /// Paket Inno Setup (D52) menyalin isi berkas ini; harus tetap sepakat.
+    #[test]
+    fn installer_script_matches_paths_and_clsid() {
+        let iss = include_str!("../../installer/MicStudio.iss");
+        assert!(iss.contains(&format!("DefaultDirName={{commonpf64}}\\{APP_DIR_NAME}")));
+        assert!(iss.contains(&format!("DllName = '{DLL_NAME_RELEASE}'")));
+        assert!(iss.contains(&format!("\\{WINDOW_EXE_NAME}\"; DestDir")));
+        assert!(iss.contains(&format!(
+            "ApoClsidKey = 'SOFTWARE\\Classes\\CLSID\\{}'",
+            micstudio_apo::clsid::CLSID_RELEASE
+        )));
     }
 }

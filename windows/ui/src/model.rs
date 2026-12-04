@@ -1,15 +1,15 @@
 //! Model tampilan portabel (tanpa Slint, diuji di Linux): geometri kurva EQ,
-//! teks kartu band, dan format angka gaya Indonesia (koma desimal).
+//! teks kartu band, dan format angka (titik desimal, teks UI berbahasa Inggris).
 //!
 //! Kurva dihitung dari koefisien biquad yang sama dengan `dsp-core`
 //! ([`dsp_core::biquad::Coeffs`]), jadi grafik menggambarkan apa yang
 //! benar-benar diproses: blok high-pass rantai ditambah semua band EQ.
 
 use dsp_core::biquad::Coeffs;
-use dsp_core::params::BandKind;
-use preset::schema::{BandType, Preset};
+use dsp_core::params::{limits, BandKind};
+use preset::schema::{Band, BandType, Preset};
 
-/// Sample rate rantai (Cloud III, 48 kHz).
+/// Sample rate rantai (48 kHz).
 const SAMPLE_RATE: f32 = dsp_core::SAMPLE_RATE as f32;
 /// Rentang frekuensi grafik (Hz).
 pub const F_MIN: f32 = 20.0;
@@ -120,10 +120,126 @@ pub fn eq_curve(p: &Preset, plot: Plot, points: usize) -> Curve {
     }
 }
 
-/// Angka dengan koma desimal, `decimals` digit.
+/// Titik terdekat dari posisi (`px`, `py`, piksel area grafik) dalam jarak
+/// `radius` piksel. Hasilnya indeks band di `preset.eq`.
+pub fn nearest_node(nodes: &[Node], px: f32, py: f32, radius: f32) -> Option<usize> {
+    nodes
+        .iter()
+        .map(|n| (n.band, (n.x - px).hypot(n.y - py)))
+        .filter(|(_, d)| d.is_finite() && *d <= radius)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(band, _)| band)
+}
+
+/// Bulatkan frekuensi ke 3 angka penting (mis. 1234 Hz menjadi 1230 Hz).
+fn round_freq(f: f32) -> f32 {
+    let step = 10f32.powi(f.log10().floor() as i32 - 2).max(1.0);
+    (f / step).round() * step
+}
+
+/// Band setelah titiknya digeser `dx`, `dy` (pecahan lebar dan tinggi grafik,
+/// relatif terhadap posisi saat ditekan): geser mendatar mengubah frekuensi
+/// pada skala log, tegak mengubah gain. Band tanpa gain (high-pass,
+/// low-pass) hanya berubah frekuensinya. Hasil selalu di dalam batas preset;
+/// gain di luar rentang grafik dari preset impor tidak dipotong mendadak.
+pub fn drag_band(start: Band, dx: f32, dy: f32) -> Band {
+    let (dx, dy) = (
+        if dx.is_finite() { dx } else { 0.0 },
+        if dy.is_finite() { dy } else { 0.0 },
+    );
+    let (f_lo, f_hi) = limits::BAND_FREQ_HZ;
+    let freq = (start.freq_hz * (F_MAX / F_MIN).powf(dx)).clamp(f_lo, f_hi);
+    let mut b = Band {
+        freq_hz: round_freq(freq).clamp(f_lo, f_hi),
+        ..start
+    };
+    if matches!(
+        start.kind,
+        BandType::Peak | BandType::LowShelf | BandType::HighShelf
+    ) {
+        let lo = (-DB_RANGE).min(start.gain_db).max(limits::BAND_GAIN_DB.0);
+        let hi = DB_RANGE.max(start.gain_db).min(limits::BAND_GAIN_DB.1);
+        let g = (start.gain_db - dy * 2.0 * DB_RANGE).clamp(lo, hi);
+        b.gain_db = (g * 10.0).round() / 10.0;
+    }
+    b
+}
+
+/// Urutan tipe band saat diganti dari kartu.
+pub const BAND_KINDS: [BandType; 5] = [
+    BandType::Peak,
+    BandType::LowShelf,
+    BandType::HighShelf,
+    BandType::HighPass,
+    BandType::LowPass,
+];
+
+/// Band dengan tipe berikutnya (`step` > 0) atau sebelumnya (`step` < 0) di
+/// [`BAND_KINDS`], berputar. Frekuensi dan gain dipertahankan (gain diabaikan
+/// oleh high-pass dan low-pass, dan kembali berlaku bila tipenya dikembalikan).
+/// Q dikembalikan ke [`DEFAULT_Q`] bila tipe baru bukan Peak: Q tinggi dari
+/// Peak yang sempit akan menjadi puncak resonansi tajam pada shelf, high-pass,
+/// dan low-pass, dan setiap klik langsung terdengar di mic.
+pub fn cycle_kind(b: Band, step: i32) -> Band {
+    let n = BAND_KINDS.len() as i32;
+    let i = BAND_KINDS.iter().position(|k| *k == b.kind).unwrap_or(0) as i32;
+    let kind = BAND_KINDS[(i + step.signum()).rem_euclid(n) as usize];
+    let q = if kind == b.kind || kind == BandType::Peak {
+        b.q
+    } else {
+        DEFAULT_Q
+    };
+    Band { kind, q, ..b }
+}
+
+/// Q tanpa puncak resonansi (Butterworth) untuk shelf, high-pass, dan low-pass.
+pub const DEFAULT_Q: f32 = 0.707;
+
+/// Teks Q untuk kartu dan tooltip: dua desimal, tanpa nol di belakang.
+pub fn q_label(q: f32) -> String {
+    format!(
+        "Q {}",
+        num(q, 2).trim_end_matches('0').trim_end_matches('.')
+    )
+}
+
+/// Faktor satu langkah Q (sekitar sepertiga oktaf lebar pita).
+const Q_STEP: f32 = 1.25;
+
+/// Bulatkan Q: 0,05 di bawah 1, 0,1 di atasnya.
+fn round_q(q: f32) -> f32 {
+    let step = if q < 1.0 { 0.05 } else { 0.1 };
+    ((q / step).round() * step * 100.0).round() / 100.0
+}
+
+/// Band dengan Q satu langkah lebih besar (`step` > 0) atau lebih kecil.
+/// Dibulatkan dan selalu di dalam batas preset; nilai tidak sah menjadi 0,707.
+pub fn step_q(b: Band, step: i32) -> Band {
+    let (lo, hi) = limits::BAND_Q;
+    let q = if b.q.is_finite() {
+        b.q.clamp(lo, hi)
+    } else {
+        core::f32::consts::FRAC_1_SQRT_2
+    };
+    let s = step.signum();
+    let mut next = round_q(q * Q_STEP.powi(s)).clamp(lo, hi);
+    if s != 0 && next == round_q(q) {
+        // Pembulatan menahan nilai di tempat: maju satu langkah bulat.
+        let unit = if q < 1.0 { 0.05 } else { 0.1 };
+        next = round_q(q + unit * s as f32).clamp(lo, hi);
+    }
+    Band { q: next, ..b }
+}
+
+/// Bagian EQ preset (high-pass rantai dan band) berbeda dari `base`.
+pub fn eq_differs(p: &Preset, base: &Preset) -> bool {
+    p.eq != base.eq || p.high_pass != base.high_pass
+}
+
+/// Angka dengan titik desimal (teks UI berbahasa Inggris), `decimals` digit.
 pub fn num(v: f32, decimals: usize) -> String {
     let v = if v.is_finite() { v } else { 0.0 };
-    format!("{v:.decimals$}").replace('.', ",")
+    format!("{v:.decimals$}")
 }
 
 /// Angka dengan tanda (`+2,5`, `-3,0`, `0,0`).
@@ -134,7 +250,7 @@ pub fn signed(v: f32, decimals: usize) -> String {
     } else if s
         .trim_start_matches('-')
         .chars()
-        .all(|c| c == '0' || c == ',')
+        .all(|c| c == '0' || c == '.')
     {
         num(0.0, decimals)
     } else {
@@ -163,6 +279,10 @@ pub struct BandCard {
     pub kind: String,
     pub freq: String,
     pub detail: String,
+    /// Gain saja (`-3.0 dB`), kosong untuk tipe tanpa gain.
+    pub gain: String,
+    /// Q saja (`Q 1.2`), kosong untuk high-pass rantai.
+    pub q: String,
     /// Indeks di `preset.eq`, atau `None` untuk high-pass rantai.
     pub band: Option<usize>,
 }
@@ -186,20 +306,31 @@ pub fn band_cards(p: &Preset) -> Vec<BandCard> {
             kind: "High-pass".into(),
             freq: freq(p.high_pass.freq_hz),
             detail: "12 dB/oct".into(),
+            gain: String::new(),
+            q: String::new(),
             band: None,
         });
     }
     for (i, b) in p.eq.iter().enumerate() {
-        let detail = match b.kind {
-            BandType::Peak => format!("{} dB, Q {}", signed(b.gain_db, 1), num(b.q, 1)),
-            BandType::LowShelf | BandType::HighShelf => format!("{} dB", signed(b.gain_db, 1)),
-            BandType::HighPass | BandType::LowPass => format!("Q {}", num(b.q, 1)),
+        let q = q_label(b.q);
+        let gain = match b.kind {
+            BandType::Peak | BandType::LowShelf | BandType::HighShelf => {
+                format!("{} dB", signed(b.gain_db, 1))
+            }
+            BandType::HighPass | BandType::LowPass => String::new(),
+        };
+        let detail = if gain.is_empty() {
+            q.clone()
+        } else {
+            format!("{gain}, {q}")
         };
         v.push(BandCard {
             title: String::new(),
             kind: kind_label(b.kind).into(),
             freq: freq(b.freq_hz),
             detail,
+            gain,
+            q,
             band: Some(i),
         });
     }
@@ -273,15 +404,15 @@ mod tests {
     }
 
     #[test]
-    fn number_formatting_uses_decimal_comma() {
-        assert_eq!(num(2.5, 1), "2,5");
-        assert_eq!(signed(2.5, 1), "+2,5");
-        assert_eq!(signed(-3.0, 1), "-3,0");
-        assert_eq!(signed(-0.01, 1), "0,0");
-        assert_eq!(signed(0.0, 1), "0,0");
-        assert_eq!(num(f32::NAN, 1), "0,0");
+    fn number_formatting_uses_decimal_point() {
+        assert_eq!(num(2.5, 1), "2.5");
+        assert_eq!(signed(2.5, 1), "+2.5");
+        assert_eq!(signed(-3.0, 1), "-3.0");
+        assert_eq!(signed(-0.01, 1), "0.0");
+        assert_eq!(signed(0.0, 1), "0.0");
+        assert_eq!(num(f32::NAN, 1), "0.0");
         assert_eq!(freq(80.0), "80 Hz");
-        assert_eq!(freq(3500.0), "3,5 kHz");
+        assert_eq!(freq(3500.0), "3.5 kHz");
         assert_eq!(freq(10000.0), "10 kHz");
     }
 
@@ -295,7 +426,202 @@ mod tests {
         assert_eq!(cards[0].band, None);
         assert_eq!(cards[1].title, "Band 2");
         assert_eq!(cards[1].band, Some(0));
-        assert_eq!(cards[1].detail, "-3,0 dB, Q 1,2");
+        assert_eq!(cards[1].detail, "-3.0 dB, Q 1.2");
+    }
+
+    #[test]
+    fn card_shows_gain_and_q_for_every_kind() {
+        let mut b = peak(1000.0, -3.0);
+        b.q = 0.75;
+        let p = Preset {
+            eq: vec![
+                b,
+                Band {
+                    kind: BandType::LowShelf,
+                    ..b
+                },
+                Band {
+                    kind: BandType::LowPass,
+                    ..b
+                },
+            ],
+            ..builtin("flat").unwrap().preset
+        };
+        let cards = band_cards(&p);
+        assert_eq!(cards[0].detail, "-3.0 dB, Q 0.75");
+        assert_eq!(cards[1].kind, "Low shelf");
+        assert_eq!(cards[1].detail, "-3.0 dB, Q 0.75");
+        assert_eq!(cards[2].kind, "Low-pass");
+        assert_eq!(cards[2].detail, "Q 0.75");
+        assert_eq!(cards[2].gain, "");
+        assert_eq!(cards[0].q, "Q 0.75");
+    }
+
+    #[test]
+    fn kind_cycles_both_ways_and_keeps_values() {
+        let b = Band {
+            q: 8.0,
+            ..peak(500.0, 2.0)
+        };
+        let mut k = b;
+        for want in [
+            BandType::LowShelf,
+            BandType::HighShelf,
+            BandType::HighPass,
+            BandType::LowPass,
+            BandType::Peak,
+        ] {
+            k = cycle_kind(k, 1);
+            assert_eq!(k.kind, want);
+            assert_eq!((k.freq_hz, k.gain_db), (b.freq_hz, b.gain_db));
+            // Q tinggi tidak dibawa ke tipe selain Peak (tanpa puncak resonansi).
+            assert_eq!(k.q, DEFAULT_Q);
+        }
+        assert_eq!(cycle_kind(b, -1).kind, BandType::LowPass);
+        assert_eq!(cycle_kind(b, -1).q, DEFAULT_Q);
+        // Tipe yang sama atau kembali ke Peak: Q dipertahankan.
+        assert_eq!(cycle_kind(b, 0), b);
+        let lp = Band {
+            kind: BandType::LowPass,
+            q: 2.0,
+            ..b
+        };
+        assert_eq!(cycle_kind(lp, 1).q, 2.0);
+    }
+
+    #[test]
+    fn q_steps_are_rounded_monotonic_and_bounded() {
+        let b = peak(1000.0, 0.0);
+        assert_eq!(step_q(b, 1).q, 1.3);
+        assert_eq!(step_q(b, -1).q, 0.8);
+        assert_eq!(step_q(b, 0).q, 1.0);
+        // Naik terus sampai batas atas, turun terus sampai batas bawah.
+        let (lo, hi) = limits::BAND_Q;
+        let mut up = b;
+        for _ in 0..60 {
+            let n = step_q(up, 1);
+            assert!(n.q > up.q || n.q == hi, "{} -> {}", up.q, n.q);
+            up = n;
+        }
+        assert_eq!(up.q, hi);
+        let mut down = b;
+        for _ in 0..60 {
+            let n = step_q(down, -1);
+            assert!(n.q < down.q || n.q == lo, "{} -> {}", down.q, n.q);
+            down = n;
+        }
+        assert_eq!(down.q, lo);
+        for bad in [f32::NAN, f32::INFINITY, -1.0, 1000.0] {
+            let r = step_q(Band { q: bad, ..b }, 1);
+            assert!(r.q.is_finite() && (lo..=hi).contains(&r.q), "{bad}");
+        }
+        // Hasil selalu lolos validasi preset.
+        let mut p = builtin("voice-boost").unwrap().preset;
+        for i in 0..p.eq.len() {
+            p.eq[i] = cycle_kind(step_q(p.eq[i], 1), 1);
+        }
+        p.validate().unwrap();
+    }
+
+    fn peak(freq_hz: f32, gain_db: f32) -> Band {
+        Band {
+            kind: BandType::Peak,
+            freq_hz,
+            gain_db,
+            q: 1.0,
+        }
+    }
+
+    #[test]
+    fn drag_moves_frequency_on_log_scale_and_gain_vertically() {
+        let b = peak(1000.0, 0.0);
+        assert_eq!(drag_band(b, 0.0, 0.0), b, "tanpa geseran tidak berubah");
+        // Satu dekade = 1/3 lebar grafik (20 Hz..20 kHz).
+        assert_eq!(drag_band(b, 1.0 / 3.0, 0.0).freq_hz, 10_000.0);
+        assert_eq!(drag_band(b, -1.0 / 3.0, 0.0).freq_hz, 100.0);
+        // Ke atas (dy negatif) menaikkan gain; seperempat tinggi = 6 dB.
+        assert_eq!(drag_band(b, 0.0, -0.25).gain_db, 6.0);
+        assert_eq!(drag_band(b, 0.0, 0.25).gain_db, -6.0);
+        assert_eq!(drag_band(b, 0.0, 0.0).q, 1.0, "Q tidak disentuh");
+        // Dibulatkan: 3 angka penting dan 0,1 dB.
+        let r = drag_band(peak(1234.0, 0.0), 0.0, -0.0123);
+        assert_eq!(r.freq_hz, 1230.0);
+        assert_eq!(r.gain_db, 0.3);
+    }
+
+    #[test]
+    fn drag_stays_inside_limits() {
+        let b = peak(1000.0, 0.0);
+        let far = drag_band(b, 5.0, -5.0);
+        assert_eq!(far.freq_hz, limits::BAND_FREQ_HZ.1);
+        assert_eq!(far.gain_db, DB_RANGE);
+        let low = drag_band(b, -5.0, 5.0);
+        assert_eq!(low.freq_hz, limits::BAND_FREQ_HZ.0);
+        assert_eq!(low.gain_db, -DB_RANGE);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(drag_band(b, bad, bad), b);
+        }
+        // Gain preset impor di luar rentang grafik tidak dipotong ke 12 dB.
+        let big = peak(1000.0, 18.0);
+        assert_eq!(drag_band(big, 0.0, 0.0).gain_db, 18.0);
+        assert_eq!(drag_band(big, 0.0, -1.0).gain_db, 18.0);
+        // High-pass di EQ hanya berubah frekuensinya.
+        let hp = Band {
+            kind: BandType::HighPass,
+            freq_hz: 100.0,
+            gain_db: 0.0,
+            q: 0.7,
+        };
+        assert_eq!(drag_band(hp, 0.0, -0.5).gain_db, 0.0);
+        // Hasil selalu lolos validasi preset.
+        let mut p = builtin("voice-boost").unwrap().preset;
+        for (i, (dx, dy)) in [(3.0, -3.0), (-3.0, 3.0), (0.37, 0.11)]
+            .into_iter()
+            .enumerate()
+        {
+            let k = i % p.eq.len();
+            p.eq[k] = drag_band(p.eq[k], dx, dy);
+            p.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn nearest_node_within_radius() {
+        let nodes = [
+            Node {
+                x: 100.0,
+                y: 50.0,
+                band: 0,
+            },
+            Node {
+                x: 110.0,
+                y: 50.0,
+                band: 1,
+            },
+            Node {
+                x: 400.0,
+                y: 80.0,
+                band: 2,
+            },
+        ];
+        assert_eq!(nearest_node(&nodes, 108.0, 52.0, 14.0), Some(1));
+        assert_eq!(nearest_node(&nodes, 395.0, 85.0, 14.0), Some(2));
+        assert_eq!(nearest_node(&nodes, 250.0, 50.0, 14.0), None);
+        assert_eq!(nearest_node(&[], 0.0, 0.0, 14.0), None);
+        assert_eq!(nearest_node(&nodes, f32::NAN, 0.0, 14.0), None);
+    }
+
+    #[test]
+    fn eq_difference_ignores_dynamics() {
+        let base = builtin("voice-boost").unwrap().preset;
+        let mut p = base.clone();
+        p.gate.threshold_db = -30.0;
+        assert!(!eq_differs(&p, &base));
+        p.eq[0].gain_db += 1.0;
+        assert!(eq_differs(&p, &base));
+        let mut h = base.clone();
+        h.high_pass.freq_hz = 120.0;
+        assert!(eq_differs(&h, &base));
     }
 
     #[test]

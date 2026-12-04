@@ -81,12 +81,12 @@ fn process_path_does_not_allocate() {
     let (mut tx, mut rx) = exchange::channel(neutral);
     let mut buf = vec![0.1f32; 4096];
 
-    // Pemanasan: frame pertama RNNoise di thread ini membuat rencana FFT
-    // thread-local (alokasi sekali, tercatat di DECISIONS.md).
+    // Frame pertama juga bebas alokasi: rencana FFT RNNoise dibuat saat
+    // `Processor::new` (salinan nnnoiseless, D8), bukan thread-local.
     proc.apply_compiled(&full);
     proc.set_effects_enabled(true);
-    let warm = watched(|| proc.process(&mut buf[..960]));
-    eprintln!("alokasi saat pemanasan (frame pertama): {warm}");
+    let first = watched(|| proc.process(&mut buf[..960]));
+    assert_eq!(first, 0, "frame pertama melakukan {first} alokasi");
 
     tx.publish(full);
     let n = watched(|| {
@@ -112,6 +112,32 @@ fn process_path_does_not_allocate() {
     assert_eq!(n, 0, "jalur proses melakukan {n} alokasi");
 }
 
+/// audiodg bisa memindahkan stream ke thread lain: frame pertama di thread
+/// baru pun tidak boleh mengalokasikan (D8).
+#[test]
+fn new_audio_thread_does_not_allocate() {
+    let mut proc = Processor::new(48_000, NsProfile::Hemat).unwrap();
+    proc.apply_compiled(&CompiledParams::compile(&full_params(), 48_000));
+    proc.set_effects_enabled(true);
+    let mut buf = vec![0.2f32; 2048];
+    proc.process(&mut buf);
+    for _ in 0..2 {
+        let (p, b, n) = std::thread::scope(|s| {
+            s.spawn(move || {
+                let mut p = proc;
+                let mut b = buf;
+                let n = watched(|| p.process(&mut b));
+                (p, b, n)
+            })
+            .join()
+            .unwrap()
+        });
+        assert_eq!(n, 0, "thread baru melakukan {n} alokasi");
+        proc = p;
+        buf = b;
+    }
+}
+
 #[test]
 fn publish_side_does_not_allocate() {
     let c = CompiledParams::compile(&ChainParams::default(), 48_000);
@@ -132,4 +158,28 @@ fn compile_does_not_allocate() {
         let _ = std::hint::black_box(CompiledParams::compile(&p, 48_000));
     });
     assert_eq!(n, 0);
+}
+
+/// Jalur penyesuaian format (D49): mic stereo/array dan rate selain 48 kHz.
+#[test]
+fn format_adapter_does_not_allocate() {
+    for (rate, ch) in [(44_100u32, 2u32), (16_000, 1), (48_000, 4), (96_000, 2)] {
+        let mut a = dsp_core::FormatAdapter::new(rate, ch).unwrap();
+        let mut proc = Processor::new(48_000, NsProfile::Hemat).unwrap();
+        proc.apply_compiled(&CompiledParams::compile(&full_params(), 48_000));
+        proc.set_effects_enabled(true);
+        proc.reset();
+        let frames = rate as usize / 100;
+        let mut buf = vec![0.01f32; 3_000 * ch as usize];
+        let n = watched(|| {
+            for i in 0..50 {
+                let len = (frames + i % 7) * ch as usize;
+                a.process(&mut buf[..len], &mut proc);
+            }
+            // Panggilan lebih panjang dari satu potongan internal.
+            a.process(&mut buf, &mut proc);
+            a.reset();
+        });
+        assert_eq!(n, 0, "{rate} Hz {ch} kanal: {n} alokasi");
+    }
 }

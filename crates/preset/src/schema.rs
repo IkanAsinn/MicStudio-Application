@@ -239,7 +239,7 @@ impl Preset {
         if self.eq.len() > dp::MAX_EQ_BANDS {
             return Err(Error::invalid(
                 "eq",
-                format!("maksimum {} band", dp::MAX_EQ_BANDS),
+                format!("maximum {} bands", dp::MAX_EQ_BANDS),
             ));
         }
         for (i, b) in self.eq.iter().enumerate() {
@@ -340,12 +340,12 @@ fn truncate(s: &str) -> String {
 
 fn range(field: &str, v: f32, (lo, hi): (f32, f32)) -> Result<()> {
     if !v.is_finite() {
-        return Err(Error::invalid(field, "bukan angka finite"));
+        return Err(Error::invalid(field, "not a finite number"));
     }
     if v < lo || v > hi {
         return Err(Error::invalid(
             field,
-            format!("{v} di luar rentang {lo}..{hi}"),
+            format!("{v} outside range {lo}..{hi}"),
         ));
     }
     Ok(())
@@ -360,11 +360,11 @@ pub fn validate_name(name: &str) -> Result<()> {
     if n > MAX_NAME_CHARS {
         return Err(Error::invalid(
             "name",
-            format!("lebih dari {MAX_NAME_CHARS} karakter"),
+            format!("more than {MAX_NAME_CHARS} characters"),
         ));
     }
     if name.chars().any(|c| c.is_control() || is_bidi_control(c)) {
-        return Err(Error::invalid("name", "berisi karakter kontrol"));
+        return Err(Error::invalid("name", "contains control characters"));
     }
     Ok(())
 }
@@ -406,7 +406,7 @@ pub(crate) fn parse_envelope<'a>(
     match header.version.as_ref().and_then(|v| v.as_u64()) {
         Some(v) if v == version as u64 => {}
         Some(v) => return Err(Error::UnsupportedVersion(v.min(u32::MAX as u64) as u32)),
-        None => return Err(Error::invalid("version", "wajib bilangan bulat")),
+        None => return Err(Error::invalid("version", "must be an integer")),
     }
     Ok(text)
 }

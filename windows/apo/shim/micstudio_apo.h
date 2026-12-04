@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define MSAPO_ABI_VERSION 2u
+#define MSAPO_ABI_VERSION 3u
 #define MSAPO_OK 0
 #define MSAPO_PASSTHROUGH 1
 #define MSAPO_E_INVALID (-1)
@@ -33,6 +33,8 @@ void msapo_set_effects_enabled(const MsApo* h, int32_t enabled);
 void msapo_reset(const MsApo* h);
 uint32_t msapo_latency_frames(const MsApo* h);
 int32_t msapo_is_poisoned(const MsApo* h);
+// 1 = format perangkat bisa diproses (mono/multikanal, rate yang didukung; D49).
+int32_t msapo_format_supported(uint32_t sample_rate, uint32_t channels);
 
 #ifdef __cplusplus
 }

@@ -3,7 +3,7 @@
 //!
 //! Jendela berjalan sebagai pengguna biasa. Folder `user` dibuat dan diberi
 //! hak oleh pemasang (admin); jendela tidak pernah membuat folder itu
-//! sendiri. Bila folder tidak ada, Mic Studio dianggap belum terpasang dan
+//! sendiri. Bila folder tidak ada, MicStudio dianggap belum terpasang dan
 //! perubahan tetap di memori (pratinjau).
 //!
 //! Pembacaan memakai aturan yang sama dengan APO (tanpa mengikuti tautan,
@@ -24,7 +24,7 @@ use preset::settings::{parse_active, ActiveConfig, MAX_ACTIVE_BYTES};
 pub enum Loaded {
     /// Berkas sah: inilah yang sedang diterapkan APO.
     Valid(ActiveConfig),
-    /// Folder `user` tidak ada: Mic Studio belum terpasang.
+    /// Folder `user` tidak ada: MicStudio belum terpasang.
     NotInstalled,
     /// Folder ada, tetapi berkas hilang, rusak, atau berupa tautan. APO
     /// menganggapnya efek mati (fail-open). Alasan untuk diagnosis.
@@ -118,24 +118,24 @@ impl Link {
     pub fn status(&self) -> (bool, String) {
         match self {
             Link::Saved | Link::Loaded => {
-                (true, "Tersambung: perubahan langsung diterapkan ke mic.".into())
+                (true, "Connected: changes are applied to the mic right away.".into())
             }
             Link::Unreadable => (
                 false,
-                "Setelan aktif tidak terbaca, jadi efek mati. Ubah setelan apa pun untuk menulis ulang."
+                "The active settings cannot be read, so effects are off. Change any setting to write them again."
                     .into(),
             ),
             Link::NotInstalled => (
                 false,
-                "Mic Studio belum terpasang: perubahan hanya pratinjau dan tidak sampai ke mic."
+                "MicStudio is not installed: changes are a preview only and do not reach the mic."
                     .into(),
             ),
             Link::Denied => (
                 false,
-                "Akun Windows ini tidak diizinkan mengubah setelan mic. Minta admin memasang ulang Mic Studio untuk akun ini (MicStudio.exe --install --user-sid <SID akun ini>)."
+                "This Windows account is not allowed to change the mic settings. Ask an admin to reinstall MicStudio for this account (MicStudio --install --user-sid <SID of this account>)."
                     .into(),
             ),
-            Link::Error(e) => (false, format!("Gagal menyimpan setelan: {e}")),
+            Link::Error(e) => (false, format!("Failed to save settings: {e}")),
         }
     }
 }
@@ -306,6 +306,6 @@ mod tests {
             assert!(!l.status().0, "{l:?}");
         }
         assert_eq!(Link::from(SaveError::Denied), Link::Denied);
-        assert!(Link::NotInstalled.status().1.contains("pratinjau"));
+        assert!(Link::NotInstalled.status().1.contains("preview"));
     }
 }

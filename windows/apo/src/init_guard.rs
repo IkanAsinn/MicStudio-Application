@@ -122,7 +122,7 @@ impl<M: MarkerStore> InitGuard<M> {
                     return GuardDecision::Bypass("penanda inisialisasi rusak");
                 }
             },
-            Err(_) => return GuardDecision::Bypass("penanda inisialisasi tidak bisa dibaca"),
+            Err(_) => return GuardDecision::Bypass("init guard cannot be read"),
         };
         if state.disabled {
             return GuardDecision::Bypass("APO dinonaktifkan setelah kegagalan berulang");
@@ -135,7 +135,7 @@ impl<M: MarkerStore> InitGuard<M> {
             }
             state.pending += 1;
             if self.save(&state).is_err() {
-                return GuardDecision::Bypass("penanda inisialisasi tidak bisa ditulis");
+                return GuardDecision::Bypass("init guard cannot be written");
             }
             proc_state.counted = true;
         }

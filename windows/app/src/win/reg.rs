@@ -85,7 +85,7 @@ pub fn get_raw(key: &Key, name: &str) -> io::Result<Option<(REG_VALUE_TYPE, Vec<
     if len > 64 * 1024 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "nilai registry terlalu besar",
+            "registry value is too large",
         ));
     }
     let mut buf = vec![0u8; len as usize];
@@ -145,7 +145,7 @@ pub fn delete_value(key: &Key, name: &str) -> io::Result<()> {
     r.ok().map_err(|_| err(r))
 }
 
-/// Hapus key beserta isinya. Hanya dipakai untuk key milik Mic Studio
+/// Hapus key beserta isinya. Hanya dipakai untuk key milik MicStudio
 /// (CLSID sendiri); pemanggil wajib memastikan itu.
 pub fn delete_tree(root: HKEY, path: &str) -> io::Result<()> {
     let p = wide(path);

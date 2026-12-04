@@ -35,10 +35,7 @@ pub fn get_mic_gain(en: &IMMDeviceEnumerator, id: &str) -> io::Result<f32> {
 /// Atur skalar volume mic. Nilai di-clamp ke 0..1; NaN ditolak.
 pub fn set_mic_gain(en: &IMMDeviceEnumerator, id: &str, scalar: f32) -> io::Result<()> {
     if !scalar.is_finite() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "gain tidak sah",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid gain"));
     }
     let v = endpoint_volume(en, id)?;
     // SAFETY: panggilan COM standar; tanpa GUID konteks.

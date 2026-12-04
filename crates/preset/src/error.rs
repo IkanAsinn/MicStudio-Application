@@ -44,17 +44,17 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::TooLarge { size, max } => {
-                write!(f, "berkas terlalu besar ({size} byte, maksimum {max})")
+                write!(f, "file too large ({size} bytes, maximum {max})")
             }
-            Error::NotUtf8 => write!(f, "berkas bukan teks UTF-8"),
-            Error::Syntax(e) => write!(f, "format berkas tidak sah: {e}"),
-            Error::WrongFormat(s) => write!(f, "penanda format tidak dikenal: {s:?}"),
-            Error::UnsupportedVersion(v) => write!(f, "versi format {v} tidak didukung"),
-            Error::Invalid { field, reason } => write!(f, "nilai {field} tidak sah: {reason}"),
-            Error::ReadOnly(id) => write!(f, "preset bawaan {id:?} tidak bisa diubah"),
-            Error::NotFound(id) => write!(f, "preset {id:?} tidak ditemukan"),
-            Error::LimitReached(n) => write!(f, "jumlah preset pengguna sudah maksimum ({n})"),
-            Error::Io(e) => write!(f, "kesalahan berkas: {e}"),
+            Error::NotUtf8 => write!(f, "file is not UTF-8 text"),
+            Error::Syntax(e) => write!(f, "invalid file format: {e}"),
+            Error::WrongFormat(s) => write!(f, "unknown format marker: {s:?}"),
+            Error::UnsupportedVersion(v) => write!(f, "format version {v} not supported"),
+            Error::Invalid { field, reason } => write!(f, "invalid {field} value: {reason}"),
+            Error::ReadOnly(id) => write!(f, "built-in preset {id:?} cannot be changed"),
+            Error::NotFound(id) => write!(f, "preset {id:?} not found"),
+            Error::LimitReached(n) => write!(f, "maximum number of user presets reached ({n})"),
+            Error::Io(e) => write!(f, "file error: {e}"),
         }
     }
 }

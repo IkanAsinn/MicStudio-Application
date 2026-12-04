@@ -19,9 +19,9 @@ use backup::items::{ApoRegistration, RegistryValue, REGISTRATION_FORMAT};
 use backup::store::{BackupError, SnapshotKind, PRE_INSTALL_FILE};
 use backup::{BackupStore, ItemKind, RegistryStore, Storage, SystemState};
 
-/// Nilai FxProperties yang dibaca dan ditulis Mic Studio.
+/// Nilai FxProperties yang dibaca dan ditulis MicStudio.
 ///
-/// Mic Studio dipasang sebagai **EFX** (`PKEY_FX_EndpointEffectClsid`, `,7`)
+/// MicStudio dipasang sebagai **EFX** (`PKEY_FX_EndpointEffectClsid`, `,7`)
 /// ditambah daftar mode pemrosesan EFX (`{d3993a3f-…},7`, REG_MULTI_SZ,
 /// mode Default). DECISIONS D35, uji VM `docs/research/fase4/micstudio-apo-vm.md`:
 /// tanpa daftar mode itu EFX diabaikan Windows diam-diam; dengan itu APO
@@ -45,7 +45,7 @@ pub const EFFECT_SLOTS: &[&str] = &[
     FX_COMPOSITE_MODE_EFFECT_CLSID,
     FX_COMPOSITE_ENDPOINT_EFFECT_CLSID,
 ];
-/// Slot tempat CLSID Mic Studio ditulis (EFX).
+/// Slot tempat CLSID MicStudio ditulis (EFX).
 pub const OUR_FX_SLOT: &str = FX_ENDPOINT_EFFECT_CLSID;
 /// Mode pemrosesan yang didukung EFX (REG_MULTI_SZ). Nomor `,7` mengikuti
 /// slot EFX; terbukti di VM (D35).
@@ -66,10 +66,6 @@ pub const READ_FX_VALUES: &[&str] = &[
 /// semua [`READ_FX_VALUES`]).
 pub const WRITABLE_FX_VALUES: &[&str] = &[OUR_FX_SLOT, EFX_PROCESSING_MODES];
 
-/// Petunjuk nama perangkat target. TODO(windows): cocokkan juga hardware id
-/// (VID/PID USB) setelah diperiksa di perangkat asli; nama bisa diubah pengguna.
-pub const TARGET_NAME_HINTS: &[&str] = &["hyperx cloud iii", "hyperx cloud 3"];
-
 pub use micstudio_apo::install_state::{InstallState, INSTALL_STATE_FILE};
 use micstudio_apo::install_state::{INSTALL_FORMAT, INSTALL_VERSION, MAX_INSTALL_STATE_BYTES};
 
@@ -85,6 +81,12 @@ pub struct Endpoint {
 pub trait Platform {
     /// Endpoint capture yang aktif.
     fn capture_endpoints(&self) -> io::Result<Vec<Endpoint>>;
+    /// Id mic default Windows (peran Console), `None` bila tidak ada mic.
+    /// Dipakai bila `--endpoint` tidak diberikan (D48).
+    fn default_capture_endpoint(&self) -> io::Result<Option<String>>;
+    /// Format perangkat endpoint (rate, kanal) dari Windows, `None` bila
+    /// tidak terbaca. Dipakai health check (D49).
+    fn capture_format(&self, endpoint_id: &str) -> io::Result<Option<(u32, u32)>>;
     /// Id semua endpoint audio, capture **dan** render, aktif atau tidak.
     /// Dipakai untuk mencari CLSID kita yang mungkin ditulis ke endpoint lain
     /// (FxProperties bisa ditulis pengguna biasa).
@@ -110,14 +112,16 @@ pub trait Platform {
 
 #[derive(Debug)]
 pub enum InstallError {
+    /// Tidak ada mic default yang aktif, dan `--endpoint` tidak diberikan.
     NoTargetEndpoint,
-    /// Lebih dari satu kandidat; pengguna harus memilih (`--endpoint`).
-    AmbiguousEndpoint(Vec<Endpoint>),
     UnknownEndpoint(String),
     /// Endpoint sudah memakai APO lain. Tidak ditimpa.
     ForeignEffect(String),
     /// CLSID kita sudah terpasang di endpoint lain.
     AlreadyOnOtherEndpoint(String),
+    /// Endpoint yang tercatat saat pemasangan (masih memuat CLSID kita)
+    /// sedang tidak aktif, mis. headset dicabut.
+    InstalledEndpointInactive(String),
     NotInstalled,
     Backup(BackupError),
     Io(io::Error),
@@ -133,17 +137,26 @@ pub enum InstallError {
 impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoTargetEndpoint => write!(f, "mic HyperX Cloud III tidak ditemukan"),
-            Self::AmbiguousEndpoint(v) => write!(f, "{} kandidat endpoint; pilih satu", v.len()),
-            Self::UnknownEndpoint(id) => write!(f, "endpoint {id:?} tidak ada"),
+            Self::NoTargetEndpoint => write!(
+                f,
+                "no active default microphone; pick one with --endpoint (ids are listed by --status)"
+            ),
+            Self::UnknownEndpoint(id) => write!(f, "endpoint {id:?} does not exist"),
             Self::ForeignEffect(c) => {
-                write!(f, "endpoint sudah memakai efek lain ({c}); tidak ditimpa")
+                write!(
+                    f,
+                    "the endpoint already uses another effect ({c}); not overwritten"
+                )
             }
             Self::AlreadyOnOtherEndpoint(id) => {
-                write!(f, "APO sudah terpasang di endpoint lain ({id})")
+                write!(f, "the APO is already installed on another endpoint ({id})")
             }
-            Self::NotInstalled => write!(f, "Mic Studio APO tidak terpasang"),
-            Self::Backup(e) => write!(f, "cadangan: {e}"),
+            Self::InstalledEndpointInactive(id) => write!(
+                f,
+                "MicStudio is installed on a microphone that is not connected ({id}); plug it in and try again"
+            ),
+            Self::NotInstalled => write!(f, "MicStudio APO is not installed"),
+            Self::Backup(e) => write!(f, "backup: {e}"),
             Self::Io(e) => write!(f, "{e}"),
             Self::RolledBack {
                 step,
@@ -151,14 +164,14 @@ impl std::fmt::Display for InstallError {
                 rollback,
             } => write!(
                 f,
-                "langkah {step} gagal ({cause}); rollback {}",
+                "step {step} failed ({cause}); rollback {}",
                 if rollback.is_ok() {
-                    "berhasil"
+                    "succeeded"
                 } else {
-                    "GAGAL"
+                    "FAILED"
                 }
             ),
-            Self::VerifyFailed(s) => write!(f, "verifikasi gagal: {s}"),
+            Self::VerifyFailed(s) => write!(f, "verification failed: {s}"),
         }
     }
 }
@@ -205,7 +218,7 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
         let r: ApoRegistration =
             serde_json::from_slice(data).map_err(|e| invalid(&e.to_string()))?;
         if r.endpoint_id != self.endpoint_id {
-            return Err(invalid("snapshot untuk endpoint lain"));
+            return Err(invalid("snapshot is for another endpoint"));
         }
         // Hanya nilai yang dikelola yang boleh ditulis dari snapshot, dan
         // isinya hanya boleh CLSID kita: snapshot di ProgramData bisa ditanam
@@ -217,7 +230,7 @@ impl<P: Platform> RegistryStore for EndpointRegistry<'_, P> {
                 && v.name != EFX_PROCESSING_MODES
         }) {
             return Err(invalid(
-                "snapshot memuat nilai registry yang tidak dikelola",
+                "snapshot contains registry values MicStudio does not manage",
             ));
         }
         // Pemulihan cadangan tidak pernah mengubah registrasi APO: memasang
@@ -258,15 +271,13 @@ pub struct Context<'a, P: Platform, S: Storage, St: SystemState> {
     pub now_unix: u64,
 }
 
-fn is_target(e: &Endpoint) -> bool {
-    let n = e.friendly_name.to_lowercase();
-    TARGET_NAME_HINTS.iter().any(|h| n.contains(h))
-}
-
-/// Pilih tepat satu endpoint. `explicit` = id dari `--endpoint`.
+/// Pilih tepat satu endpoint (D48: MicStudio untuk mic apa pun).
+/// `explicit` = id dari `--endpoint`; tanpa itu dipakai mic default Windows
+/// (`default`), yang juga dipakai aplikasi lain. Endpoint harus aktif.
 pub fn select_endpoint(
     list: &[Endpoint],
     explicit: Option<&str>,
+    default: Option<&str>,
 ) -> Result<Endpoint, InstallError> {
     if let Some(id) = explicit {
         return list
@@ -275,12 +286,10 @@ pub fn select_endpoint(
             .cloned()
             .ok_or_else(|| InstallError::UnknownEndpoint(id.into()));
     }
-    let c: Vec<Endpoint> = list.iter().filter(|e| is_target(e)).cloned().collect();
-    match c.len() {
-        0 => Err(InstallError::NoTargetEndpoint),
-        1 => Ok(c.into_iter().next().unwrap_or_else(|| unreachable!())),
-        _ => Err(InstallError::AmbiguousEndpoint(c)),
-    }
+    default
+        .and_then(|id| list.iter().find(|e| e.id == id))
+        .cloned()
+        .ok_or(InstallError::NoTargetEndpoint)
 }
 
 fn our_value(clsid: &str) -> RegistryValue {
@@ -299,7 +308,7 @@ fn our_modes_value() -> RegistryValue {
     }
 }
 
-/// CLSID Mic Studio (rilis atau debug). Huruf besar/kecil diabaikan agar nilai
+/// CLSID MicStudio (rilis atau debug). Huruf besar/kecil diabaikan agar nilai
 /// yang ditulis pihak lain dengan ejaan berbeda tetap dikenali.
 fn is_our_clsid(c: &str) -> bool {
     c.eq_ignore_ascii_case(micstudio_apo::clsid::CLSID_RELEASE)
@@ -363,7 +372,7 @@ fn modes_created_on(state: Option<&InstallState>, pre: Option<&ApoRegistration>)
     }
 }
 
-fn read_install_state(paths: &Paths) -> Option<InstallState> {
+pub fn read_install_state(paths: &Paths) -> Option<InstallState> {
     let b = preset::fsio::read_limited(
         &paths.data_dir.join(INSTALL_STATE_FILE),
         MAX_INSTALL_STATE_BYTES,
@@ -541,7 +550,7 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
     // menghentikan pelepasan (registry sudah bersih di atas).
     if let Err(e) = remove_user_dir(ctx.paths, &mut report) {
         report.user_dir_left = Some(format!(
-            "{} tidak terhapus: {e}; hapus secara manual sebagai admin",
+            "{} was not removed: {e}; delete it manually as admin",
             ctx.paths
                 .data_dir
                 .join(micstudio_apo::ffi::USER_DIR)
@@ -549,6 +558,17 @@ pub fn uninstall<P: Platform, S: Storage, St: SystemState>(
         ));
     }
     Ok(report)
+}
+
+/// Hapus satu entri folder pengguna tanpa mengikuti tautan. Tautan ke folder
+/// (symlink/junction) hanya bisa dihapus dengan `remove_dir`; bila itu juga
+/// gagal, galat `remove_file` yang dilaporkan, karena itulah sebab sebenarnya
+/// (mis. berkas sedang dipakai), bukan "bukan folder" dari percobaan kedua.
+fn remove_user_entry(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(file_err) => std::fs::remove_dir(path).map_err(|_| file_err),
+    }
 }
 
 /// Hapus folder pengguna (D42) beserta isinya. Isinya tidak tepercaya:
@@ -568,15 +588,12 @@ fn remove_user_dir(paths: &Paths, report: &mut UninstallReport) -> Result<(), In
         let meta = std::fs::symlink_metadata(&path)?;
         if meta.is_dir() {
             return Err(io::Error::other(format!(
-                "{} adalah folder; hapus secara manual lalu ulangi",
+                "{} is a folder; delete it manually and try again",
                 path.display()
             ))
             .into());
         }
-        // Tautan ke folder (symlink/junction) dihapus dengan remove_dir.
-        if std::fs::remove_file(&path).is_err() {
-            std::fs::remove_dir(&path)?;
-        }
+        remove_user_entry(&path)?;
         if e.file_name() == micstudio_apo::ffi::ACTIVE_FILE {
             report.files_removed.push(format!(
                 "{}/{}",
@@ -613,7 +630,7 @@ pub fn rewrite_active(paths: &Paths, keep_valid: bool) -> Result<(), String> {
     let bytes = match old {
         Some(b) => b,
         None => {
-            let flat = preset::builtin("flat").ok_or("preset flat hilang")?;
+            let flat = preset::builtin("flat").ok_or("flat preset is missing")?;
             preset::ActiveConfig::new(flat.preset, false, preset::Profile::Hemat)
                 .to_json()
                 .map_err(|e| e.to_string())?
@@ -634,17 +651,53 @@ pub struct InstallReport {
     pub repaired: bool,
 }
 
+/// Endpoint tercatat di `install.json` yang slot kita masih berisi CLSID ini:
+/// tujuan pembaruan tanpa `--endpoint`, walau mic default sudah berganti.
+/// Butuh keduanya: FxProperties bisa ditulis pengguna biasa, sedangkan
+/// `install.json` hanya bisa ditulis admin (`win::secure_dir`).
+fn recorded_target<P: Platform>(
+    platform: &P,
+    recorded: Option<&str>,
+    clsid: &str,
+) -> Option<String> {
+    let id = recorded?;
+    let fx = platform.read_fx(id).ok()?;
+    our_slot_clsid(&fx)
+        .is_some_and(|c| c.eq_ignore_ascii_case(clsid))
+        .then(|| id.to_owned())
+}
+
 /// Pemeriksaan awal pemasangan, baca-saja (registry dan daftar endpoint).
 /// Pemanggil menjalankannya sebelum langkah apa pun yang mengubah sistem,
 /// termasuk penyalinan DLL dan penyiapan folder data di `win::cli`, agar
 /// kegagalan di sini tidak meninggalkan apa pun.
+///
+/// Tanpa `explicit_endpoint`: endpoint dari pemasangan sebelumnya
+/// (`recorded_endpoint`, dari `install.json`) bila CLSID kita masih ada di
+/// sana, selain itu mic default Windows (D48).
 pub fn preflight<P: Platform>(
     platform: &P,
     explicit_endpoint: Option<&str>,
+    recorded_endpoint: Option<&str>,
     clsid: &str,
 ) -> Result<Endpoint, InstallError> {
     let list = platform.capture_endpoints()?;
-    let ep = select_endpoint(&list, explicit_endpoint)?;
+    let recorded = match explicit_endpoint {
+        Some(_) => None,
+        None => recorded_target(platform, recorded_endpoint, clsid),
+    };
+    let ep = match (explicit_endpoint, recorded) {
+        (Some(id), _) => select_endpoint(&list, Some(id), None)?,
+        (None, Some(id)) => list
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+            .ok_or(InstallError::InstalledEndpointInactive(id))?,
+        (None, None) => {
+            let default = platform.default_capture_endpoint()?;
+            select_endpoint(&list, None, default.as_deref())?
+        }
+    };
     for other in platform.all_endpoint_ids()? {
         if other != ep.id && !our_slots(&platform.read_fx(&other)?).is_empty() {
             return Err(InstallError::AlreadyOnOtherEndpoint(other));
@@ -660,7 +713,7 @@ pub fn preflight<P: Platform>(
         // CLSID kita di slot lain atau dengan profil lain: bukan hasil
         // pemasangan ini. Bersihkan dulu lewat --uninstall.
         return Err(InstallError::ForeignEffect(
-            "CLSID Mic Studio di slot atau profil lain; jalankan --uninstall dulu".into(),
+            "MicStudio CLSID is in another slot or profile; run --uninstall first".into(),
         ));
     }
     Ok(ep)
@@ -673,10 +726,15 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
 ) -> Result<InstallReport, InstallError> {
     // 1. Pemeriksaan awal (belum mengubah apa pun). Diulang di sini karena
     //    kondisi bisa berubah sejak pemanggil menjalankan `preflight`.
-    let ep = preflight(&*ctx.platform, explicit_endpoint, ctx.clsid)?;
+    let prev_state = read_install_state(ctx.paths);
+    let ep = preflight(
+        &*ctx.platform,
+        explicit_endpoint,
+        prev_state.as_ref().map(|s| s.endpoint_id.as_str()),
+        ctx.clsid,
+    )?;
     let current = ctx.platform.read_fx(&ep.id)?;
     let ours = our_slots(&current);
-    let prev_state = read_install_state(ctx.paths);
     let mut repair = false;
     if !ours.is_empty() {
         let state_ok = prev_state
@@ -717,7 +775,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
             &*ctx.state,
             &reg,
             SnapshotKind::PreInstall,
-            "Sebelum pemasangan APO",
+            "Before APO install",
             ctx.now_unix,
         ) {
             Ok(_) | Err(BackupError::AlreadyExists(_)) => {}
@@ -727,11 +785,11 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
 
     // 3. Langkah yang mengubah sistem; gagal = rollback.
     let steps = |ctx: &mut Context<'_, P, S, St>| -> Result<(), (&'static str, String)> {
-        std::fs::create_dir_all(&ctx.paths.data_dir).map_err(|e| ("folder data", e.to_string()))?;
+        std::fs::create_dir_all(&ctx.paths.data_dir).map_err(|e| ("data folder", e.to_string()))?;
         // Folder penanda inisialisasi (satu-satunya yang ditulisi APO). Di
         // Windows sudah dibuat dengan DACL-nya oleh `win::secure_dir::prepare`.
         std::fs::create_dir_all(ctx.paths.data_dir.join(micstudio_apo::ffi::GUARD_DIR))
-            .map_err(|e| ("folder penanda", e.to_string()))?;
+            .map_err(|e| ("guard folder", e.to_string()))?;
         let st = InstallState {
             format: INSTALL_FORMAT.into(),
             version: INSTALL_VERSION,
@@ -745,13 +803,13 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
         // Folder pengguna (D42). Di Windows sudah dibuat dengan DACL tahap
         // pertama (admin saja) oleh `win::secure_dir::open_user_dir`.
         std::fs::create_dir_all(ctx.paths.data_dir.join(micstudio_apo::ffi::USER_DIR))
-            .map_err(|e| ("folder pengguna", e.to_string()))?;
+            .map_err(|e| ("user folder", e.to_string()))?;
         // Mode bypass (efek mati sampai pengguna menyalakannya); saat
         // perbaikan, konfigurasi pengguna yang sah dipertahankan.
         rewrite_active(ctx.paths, repair).map_err(|e| ("active.json", e))?;
         ctx.platform
             .register_com(ctx.clsid, &ctx.paths.dll)
-            .map_err(|e| ("registrasi COM", e.to_string()))?;
+            .map_err(|e| ("COM registration", e.to_string()))?;
         // Mode EFX lebih dulu: nilai CLSID adalah yang membuat APO dimuat.
         let mut set = Vec::new();
         if modes_absent {
@@ -766,7 +824,7 @@ pub fn install<P: Platform, S: Storage, St: SystemState>(
             .read_fx(&ep.id)
             .map_err(|e| ("verifikasi", e.to_string()))?;
         if our_slot_clsid(&after) != Some(ctx.clsid) || !has_value(&after, EFX_PROCESSING_MODES) {
-            return Err(("verifikasi", "nilai registry tidak sesuai".into()));
+            return Err(("verification", "registry values do not match".into()));
         }
         Ok(())
     };
@@ -802,13 +860,21 @@ pub(crate) mod fake {
         /// Endpoint lain (render, atau capture tidak aktif): hanya id.
         pub others: Vec<String>,
         pub reg: BTreeMap<String, String>,
+        /// Mic default Windows (peran Console).
+        pub default: Option<String>,
+        /// Format perangkat per endpoint; tanpa entri dianggap mono 48 kHz.
+        pub formats: BTreeMap<String, (u32, u32)>,
         pub fail_write_fx: bool,
         pub fail_register: bool,
     }
 
     impl FakePlatform {
         pub fn new(names: &[(&str, &str)]) -> Self {
-            let mut p = Self::default();
+            // Seperti Windows: mic pertama menjadi default.
+            let mut p = Self {
+                default: names.first().map(|(id, _)| (*id).into()),
+                ..Self::default()
+            };
             for (id, name) in names {
                 p.endpoints.push(Endpoint {
                     id: (*id).into(),
@@ -825,6 +891,12 @@ pub(crate) mod fake {
     impl Platform for FakePlatform {
         fn capture_endpoints(&self) -> io::Result<Vec<Endpoint>> {
             Ok(self.endpoints.clone())
+        }
+        fn default_capture_endpoint(&self) -> io::Result<Option<String>> {
+            Ok(self.default.clone())
+        }
+        fn capture_format(&self, ep: &str) -> io::Result<Option<(u32, u32)>> {
+            Ok(Some(self.formats.get(ep).copied().unwrap_or((48_000, 1))))
         }
         fn all_endpoint_ids(&self) -> io::Result<Vec<String>> {
             Ok(self
@@ -1044,6 +1116,53 @@ mod tests {
         }
     }
 
+    /// Pembaruan lewat Setup (tanpa `--endpoint`) setelah mic default
+    /// berganti: tetap memakai endpoint pemasangan sebelumnya.
+    #[test]
+    fn reinstall_uses_recorded_endpoint_not_new_default() {
+        let mut env = Env::new("recorded");
+        let mut p = platform();
+        let first = install(&mut env.ctx(&mut p), None).unwrap();
+        assert_eq!(first.endpoint.id, CLOUD);
+        p.default = Some(OTHER.into());
+        let again = install(&mut env.ctx(&mut p), None).unwrap();
+        assert_eq!(again.endpoint.id, CLOUD);
+        assert!(again.already_installed);
+        // `--endpoint` eksplisit tetap menang (dan ditolak karena sudah di CLOUD).
+        assert!(matches!(
+            install(&mut env.ctx(&mut p), Some(OTHER)),
+            Err(InstallError::AlreadyOnOtherEndpoint(id)) if id == CLOUD
+        ));
+        // Mic terpasang dicabut: pesan jelas, tidak pindah ke mic default.
+        let before = p.reg.clone();
+        p.endpoints.retain(|e| e.id != CLOUD);
+        assert!(matches!(
+            install(&mut env.ctx(&mut p), None),
+            Err(InstallError::InstalledEndpointInactive(id)) if id == CLOUD
+        ));
+        assert_eq!(p.reg, before);
+    }
+
+    /// Catatan `install.json` tanpa CLSID kita di endpoint itu diabaikan
+    /// (kembali ke mic default), dan CLSID tanaman tanpa catatan tidak
+    /// mengarahkan pemasangan.
+    #[test]
+    fn recorded_endpoint_needs_both_record_and_clsid() {
+        let clsid = micstudio_apo::clsid::CLSID_RELEASE;
+        let p = platform();
+        assert_eq!(preflight(&p, None, Some(OTHER), clsid).unwrap().id, CLOUD);
+        let mut planted = platform();
+        planted.reg.insert(key(OTHER, OUR_FX_SLOT), clsid.into());
+        assert!(matches!(
+            preflight(&planted, None, None, clsid),
+            Err(InstallError::AlreadyOnOtherEndpoint(id)) if id == OTHER
+        ));
+        assert_eq!(
+            preflight(&planted, None, Some(OTHER), clsid).unwrap().id,
+            OTHER
+        );
+    }
+
     #[test]
     fn foreign_effect_is_never_overwritten() {
         for slot in EFFECT_SLOTS {
@@ -1149,25 +1268,32 @@ mod tests {
 
     #[test]
     fn exactly_one_endpoint() {
-        let two = FakePlatform::new(&[
-            (CLOUD, "HyperX Cloud III"),
-            ("x", "HyperX Cloud III Wireless"),
-        ]);
-        assert!(matches!(
-            select_endpoint(&two.endpoints, None),
-            Err(InstallError::AmbiguousEndpoint(_))
-        ));
+        // Mic apa pun (D48): tanpa --endpoint dipakai mic default Windows,
+        // bukan nama perangkat tertentu.
+        let two = FakePlatform::new(&[(CLOUD, "HyperX Cloud III"), (OTHER, "EarPods")]);
         assert_eq!(
-            select_endpoint(&two.endpoints, Some(CLOUD)).unwrap().id,
+            select_endpoint(&two.endpoints, None, Some(OTHER))
+                .unwrap()
+                .id,
+            OTHER
+        );
+        assert_eq!(
+            select_endpoint(&two.endpoints, Some(CLOUD), Some(OTHER))
+                .unwrap()
+                .id,
             CLOUD
         );
         assert!(matches!(
-            select_endpoint(&two.endpoints, Some("nope")),
+            select_endpoint(&two.endpoints, Some("nope"), Some(OTHER)),
             Err(InstallError::UnknownEndpoint(_))
         ));
-        let none = FakePlatform::new(&[(OTHER, "Webcam")]);
+        // Tidak ada mic default, atau default tidak aktif: tidak menebak.
         assert!(matches!(
-            select_endpoint(&none.endpoints, None),
+            select_endpoint(&two.endpoints, None, None),
+            Err(InstallError::NoTargetEndpoint)
+        ));
+        assert!(matches!(
+            select_endpoint(&two.endpoints, None, Some("{0.0.1.00000000}.{gone}")),
             Err(InstallError::NoTargetEndpoint)
         ));
 
@@ -1188,10 +1314,11 @@ mod tests {
     #[test]
     fn preflight_rejects_without_side_effects() {
         let clsid = micstudio_apo::clsid::CLSID_RELEASE;
-        let none = FakePlatform::new(&[(OTHER, "Webcam")]);
+        let mut none = FakePlatform::new(&[(OTHER, "Webcam")]);
+        none.default = None;
         let before = none.reg.clone();
         assert!(matches!(
-            preflight(&none, None, clsid),
+            preflight(&none, None, None, clsid),
             Err(InstallError::NoTargetEndpoint)
         ));
         assert_eq!(none.reg, before);
@@ -1202,7 +1329,7 @@ mod tests {
             clsid.into(),
         );
         assert!(matches!(
-            preflight(&other, None, clsid),
+            preflight(&other, None, None, clsid),
             Err(InstallError::AlreadyOnOtherEndpoint(_))
         ));
 
@@ -1212,13 +1339,13 @@ mod tests {
             micstudio_apo::clsid::CLSID_DEBUG.into(),
         );
         assert!(matches!(
-            preflight(&foreign, None, clsid),
+            preflight(&foreign, None, None, clsid),
             Err(InstallError::ForeignEffect(_))
         ));
 
         let ok = platform();
         let before = ok.reg.clone();
-        assert_eq!(preflight(&ok, None, clsid).unwrap().id, CLOUD);
+        assert_eq!(preflight(&ok, None, None, clsid).unwrap().id, CLOUD);
         assert_eq!(ok.reg, before);
     }
 
@@ -1382,6 +1509,32 @@ mod tests {
         assert!(u.registry_restored && u.com_unregistered);
         assert!(u.user_dir_left.is_some());
         assert_eq!(p.reg, before);
+    }
+
+    /// Berkas yang sedang dibuka tanpa izin hapus: galat yang dilaporkan
+    /// adalah sebab sebenarnya (sharing violation), bukan os error 267 dari
+    /// percobaan `remove_dir` (temuan uji VM 2026-12-03).
+    #[cfg(windows)]
+    #[test]
+    fn locked_user_file_reports_real_cause() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let dir = std::env::temp_dir().join(format!("ms-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("active.json");
+        std::fs::write(&f, b"{}").unwrap();
+        // FILE_SHARE_READ saja: penghapusan ditolak selama handle terbuka.
+        let h = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&f)
+            .unwrap();
+        let err = remove_user_entry(&f).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "{err}");
+        drop(h);
+        remove_user_entry(&f).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

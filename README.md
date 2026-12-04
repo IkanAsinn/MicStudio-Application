@@ -1,6 +1,6 @@
 # Mic Studio
 
-Aplikasi Windows untuk headset USB HyperX Cloud III (tanpa software bawaan): noise suppression, gate dan gain, EQ dengan preset, dan cadangan otomatis, lewat APO di `audiodg.exe` (tanpa driver kernel, tanpa virtual cable).
+Aplikasi Windows untuk mic apa pun (diuji terutama dengan HyperX Cloud III USB, juga Apple EarPods USB-C): noise suppression, gate dan gain, EQ dengan preset, dan cadangan otomatis, lewat APO di `audiodg.exe` (tanpa driver kernel, tanpa virtual cable).
 
 **Status: kerangka awal, belum bisa dipakai.** Inti DSP, preset, cadangan, dan logika pemasangan sudah ditulis dan diuji di Linux/CI. Bagian Windows (APO COM, registry, perangkat audio) baru ditulis dan dicek kompilasinya, **belum diuji di Windows**. UI belum dibuat. Rincian jujur ada di [`PROGRESS.md`](PROGRESS.md); langkah di laptop di [`NEXT_STEPS_WINDOWS.md`](NEXT_STEPS_WINDOWS.md).
 

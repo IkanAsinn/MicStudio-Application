@@ -18,6 +18,8 @@ nnnoiseless = { workspace = true, optional = true }
 [dev-dependencies]
 proptest.workspace = true
 hound.workspace = true
+# Crate asli dari crates.io, hanya untuk membandingkan keluaran salinan (D8).
+nnnoiseless-upstream = { package = "nnnoiseless", version = "=0.5.2", default-features = false }
 
 [[bench]]
 name = "deadline"

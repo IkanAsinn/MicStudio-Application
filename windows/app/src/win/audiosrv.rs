@@ -46,7 +46,7 @@ fn open(scm: &Svc, name: &str, access: u32) -> Result<Svc, String> {
     // SAFETY: nama berakhiran nol; handle dibungkus `Svc`.
     unsafe { OpenServiceW(scm.0, PCWSTR(n.as_ptr()), access) }
         .map(Svc)
-        .map_err(|e| format!("tidak bisa membuka layanan {name}: {e}"))
+        .map_err(|e| format!("cannot open service {name}: {e}"))
 }
 
 fn state(s: &Svc) -> Result<SERVICE_STATUS_CURRENT_STATE, String> {
@@ -61,7 +61,7 @@ fn state(s: &Svc) -> Result<SERVICE_STATUS_CURRENT_STATE, String> {
     };
     // SAFETY: handle valid dengan SERVICE_QUERY_STATUS.
     unsafe { QueryServiceStatusEx(s.0, SC_STATUS_PROCESS_INFO, Some(buf), &mut needed) }
-        .map_err(|e| format!("status layanan: {e}"))?;
+        .map_err(|e| format!("service status: {e}"))?;
     Ok(st.dwCurrentState)
 }
 
@@ -73,7 +73,7 @@ fn wait_for(s: &Svc, name: &str, want: SERVICE_STATUS_CURRENT_STATE) -> Result<(
         }
         if start.elapsed() > TIMEOUT {
             return Err(format!(
-                "layanan {name} tidak berganti status dalam {TIMEOUT:?}"
+                "service {name} did not change state within {TIMEOUT:?}"
             ));
         }
         std::thread::sleep(POLL);
@@ -113,7 +113,7 @@ fn active_dependents(s: &Svc) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     if needed as usize > 64 * 1024 {
-        return Err("daftar layanan dependen terlalu besar".into());
+        return Err("dependent service list is too large".into());
     }
     // u64 menjamin alignment untuk ENUM_SERVICE_STATUSW.
     let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
@@ -129,10 +129,10 @@ fn active_dependents(s: &Svc) -> Result<Vec<String>, String> {
             &mut count,
         )
     }
-    .map_err(|e| format!("daftar layanan dependen: {e}"))?;
+    .map_err(|e| format!("dependent service list: {e}"))?;
     let count = count as usize;
     if count > MAX_DEPENDENTS {
-        return Err("layanan dependen terlalu banyak".into());
+        return Err("too many dependent services".into());
     }
     let mut names = Vec::with_capacity(count);
     for i in 0..count {
@@ -179,9 +179,7 @@ pub fn restart() -> Result<(), String> {
             dep_err.get_or_insert(e);
         }
     }
-    started.map_err(|e| {
-        format!("{e}. Audio mungkin mati: jalankan Start-Service Audiosrv sebagai admin")
-    })?;
+    started.map_err(|e| format!("{e}. Audio may be off: run Start-Service Audiosrv as admin"))?;
     stopped?;
     if let Some(e) = dep_err {
         return Err(e);
