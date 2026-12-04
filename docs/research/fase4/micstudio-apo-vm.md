@@ -693,3 +693,19 @@ Paket bertanda tangan dipasang diam-diam, lalu `MicStudioUi.exe` dari Program Fi
 
 Catatan: daftar preset tidak menggulir sendiri ke preset terpilih, jadi preset pengguna di akhir daftar baru terlihat setelah digulir.
 
+
+### Perbaikan setelah review kode kedua (2026-12-04)
+
+Paket tanpa tanda tangan dari build perbaikan, dipasang bersih di VM, lalu diuji dengan cara yang sama (`guest-r6.ps1`, `guest-ui.ps1`).
+
+| Uji | Hasil |
+| --- | --- |
+| Pasang bersih | exit 0, efek mati −54,1 dBFS, gain +12 −42,2 dBFS |
+| Pembaruan saat HyperX dinonaktifkan | `--install` gagal ("installed on a microphone that is not connected"). Pesan Setup (dari log, kotak pesan disembunyikan) kini menyarankan colok mic lalu jalankan Setup lagi, dan menjelaskan bahwa pembaruan tetap di mic yang sama. Setelah HyperX aktif lagi gain −41,4 dBFS |
+| Q band Peak 3,5 kHz dinaikkan ke 7,6, lalu tipe Next, Next, Previous, Previous | `active.json`: `low_shelf` q 0,707, `high_shelf` q 0,707, `low_shelf` q 0,707, `peak` q 0,707. Q tinggi tidak terbawa ke shelf |
+| Bandingkan A/B aktif (mendengar B = Warm), jendela ditutup (tombol X lewat UI Automation), dibuka lagi dari instance kedua | Header kembali "Compare A/B"; Warm tetap aktif |
+| New preset, ketik tanpa Enter, pindah ke Noise and Gate lalu kembali | Kolom nama tertutup, tombol New preset tampil lagi |
+| Preset baru bernama panjang | Nama terpotong "..." sebelum tag "yours"; nama aksesibel baris "..., your preset" |
+| Akhir | Pelepasan bersih (folder, CLSID, entri Apps, CLSID di FxProperties hilang), folder preset uji dihapus, 0 crash audiodg. Level mic sesudahnya −70 sampai −96 dBFS per detik (derau ruangan, tidak senyap) |
+
+Belum diuji di VM: pesan saat DLL lama gagal dikembalikan (butuh rename yang gagal saat rollback, sulit dipicu) dan A/B saat penulisan gagal (dicakup tes `failed_write_ends_ab_compare`).

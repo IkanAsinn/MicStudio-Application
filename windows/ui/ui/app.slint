@@ -906,6 +906,9 @@ export component AppWindow inherits Window {
     in-out property <string> preset-error;
     // Kolom nama preset baru sedang terbuka.
     in-out property <bool> naming: false;
+    // Kolom nama dibangun ulang saat halaman berganti; tutup agar ketikan
+    // tidak hilang diam-diam dan kolom tidak terbuka lagi dengan teks lain.
+    changed page => { root.naming = false; }
     // Noise dan Gate
     in-out property <float> gate-db;
     in-out property <float> ns-percent;
@@ -1003,11 +1006,12 @@ export component AppWindow inherits Window {
                                     border-color: i == root.selected-preset ? Theme.accent : transparent;
                                     background: i == root.selected-preset ? Theme.selected : ta.has-hover ? #222428 : transparent;
                                     accessible-role: list-item;
-                                    accessible-label: p.name;
+                                    accessible-label: p.user ? p.name + ", your preset" : p.name;
                                     accessible-action-default => { root.select-preset(i); }
                                     Text {
                                         x: 12px;
-                                        width: parent.width - 24px;
+                                        // Sisakan tempat untuk tag "yours" agar nama tidak tertutup.
+                                        width: parent.width - (p.user ? 60px : 24px);
                                         height: parent.height;
                                         text: p.name;
                                         color: Theme.text;

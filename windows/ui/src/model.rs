@@ -175,17 +175,32 @@ pub const BAND_KINDS: [BandType; 5] = [
 ];
 
 /// Band dengan tipe berikutnya (`step` > 0) atau sebelumnya (`step` < 0) di
-/// [`BAND_KINDS`], berputar. Frekuensi, gain, dan Q dipertahankan: gain
-/// diabaikan oleh high-pass dan low-pass, dan kembali berlaku bila tipenya
-/// dikembalikan.
+/// [`BAND_KINDS`], berputar. Frekuensi dan gain dipertahankan (gain diabaikan
+/// oleh high-pass dan low-pass, dan kembali berlaku bila tipenya dikembalikan).
+/// Q dikembalikan ke [`DEFAULT_Q`] bila tipe baru bukan Peak: Q tinggi dari
+/// Peak yang sempit akan menjadi puncak resonansi tajam pada shelf, high-pass,
+/// dan low-pass, dan setiap klik langsung terdengar di mic.
 pub fn cycle_kind(b: Band, step: i32) -> Band {
     let n = BAND_KINDS.len() as i32;
     let i = BAND_KINDS.iter().position(|k| *k == b.kind).unwrap_or(0) as i32;
-    let next = (i + step.signum()).rem_euclid(n) as usize;
-    Band {
-        kind: BAND_KINDS[next],
-        ..b
-    }
+    let kind = BAND_KINDS[(i + step.signum()).rem_euclid(n) as usize];
+    let q = if kind == b.kind || kind == BandType::Peak {
+        b.q
+    } else {
+        DEFAULT_Q
+    };
+    Band { kind, q, ..b }
+}
+
+/// Q tanpa puncak resonansi (Butterworth) untuk shelf, high-pass, dan low-pass.
+pub const DEFAULT_Q: f32 = 0.707;
+
+/// Teks Q untuk kartu dan tooltip: dua desimal, tanpa nol di belakang.
+pub fn q_label(q: f32) -> String {
+    format!(
+        "Q {}",
+        num(q, 2).trim_end_matches('0').trim_end_matches('.')
+    )
 }
 
 /// Faktor satu langkah Q (sekitar sepertiga oktaf lebar pita).
@@ -297,10 +312,7 @@ pub fn band_cards(p: &Preset) -> Vec<BandCard> {
         });
     }
     for (i, b) in p.eq.iter().enumerate() {
-        let q = format!(
-            "Q {}",
-            num(b.q, 2).trim_end_matches('0').trim_end_matches('.')
-        );
+        let q = q_label(b.q);
         let gain = match b.kind {
             BandType::Peak | BandType::LowShelf | BandType::HighShelf => {
                 format!("{} dB", signed(b.gain_db, 1))
@@ -422,7 +434,17 @@ mod tests {
         let mut b = peak(1000.0, -3.0);
         b.q = 0.75;
         let p = Preset {
-            eq: vec![b, cycle_kind(b, 1), cycle_kind(b, -1)],
+            eq: vec![
+                b,
+                Band {
+                    kind: BandType::LowShelf,
+                    ..b
+                },
+                Band {
+                    kind: BandType::LowPass,
+                    ..b
+                },
+            ],
             ..builtin("flat").unwrap().preset
         };
         let cards = band_cards(&p);
@@ -437,7 +459,10 @@ mod tests {
 
     #[test]
     fn kind_cycles_both_ways_and_keeps_values() {
-        let b = peak(500.0, 2.0);
+        let b = Band {
+            q: 8.0,
+            ..peak(500.0, 2.0)
+        };
         let mut k = b;
         for want in [
             BandType::LowShelf,
@@ -448,10 +473,20 @@ mod tests {
         ] {
             k = cycle_kind(k, 1);
             assert_eq!(k.kind, want);
-            assert_eq!((k.freq_hz, k.gain_db, k.q), (b.freq_hz, b.gain_db, b.q));
+            assert_eq!((k.freq_hz, k.gain_db), (b.freq_hz, b.gain_db));
+            // Q tinggi tidak dibawa ke tipe selain Peak (tanpa puncak resonansi).
+            assert_eq!(k.q, DEFAULT_Q);
         }
         assert_eq!(cycle_kind(b, -1).kind, BandType::LowPass);
-        assert_eq!(cycle_kind(b, 0).kind, BandType::Peak);
+        assert_eq!(cycle_kind(b, -1).q, DEFAULT_Q);
+        // Tipe yang sama atau kembali ke Peak: Q dipertahankan.
+        assert_eq!(cycle_kind(b, 0), b);
+        let lp = Band {
+            kind: BandType::LowPass,
+            q: 2.0,
+            ..b
+        };
+        assert_eq!(cycle_kind(lp, 1).q, 2.0);
     }
 
     #[test]

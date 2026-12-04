@@ -58,8 +58,8 @@ SignedUninstaller=yes
 #endif
 
 [Messages]
-ReadyLabel2a=Setup will install MicStudio and add it to your Windows default microphone. Audio in all apps will drop for a few seconds while the Windows audio service restarts.%n%nEffects start turned off; turn them on from the MicStudio window.
-ReadyLabel2b=Setup will install MicStudio and add it to your Windows default microphone. Audio in all apps will drop for a few seconds while the Windows audio service restarts.%n%nEffects start turned off; turn them on from the MicStudio window.
+ReadyLabel2a=Setup will install MicStudio and add it to your microphone (the Windows default microphone on a first install; an update stays on the same mic). Audio in all apps will drop for a few seconds while the Windows audio service restarts.%n%nEffects start turned off; turn them on from the MicStudio window.
+ReadyLabel2b=Setup will install MicStudio and add it to your microphone (the Windows default microphone on a first install; an update stays on the same mic). Audio in all apps will drop for a few seconds while the Windows audio service restarts.%n%nEffects start turned off; turn them on from the MicStudio window.
 ConfirmUninstall=Remove MicStudio? Audio in all apps will drop for a few seconds while the Windows audio service restarts. Your backups in ProgramData\MicStudio\backups are kept.
 
 [Files]
@@ -154,7 +154,14 @@ begin
   Dll := AddBackslash(ExpandConstant('{app}')) + DllName;
   if FileExists(Dll) or not FileExists(RenamedDll) then Exit;
   if RenameFile(RenamedDll, Dll) then Log('DLL lama dikembalikan: ' + Dll)
-  else Log('DLL lama tidak bisa dikembalikan: ' + RenamedDll);
+  else
+  begin
+    // APO masih terdaftar ke nama asli yang kini tidak ada: pengguna harus tahu.
+    Log('DLL lama tidak bisa dikembalikan: ' + RenamedDll);
+    SuppressibleMsgBox('Setup was cancelled, but the old MicStudio audio component could not be put back.' + #13#10#13#10 +
+      'Rename this file:' + #13#10 + RenamedDll + #13#10 + 'back to:' + #13#10 + Dll + #13#10#13#10 +
+      'or run Setup again.', mbCriticalError, MB_OK, IDOK);
+  end;
 end;
 
 procedure DeleteOldDlls;
@@ -196,7 +203,8 @@ begin
     if Code <> 0 then
       SuppressibleMsgBox('MicStudio was copied, but could not be added to your microphone ' +
         '(exit code ' + IntToStr(Code) + '):' + #13#10#13#10 + Tail + #13#10 +
-        'Plug in your mic, make it the Windows default microphone, then run Setup again. ' +
+        'Plug in your mic and run Setup again (for a first install, make it the Windows ' +
+        'default microphone first; an update stays on the mic MicStudio is installed on). ' +
         'Or remove MicStudio from Settings > Apps.', mbError, MB_OK, IDOK)
     else
       DeleteOldDlls;

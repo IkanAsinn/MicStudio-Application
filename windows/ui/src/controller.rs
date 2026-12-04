@@ -324,6 +324,9 @@ impl Controller {
             _ => {
                 let saved = self.saved.clone();
                 self.apply(&saved);
+                // Slot A/B tidak lagi cocok dengan yang terdengar; akhiri
+                // perbandingan agar slot yang ditinggalkan tidak tertimpa.
+                self.ab = None;
                 Commit::Reverted
             }
         }
@@ -434,6 +437,27 @@ mod tests {
             c.link
         );
         assert_eq!(c.config(), before);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn failed_write_ends_ab_compare() {
+        let (d, p) = installed("ab-revert");
+        let mut c = Controller::load(Some(p.clone()));
+        c.select_builtin(0);
+        assert_eq!(c.commit(), Commit::Done);
+        c.ab_start();
+        c.select_builtin(1);
+        assert_eq!(c.commit(), Commit::Done);
+        let b_saved = c.config();
+        // Pindah ke A gagal ditulis: mic tetap memakai B, jadi A/B diakhiri.
+        std::fs::remove_file(&p).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        assert!(c.ab_listen(false));
+        assert_eq!(c.commit(), Commit::Reverted);
+        assert_eq!(c.ab_state(), None);
+        assert_eq!(c.config(), b_saved);
+        assert!(!c.ab_listen(true), "tidak ada slot yang bisa tertimpa");
         std::fs::remove_dir_all(d).unwrap();
     }
 

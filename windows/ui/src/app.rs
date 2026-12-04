@@ -205,7 +205,7 @@ fn refresh_tooltip(ui: &AppWindow, p: &Preset) {
             let gain = model::signed(b.gain_db, 1);
             (
                 format!("{}, {gain} dB", c.freq),
-                format!("{}, Q {}", c.kind, model::num(b.q, 1)),
+                format!("{}, {}", c.kind, model::q_label(b.q)),
             )
         }
         None => (String::new(), String::new()),
@@ -795,6 +795,9 @@ fn close_window() {
         app.timer.stop();
         let mut c = app.ctrl.borrow_mut();
         c.commit();
+        // Perbandingan A/B hanya berlaku selama jendela terbuka; yang sedang
+        // didengar tetap dipakai.
+        c.ab_end();
         if let Some(t) = &app.tray {
             t.set_tip(&tray_tip(&c));
         }

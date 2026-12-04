@@ -57,8 +57,11 @@ if ($CertThumbprint) {
     if (-not $cert) { throw "sertifikat penandatangan kode $thumb tidak ada di CurrentUser\My atau LocalMachine\My" }
     if (-not $cert.HasPrivateKey) { throw "sertifikat $thumb tidak punya kunci privat" }
     if ($cert.NotAfter -lt (Get-Date)) { throw "sertifikat $thumb kedaluwarsa $($cert.NotAfter)" }
+    # SDK terbaru menurut nomor versi folder (bin\10.0.x.y\x64); folder tanpa versi (bin\x64) paling akhir.
     $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
-        Where-Object FullName -match '\\x64\\' | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+        Where-Object FullName -match '\\x64\\' |
+        Sort-Object { if ($_.FullName -match '\\bin\\(\d+(\.\d+){1,3})\\') { [version]$Matches[1] } else { [version]'0.0' } } -Descending |
+        Select-Object -First 1 -ExpandProperty FullName
     if (-not $signtool) { throw 'signtool.exe (Windows SDK) tidak ditemukan' }
     $store = if ($cert.PSParentPath -match 'LocalMachine') { @('/sm') } else { @() }
     $ts = if ($TimestampUrl) { @('/tr', $TimestampUrl, '/td', 'sha256') } else { Write-Warning 'tanpa cap waktu: tanda tangan tidak berlaku lagi setelah sertifikat kedaluwarsa'; @() }
