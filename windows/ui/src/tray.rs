@@ -10,6 +10,8 @@
 //!   keluar. Pesan yang diterima jendela tersembunyi hanya membuka jendela
 //!   atau menampilkan menu; pilihan menu selalu butuh klik pengguna.
 //! - Ikon dipasang ulang saat Explorer dimulai ulang (`TaskbarCreated`).
+//! - Ikon berwarna saat efek aktif, abu-abu (salinan luminans dari ikon yang
+//!   sama, dibuat sekali saat pasang) saat efek mati atau tidak berjalan.
 //!
 //! Modul ini tidak tahu tentang Slint: aksi diteruskan lewat [`Handler`].
 //!
@@ -23,6 +25,10 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
     POINT, WPARAM,
 };
+use windows::Win32::Graphics::Gdi::{
+    CreateDIBSection, DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{
@@ -30,13 +36,14 @@ use windows::Win32::UI::Shell::{
     NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, FindWindowW, GetCursorPos, GetSystemMetrics,
-    LoadImageW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
-    SetMenuDefaultItem, TrackPopupMenuEx, ASFW_ANY, HICON, HMENU, IMAGE_ICON, LR_DEFAULTCOLOR,
-    MENU_ITEM_FLAGS, MFT_RADIOCHECK, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON,
-    SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP,
-    WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
+    AllowSetForegroundWindow, AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
+    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, FindWindowW, GetCursorPos,
+    GetIconInfo, GetSystemMetrics, LoadImageW, PostMessageW, RegisterClassW,
+    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenuEx, ASFW_ANY,
+    HICON, HMENU, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MFT_RADIOCHECK,
+    MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_NULL, WNDCLASSW,
+    WS_OVERLAPPED,
 };
 
 const CLASS: PCWSTR = w!("MicStudioUi.Tray");
@@ -84,7 +91,27 @@ pub struct Handler {
 
 thread_local! {
     static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
-    static ICON: RefCell<Option<(HWND, HICON)>> = const { RefCell::new(None) };
+    static ICON: RefCell<Option<Icons>> = const { RefCell::new(None) };
+}
+
+/// Ikon tray: berwarna (efek aktif) dan abu-abu (efek mati), plus yang
+/// sedang tampil (dipakai lagi saat Explorer dimulai ulang).
+#[derive(Clone, Copy)]
+struct Icons {
+    hwnd: HWND,
+    color: HICON,
+    gray: HICON,
+    active: bool,
+}
+
+impl Icons {
+    fn current(&self) -> HICON {
+        if self.active || self.gray.is_invalid() {
+            self.color
+        } else {
+            self.gray
+        }
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -138,8 +165,9 @@ pub struct Tray {
 }
 
 impl Tray {
-    /// Pasang ikon. `tip`: teks saat kursor di atas ikon.
-    pub fn install(handler: Handler, tip: &str) -> windows::core::Result<Tray> {
+    /// Pasang ikon. `tip`: teks saat kursor di atas ikon; `active`: efek
+    /// sedang berjalan (ikon berwarna) atau tidak (abu-abu).
+    pub fn install(handler: Handler, tip: &str, active: bool) -> windows::core::Result<Tray> {
         HANDLER.with(|h| *h.borrow_mut() = Some(handler));
         // SAFETY: modul exe ini; kelas didaftarkan sekali per proses
         // (gagal "sudah ada" diabaikan karena kelasnya sama).
@@ -171,10 +199,39 @@ impl Tray {
                 None,
             )?
         };
-        let icon = load_icon(hinstance);
-        ICON.with(|i| *i.borrow_mut() = Some((hwnd, icon)));
-        add_icon(hwnd, icon, tip);
+        let color = load_icon(hinstance);
+        let gray = gray_icon(color);
+        let icons = Icons {
+            hwnd,
+            color,
+            gray,
+            active,
+        };
+        ICON.with(|i| *i.borrow_mut() = Some(icons));
+        add_icon(hwnd, icons.current(), tip);
         Ok(Tray { hwnd })
+    }
+
+    /// Ganti tooltip dan ikon (berwarna bila efek berjalan, abu-abu bila mati).
+    pub fn set_state(&self, tip: &str, active: bool) {
+        let icon = ICON.with(|i| {
+            let mut i = i.borrow_mut();
+            i.as_mut().map(|ic| {
+                ic.active = active;
+                ic.current()
+            })
+        });
+        let mut d = data(self.hwnd);
+        d.uFlags = NIF_TIP | NIF_SHOWTIP;
+        if let Some(icon) = icon {
+            d.uFlags |= NIF_ICON;
+            d.hIcon = icon;
+        }
+        copy_tip(&mut d, tip);
+        // SAFETY: struktur valid selama panggilan.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+        }
     }
 
     /// Ganti teks tooltip (mis. setelah efek dinyalakan).
@@ -197,11 +254,14 @@ impl Drop for Tray {
             let _ = Shell_NotifyIconW(NIM_DELETE, &d);
             let _ = DestroyWindow(self.hwnd);
         }
-        if let Some((_, icon)) = ICON.with(|i| i.borrow_mut().take()) {
-            if !icon.is_invalid() {
-                // SAFETY: ikon dari LoadImageW (tanpa LR_SHARED).
-                unsafe {
-                    let _ = DestroyIcon(icon);
+        if let Some(ic) = ICON.with(|i| i.borrow_mut().take()) {
+            for icon in [ic.color, ic.gray] {
+                if !icon.is_invalid() {
+                    // SAFETY: ikon dari LoadImageW (tanpa LR_SHARED) atau
+                    // CreateIconIndirect; masing-masing dilepas sekali.
+                    unsafe {
+                        let _ = DestroyIcon(icon);
+                    }
                 }
             }
         }
@@ -223,6 +283,125 @@ fn load_icon(hinstance: HINSTANCE) -> HICON {
     }
     .map(|h| HICON(h.0))
     .unwrap_or_default()
+}
+
+/// Ubah piksel BGRA menjadi abu-abu (luminans Rec. 601), sedikit diterangkan
+/// agar terbaca sebagai "mati" di taskbar gelap maupun terang. Alfa tetap.
+pub fn gray_bgra(px: &mut [u8]) {
+    for p in px.as_chunks_mut::<4>().0 {
+        let l = 0.114 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.299 * f32::from(p[2]);
+        let g = (l * 0.75 + 48.0).round().clamp(0.0, 255.0) as u8;
+        p[0] = g;
+        p[1] = g;
+        p[2] = g;
+    }
+}
+
+/// Salinan abu-abu dari `src` (bitmap warna 32 bit, mask sama). Ikon tidak
+/// valid bila gagal; pemanggil lalu tetap memakai ikon berwarna.
+pub fn gray_icon(src: HICON) -> HICON {
+    if src.is_invalid() {
+        return HICON::default();
+    }
+    let mut ii = ICONINFO::default();
+    // SAFETY: `src` ikon valid; bitmap di `ii` milik kita dan dilepas di bawah.
+    if unsafe { GetIconInfo(src, &mut ii) }.is_err() {
+        return HICON::default();
+    }
+    let free = |b: HBITMAP| {
+        if !b.is_invalid() {
+            // SAFETY: bitmap milik kita, dilepas sekali.
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(b.0));
+            }
+        }
+    };
+    let out = gray_from_info(&ii).unwrap_or_default();
+    free(ii.hbmColor);
+    free(ii.hbmMask);
+    out
+}
+
+fn gray_from_info(ii: &ICONINFO) -> Option<HICON> {
+    if ii.hbmColor.is_invalid() {
+        return None;
+    }
+    let mut bm = BITMAP::default();
+    // SAFETY: ukuran struktur benar; bitmap valid.
+    let n = unsafe {
+        GetObjectW(
+            HGDIOBJ(ii.hbmColor.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut BITMAP as *mut _),
+        )
+    };
+    let (w, h) = (bm.bmWidth, bm.bmHeight);
+    if n == 0 || !(1..=256).contains(&w) || !(1..=256).contains(&h) {
+        return None;
+    }
+    let mut bi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // atas ke bawah
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    // SAFETY: DC layar dilepas di bawah; buffer cukup untuk w*h piksel 32 bit.
+    let hdc = unsafe { GetDC(None) };
+    let lines = unsafe {
+        GetDIBits(
+            hdc,
+            ii.hbmColor,
+            0,
+            h as u32,
+            Some(px.as_mut_ptr().cast()),
+            &mut bi,
+            DIB_RGB_COLORS,
+        )
+    };
+    let result = (|| {
+        if lines != h {
+            return None;
+        }
+        gray_bgra(&mut px);
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: header 32 bit atas-ke-bawah di atas; `bits` diisi sistem.
+        let dib =
+            unsafe { CreateDIBSection(Some(hdc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
+        if bits.is_null() {
+            // SAFETY: bitmap milik kita.
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(dib.0));
+            }
+            return None;
+        }
+        // SAFETY: DIB section berukuran w*h*4 byte, tidak tumpang tindih.
+        unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), bits.cast::<u8>(), px.len()) };
+        let info = ICONINFO {
+            fIcon: true.into(),
+            hbmMask: ii.hbmMask,
+            hbmColor: dib,
+            ..Default::default()
+        };
+        // SAFETY: kedua bitmap valid; sistem menyalinnya ke ikon baru.
+        let icon = unsafe { CreateIconIndirect(&info) }.ok();
+        // SAFETY: bitmap milik kita, dilepas sekali (ikon punya salinan).
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(dib.0));
+        }
+        icon
+    })();
+    // SAFETY: DC dari GetDC di atas.
+    unsafe {
+        ReleaseDC(None, hdc);
+    }
+    result
 }
 
 fn data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -374,12 +553,100 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             LRESULT(0)
         }
         m if m != 0 && m == taskbar_created => {
-            if let Some((h, icon)) = ICON.with(|i| *i.borrow()) {
-                add_icon(h, icon, "MicStudio");
+            if let Some(ic) = ICON.with(|i| *i.borrow()) {
+                add_icon(ic.hwnd, ic.current(), "MicStudio");
             }
             LRESULT(0)
         }
         // SAFETY: penanganan bawaan untuk pesan lain.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::LR_LOADFROMFILE;
+
+    #[test]
+    fn gray_pixels_keep_alpha_and_equal_channels() {
+        // BGRA: teal ikon, putih, hitam transparan.
+        let mut px = [0xc8, 0xb4, 0x2a, 0xff, 255, 255, 255, 0x80, 0, 0, 0, 0];
+        gray_bgra(&mut px);
+        for p in px.as_chunks::<4>().0 {
+            assert!(p[0] == p[1] && p[1] == p[2]);
+        }
+        assert_eq!([px[3], px[7], px[11]], [0xff, 0x80, 0]);
+        // Putih tetap paling terang, hitam paling gelap (tetap terbaca).
+        assert!(px[4] > px[0] && px[0] > px[8]);
+    }
+
+    /// Ikon asli dari berkas: salinan abu-abu punya ukuran dan mask yang sama,
+    /// semua piksel R = G = B, dan alfa tidak berubah.
+    #[test]
+    fn gray_icon_from_app_icon() {
+        let path = wide(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/micstudio.ico"));
+        // SAFETY: path berakhiran nol; ikon dilepas di akhir tes.
+        let src = unsafe {
+            LoadImageW(
+                None,
+                PCWSTR(path.as_ptr()),
+                IMAGE_ICON,
+                32,
+                32,
+                LR_LOADFROMFILE,
+            )
+        }
+        .map(|h| HICON(h.0))
+        .expect("muat ikon");
+        let gray = gray_icon(src);
+        assert!(!gray.is_invalid(), "ikon abu-abu tidak dibuat");
+        let read = |icon: HICON| -> Vec<u8> {
+            let mut ii = ICONINFO::default();
+            unsafe { GetIconInfo(icon, &mut ii) }.unwrap();
+            let mut bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 32,
+                    biHeight: -32,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut px = vec![0u8; 32 * 32 * 4];
+            unsafe {
+                let hdc = GetDC(None);
+                let n = GetDIBits(
+                    hdc,
+                    ii.hbmColor,
+                    0,
+                    32,
+                    Some(px.as_mut_ptr().cast()),
+                    &mut bi,
+                    DIB_RGB_COLORS,
+                );
+                ReleaseDC(None, hdc);
+                let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
+                let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
+                assert_eq!(n, 32);
+            }
+            px
+        };
+        let (a, b) = (read(src), read(gray));
+        assert!(
+            a.as_chunks::<4>().0.iter().any(|p| p[0] != p[2]),
+            "ikon asli berwarna"
+        );
+        for (p, q) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+            assert!(q[0] == q[1] && q[1] == q[2]);
+            assert_eq!(p[3], q[3], "alfa berubah");
+        }
+        unsafe {
+            let _ = DestroyIcon(gray);
+            let _ = DestroyIcon(src);
+        }
     }
 }

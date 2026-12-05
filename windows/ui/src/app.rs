@@ -266,7 +266,7 @@ fn update_tray(c: &Controller) {
     APP.with(|a| {
         if let Ok(a) = a.try_borrow() {
             if let Some(t) = a.as_ref().and_then(|a| a.tray.as_ref()) {
-                t.set_tip(&tray_tip(c));
+                t.set_state(&tray_tip(c), c.effects_active());
             }
         }
     });
@@ -1021,7 +1021,7 @@ fn close_window() {
         stop_listen();
         stop_meter();
         if let Some(t) = &app.tray {
-            t.set_tip(&tray_tip(&c));
+            t.set_state(&tray_tip(&c), c.effects_active());
         }
         app.tray.is_some()
     });
@@ -1125,7 +1125,7 @@ fn handle(a: Action) {
                 show_all(ui, &c);
             }
             if let Some(t) = &app.tray {
-                t.set_tip(&tray_tip(&c));
+                t.set_state(&tray_tip(&c), c.effects_active());
             }
         }),
     }
@@ -1158,12 +1158,14 @@ pub fn run(launch: Launch) -> Result<(), String> {
     }
     let ctrl: Shared = Rc::new(RefCell::new(Controller::load(active_path())));
     let tip = tray_tip(&ctrl.borrow());
+    let active = ctrl.borrow().effects_active();
     let tray = Tray::install(
         tray::Handler {
             menu: Box::new(tray_menu),
             action: Box::new(queue_action),
         },
         &tip,
+        active,
     )
     .ok();
     if tray.is_none() && launch == Launch::Autostart {
