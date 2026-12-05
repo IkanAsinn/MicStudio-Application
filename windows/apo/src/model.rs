@@ -131,7 +131,21 @@ pub fn sha256_hex(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
 }
 
-fn load(path: &Path, sha256: &str, allow_no_simd: bool) -> Result<Arc<Model>, ModelError> {
+/// Lokasi berkas model bila DLL APO ada di `dll` (aplikasi memakai ini
+/// untuk lokasi terpasang di Program Files).
+pub fn path_beside(dll: &Path) -> PathBuf {
+    dll.with_file_name(MODEL_FILE)
+}
+
+/// Pemeriksaan yang sama dengan yang dilakukan APO sebelum memuat model
+/// (CPU, berkas, hash), tanpa mengurai bobotnya. Dipakai aplikasi untuk
+/// memberi tahu bahwa profil Kualitas akan memakai RNNoise (D60). Membaca
+/// seluruh berkas (sekitar 39 MB): panggil dari thread latar.
+pub fn check_file(path: &Path) -> Result<(), ModelError> {
+    read_verified(path, MODEL_SHA256, false).map(drop)
+}
+
+fn read_verified(path: &Path, sha256: &str, allow_no_simd: bool) -> Result<Vec<u8>, ModelError> {
     if !allow_no_simd && !Model::simd_available() {
         return Err(ModelError::NoSimd);
     }
@@ -140,6 +154,11 @@ fn load(path: &Path, sha256: &str, allow_no_simd: bool) -> Result<Arc<Model>, Mo
     if !sha256_hex(&bytes).eq_ignore_ascii_case(sha256) {
         return Err(ModelError::Hash);
     }
+    Ok(bytes)
+}
+
+fn load(path: &Path, sha256: &str, allow_no_simd: bool) -> Result<Arc<Model>, ModelError> {
+    let bytes = read_verified(path, sha256, allow_no_simd)?;
     let w = Weights::parse(&bytes).map_err(ModelError::Parse)?;
     // Lepas berkas mentah sebelum kuantisasi: puncak memori lebih kecil.
     drop(bytes);
@@ -195,4 +214,31 @@ fn module_dir() -> Option<PathBuf> {
 #[cfg(not(windows))]
 fn module_dir() -> Option<PathBuf> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_file_rejects_missing_and_wrong_file() {
+        let d = std::env::temp_dir().join(format!("msapo-model-check-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = path_beside(&d.join("MicStudioApo.dll"));
+        assert_eq!(p.file_name().unwrap(), MODEL_FILE);
+        let missing = check_file(&p);
+        std::fs::write(&p, b"bukan model").unwrap();
+        let wrong = check_file(&p);
+        // Hash benar tetapi bukan berkas resmi: diperiksa lewat read_verified.
+        let ok = read_verified(&p, &sha256_hex(b"bukan model"), true);
+        std::fs::remove_dir_all(&d).unwrap();
+        if Model::simd_available() {
+            assert_eq!(missing, Err(ModelError::Read));
+            assert_eq!(wrong, Err(ModelError::Hash));
+        } else {
+            assert_eq!(missing, Err(ModelError::NoSimd));
+            assert_eq!(wrong, Err(ModelError::NoSimd));
+        }
+        assert_eq!(ok.unwrap(), b"bukan model");
+    }
 }

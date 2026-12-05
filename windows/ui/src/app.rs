@@ -29,7 +29,7 @@ use crate::controller::{Commit, Controller};
 use crate::gain;
 use crate::launch::Launch;
 use crate::model::{self, Plot};
-use crate::screens::{self, Backups, Row};
+use crate::screens::{self, Backups, QualityCheck, Row};
 use crate::store::Link;
 use crate::tray::{self, Action, Menu, Tray};
 use micstudio_app::win::meter::LevelMeter;
@@ -315,6 +315,8 @@ struct Checks {
     device: (String, String),
     backups: Backups,
     offset_secs: i64,
+    /// Kesiapan profil Kualitas (D60).
+    quality: QualityCheck,
 }
 
 /// Selisih zona waktu lokal saat ini (detik, termasuk musim panas).
@@ -542,6 +544,7 @@ fn run_checks() -> Checks {
             device: screens::device_card_unknown(),
             backups: Backups::Failed("system folder unknown".into()),
             offset_secs,
+            quality: QualityCheck::Unknown,
         };
     };
     let checked = micstudio_app::win::platform::WinPlatform::new().and_then(|pl| {
@@ -567,6 +570,20 @@ fn run_checks() -> Checks {
         device,
         backups: list_backups(&p.backup_dir),
         offset_secs,
+        quality: quality_check(&p.dll),
+    }
+}
+
+/// Pemeriksaan yang sama dengan APO sebelum memuat model DeepFilterNet
+/// (CPU, berkas di samping DLL, hash). Membaca sekitar 39 MB; thread latar.
+fn quality_check(dll: &std::path::Path) -> QualityCheck {
+    use micstudio_apo::model::{check_file, path_beside, ModelError};
+    match check_file(&path_beside(dll)) {
+        Ok(()) => QualityCheck::Ready,
+        Err(ModelError::NoSimd) => QualityCheck::NoCpu,
+        Err(ModelError::Read) => QualityCheck::Missing,
+        Err(ModelError::Hash | ModelError::Parse(_)) => QualityCheck::Damaged,
+        Err(ModelError::NoPath) => QualityCheck::Unknown,
     }
 }
 
@@ -586,6 +603,7 @@ fn show_checks(ui: &AppWindow, c: Checks) {
     ui.set_device_name(c.device.0.into());
     ui.set_device_note(c.device.1.into());
     ui.set_status_summary(screens::status_summary(&c.status).into());
+    ui.set_quality_note(screens::quality_note(&c.quality).into());
     ui.set_status_rows(rows_model(c.status));
     match screens::backup_empty(&c.backups) {
         Some((title, body)) => {
@@ -624,6 +642,7 @@ fn start_checks(ui: &AppWindow) {
                 device: screens::device_card_unknown(),
                 backups: Backups::Failed(e.to_string()),
                 offset_secs: 0,
+                quality: QualityCheck::Ready,
             },
         );
     }

@@ -737,4 +737,14 @@ Paket bertanda tangan uji `MicStudioSetup-0.1.0.exe` (44,5 MB) dari commit `0c97
 | Cabut-colok saat UI terbuka | Windows menolak menonaktifkan perangkat ("Generic failure") karena meter UI membuka stream; tidak ada crash, audio tetap. Ini perilaku PnP lunak, bukan cabut fisik |
 | Pelepasan | exit 0, Program Files hilang, data tersisa `backups`, crash 0 |
 
-Belum diuji: sleep/resume dengan Kualitas, mic selain 48 kHz mono (DFN berjalan di rantai 48 kHz lewat `FormatAdapter`), CPU di laptop (Lapisan 3), kualitas suara saat bicara di `audiodg` (hanya derau ruangan yang diukur), dan status fallback ke Eco di UI (UI belum menampilkan apakah model dipakai).
+### Catatan fallback Quality di UI dan sleep/resume dengan Quality (D60, 2026-12-05)
+
+Paket bertanda tangan uji dari working tree D60 (di atas `e88d447`), pemasangan baru, pengguna login.
+
+| Uji | Hasil |
+| --- | --- |
+| Catatan fallback di bawah pilihan profil (UI dibuka ulang tiap langkah; berkas diubah oleh admin) | Model utuh: tanpa catatan. Model diganti nama: "Quality is not available on this PC: the noise model file is missing. Reinstall MicStudio to restore it. Eco (RNNoise) is used instead." (warna peringatan, tangkapan layar). Satu byte model diubah: "...the noise model file is damaged or changed. Reinstall...". Model dikembalikan: catatan hilang. Alasan CPU (tanpa AVX2/FMA/F16C) tidak bisa diuji di VM ini; hanya tes portabel |
+| Sleep/resume, profil Quality dipilih dari UI, efek dan NS 100 aktif | Sebelum tidur: `audiodg` 35,05% satu core, private 18,6 MB, −60,1 dBFS. Guest masuk S1 dan VMware men-suspend VM (sama dengan 2026-12-03); dilanjutkan dengan `vmrun start`, pengguna login ulang. Stream yang terbuka melewati tidur berhenti dengan `AUDCLNT_E_DEVICE_INVALIDATED` (USB terlepas), crash 0, `pending` 0. Sesudah resume: `profile=kualitas` tetap, UI tetap berjalan dengan saklar "Effects on", stream baru 33,61% satu core, private 18,5 MB, −60,1 dBFS: DFN dimuat lagi di stream baru |
+| Pelepasan | exit 0, crash 0 |
+
+Belum diuji: mic selain 48 kHz mono (DFN berjalan di rantai 48 kHz lewat `FormatAdapter`), CPU di laptop (Lapisan 3), kualitas suara saat bicara di `audiodg` (hanya derau ruangan yang diukur), tidur S3/Modern Standby yang sesungguhnya (VM hanya S1 yang menjadi suspend).
