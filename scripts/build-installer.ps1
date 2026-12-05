@@ -56,6 +56,9 @@ $want = (Select-String -Path windows\apo\src\model.rs -Pattern 'MODEL_SHA256: &s
 $got = (Get-FileHash -Algorithm SHA256 $model).Hash.ToLowerInvariant()
 if ($got -ne $want) { throw "$model SHA-256 $got tidak cocok dengan MODEL_SHA256 $want" }
 Copy-Item $model (Join-Path $stage 'MicStudioDfn.msdfn')
+# Lisensi pihak ketiga (dibuat scripts\gen-notices.ps1 dan di-commit).
+if (-not (Test-Path THIRD-PARTY-NOTICES.txt)) { throw 'THIRD-PARTY-NOTICES.txt tidak ada; jalankan scripts\gen-notices.ps1' }
+Copy-Item THIRD-PARTY-NOTICES.txt $stage
 Get-ChildItem $stage | ForEach-Object { '{0,-20} {1,10:N0} byte' -f $_.Name, $_.Length }
 
 $isccSign = @()
