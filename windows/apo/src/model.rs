@@ -10,8 +10,10 @@
 //! tidak pernah terputus karenanya.
 //!
 //! Model dibagi semua stream lewat `Arc` dan dilepas saat stream terakhir
-//! yang memakainya ditutup. Kegagalan memuat diingat sampai proses berakhir
-//! (tanpa mencoba ulang tiap 500 ms).
+//! yang memakainya ditutup. Kegagalan memuat diingat agar berkas 39 MB tidak
+//! dibaca ulang tiap 500 ms: CPU tanpa SIMD dan lokasi tak diketahui sampai
+//! proses berakhir; berkas hilang, rusak, atau salah hash hanya sampai berkas
+//! itu berubah (ukuran atau waktu ubah), misalnya setelah dipasang ulang.
 //!
 //! Lokasi DLL di Windows dibaca dengan `GetModuleHandleExW` +
 //! `GetModuleFileNameW`: **belum diuji di Windows**.
@@ -20,6 +22,7 @@ use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::SystemTime;
 
 use dsp_core::ns::deepfilter::{Model, Weights, WeightsError};
 use sha2::{Digest, Sha256};
@@ -62,9 +65,24 @@ struct Source {
     allow_no_simd: bool,
 }
 
+/// Jejak berkas saat gagal dimuat: `None` = tidak ada atau tak terbaca.
+type Stamp = Option<(u64, Option<SystemTime>)>;
+
+fn stamp(path: &Path) -> Stamp {
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()))
+}
+
+struct Failure {
+    error: ModelError,
+    /// `Some` = coba lagi bila jejak berkas berbeda; `None` = permanen.
+    retry_unless: Option<(PathBuf, Stamp)>,
+}
+
 struct Cache {
     model: Weak<Model>,
-    failed: Option<ModelError>,
+    failed: Option<Failure>,
     source: Option<Source>,
 }
 
@@ -81,22 +99,42 @@ pub(crate) fn get_or_load() -> Result<Arc<Model>, ModelError> {
     if let Some(m) = c.model.upgrade() {
         return Ok(m);
     }
-    if let Some(e) = &c.failed {
-        return Err(e.clone());
+    if let Some(f) = &c.failed {
+        match &f.retry_unless {
+            Some((p, st)) if stamp(p) != *st => {}
+            _ => return Err(f.error.clone()),
+        }
     }
-    let r = match &c.source {
-        Some(s) => load(&s.path, &s.sha256, s.allow_no_simd),
-        None => default_path()
-            .ok_or(ModelError::NoPath)
-            .and_then(|p| load(&p, MODEL_SHA256, false)),
+    let (path, sha, allow) = match &c.source {
+        Some(s) => (s.path.clone(), s.sha256.clone(), s.allow_no_simd),
+        None => match default_path() {
+            Some(p) => (p, MODEL_SHA256.to_owned(), false),
+            None => {
+                c.failed = Some(Failure {
+                    error: ModelError::NoPath,
+                    retry_unless: None,
+                });
+                return Err(ModelError::NoPath);
+            }
+        },
     };
-    match r {
+    // Jejak sebelum membaca: berkas yang berubah saat dibaca dicoba lagi.
+    let st = stamp(&path);
+    match load(&path, &sha, allow) {
         Ok(m) => {
             c.model = Arc::downgrade(&m);
+            c.failed = None;
             Ok(m)
         }
         Err(e) => {
-            c.failed = Some(e.clone());
+            let retry_unless = match e {
+                ModelError::NoSimd | ModelError::NoPath => None,
+                ModelError::Read | ModelError::Hash | ModelError::Parse(_) => Some((path, st)),
+            };
+            c.failed = Some(Failure {
+                error: e.clone(),
+                retry_unless,
+            });
             Err(e)
         }
     }
@@ -109,7 +147,8 @@ pub fn last_error() -> Option<ModelError> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .failed
-        .clone()
+        .as_ref()
+        .map(|f| f.error.clone())
 }
 
 /// Ganti sumber model (tes dan harness). Mengosongkan cache dan kegagalan.

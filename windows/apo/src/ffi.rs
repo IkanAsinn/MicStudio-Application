@@ -1012,6 +1012,33 @@ mod tests {
     }
 
     /// D58: profil Kualitas memuat model DFN di thread pemantau lalu menukar
+    /// Berkas model hilang atau salah: kegagalan diingat, tetapi dicoba lagi
+    /// begitu berkasnya berubah (mis. dipasang ulang tanpa restart audio).
+    #[test]
+    fn model_failure_retries_only_after_file_changes() {
+        use crate::model::{get_or_load, last_error, set_source_for_tests, ModelError};
+        let _lock = open_test_lock();
+        let d = std::env::temp_dir().join(format!("micstudio-apo-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let weights = dfn::synthetic_weights(13);
+        let p = d.join(crate::model::MODEL_FILE);
+        set_source_for_tests(Some(p.clone()), &crate::model::sha256_hex(&weights), true);
+
+        assert_eq!(get_or_load().err(), Some(ModelError::Read));
+        assert_eq!(get_or_load().err(), Some(ModelError::Read));
+        std::fs::write(&p, b"berkas lain").unwrap();
+        assert_eq!(get_or_load().err(), Some(ModelError::Hash));
+        assert_eq!(last_error(), Some(ModelError::Hash));
+        std::fs::write(&p, &weights).unwrap();
+        let m = get_or_load().expect("berkas benar dimuat setelah berubah");
+        assert_eq!(last_error(), None);
+        drop(m);
+
+        set_source_for_tests(None, "", false);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// RNNoise -> DFN saat stream berjalan, dan kembali ke RNNoise saat profil
     /// diganti. Berkas model yang hash-nya salah: tetap RNNoise.
     #[test]

@@ -95,6 +95,11 @@ impl SuppressorSlot {
         if !self.retired.load(Ordering::Acquire).is_null() {
             return;
         }
+        // Turunkan dulu campuran NS ke suara asli (satu frame) agar
+        // pergantian model tidak terdengar sebagai lompatan derau.
+        if !processor.prepare_suppressor_swap() {
+            return;
+        }
         let p = self.pending.swap(ptr::null_mut(), Ordering::AcqRel);
         if p.is_null() {
             return;
@@ -179,6 +184,80 @@ mod tests {
             .unwrap();
         slot.poll(&mut none);
         assert!(!slot.take_retired().unwrap().accepted);
+    }
+
+    /// Model uji yang meredam semuanya (keluaran nol).
+    struct Silence(&'static str);
+    impl NoiseSuppressor for Silence {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn frame_size(&self) -> usize {
+            480
+        }
+        fn latency(&self) -> usize {
+            480
+        }
+        fn process_frame(&mut self, _input: &[f32], output: &mut [f32]) -> f32 {
+            output.fill(0.0);
+            0.0
+        }
+        fn reset(&mut self) {}
+    }
+
+    #[test]
+    fn swap_fades_to_dry_first_without_jump() {
+        let mut p = Processor::with_suppressor(48_000, Some(Box::new(Silence("a")))).unwrap();
+        let mut params = crate::ChainParams::default();
+        params.noise.enabled = true;
+        params.noise.strength = 1.0;
+        p.set_params(&params);
+        p.set_effects_enabled(true);
+        let mut t = 0usize;
+        let mut frame = |p: &mut Processor| {
+            let mut b: Vec<f32> = (0..480)
+                .map(|i| {
+                    0.3 * (2.0 * core::f32::consts::PI * 1000.0 * (t + i) as f32 / 48_000.0).sin()
+                })
+                .collect();
+            t += 480;
+            p.process(&mut b);
+            b
+        };
+        let mut out = Vec::new();
+        for _ in 0..30 {
+            out = frame(&mut p);
+        }
+        assert!(
+            out.iter().all(|v| v.abs() < 1e-3),
+            "NS penuh meredam semuanya"
+        );
+
+        let slot = SuppressorSlot::new();
+        slot.offer(Box::new(Silence("b"))).ok().unwrap();
+        // Poll pertama hanya meminta fade-out; model belum ditukar.
+        slot.poll(&mut p);
+        assert_eq!(p.suppressor_name(), Some("a"));
+        let mut y = out;
+        y.extend(frame(&mut p));
+        slot.poll(&mut p);
+        assert_eq!(p.suppressor_name(), Some("b"));
+        assert!(slot.take_retired().unwrap().accepted);
+        for _ in 0..10 {
+            y.extend(frame(&mut p));
+        }
+        // Sinus 1 kHz 0,3 berubah paling banyak ~0,04 per sampel; lompatan
+        // dari senyap ke suara asli penuh (sebelumnya) jauh di atas itu.
+        let max_step = y
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_step < 0.06, "lompatan {max_step}");
+        // Setelah pemanasan model baru kembali meredam.
+        assert!(y[y.len() - 480..].iter().all(|v| v.abs() < 1e-3));
     }
 
     #[test]

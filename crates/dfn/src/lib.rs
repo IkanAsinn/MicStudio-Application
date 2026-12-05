@@ -378,9 +378,14 @@ impl Dfn {
             *d = if s.is_finite() { s } else { 0.0 };
             e += *d * *d;
         }
-        // Sama dengan libDF: bingkai nyaris senyap dilewati tanpa mengubah state.
+        // Seperti libDF, bingkai nyaris senyap dilewati (state jaringan tetap).
+        // Bedanya: memori STFT dikosongkan, agar ekor overlap bingkai sebelum
+        // senyap (mis. mic di-mute di tengah kata) tidak ikut keluar saat
+        // suara kembali, mungkin lama kemudian.
         if e / (HOP as f32) < 1e-7 {
             output.fill(0.0);
+            self.analysis_mem.fill(0.0);
+            self.synthesis_mem.fill(0.0);
             return LSNR_MIN;
         }
         self.analysis(&x);
@@ -961,6 +966,21 @@ mod tests {
             assert!(l.is_finite());
             assert!(out.iter().all(|v| v.is_finite()));
         }
+    }
+
+    #[test]
+    fn silent_frame_clears_stft_memory() {
+        let w = Weights::parse(&weights::synthetic(5)).unwrap();
+        let mut d = Dfn::new(Arc::new(Model::new(w)));
+        let mut out = [0.0f32; HOP];
+        let x: Vec<f32> = (0..HOP).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+        for _ in 0..5 {
+            d.process(&x, &mut out);
+        }
+        assert!(d.synthesis_mem.iter().any(|&v| v != 0.0));
+        d.process(&[0.0; HOP], &mut out);
+        assert!(d.analysis_mem.iter().all(|&v| v == 0.0));
+        assert!(d.synthesis_mem.iter().all(|&v| v == 0.0));
     }
 
     #[test]
