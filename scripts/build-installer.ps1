@@ -35,8 +35,10 @@ if (-not $Iscc -or -not (Test-Path $Iscc)) { throw 'ISCC.exe (Inno Setup 6) tida
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 if (-not $version) { throw 'versi workspace tidak ditemukan di Cargo.toml' }
 
-Step "cargo build --release (MicStudio.exe, MicStudioUi.exe) versi $version"
-cargo build --release -p micstudio-app -p micstudio-ui; Check 'cargo build'
+Step "cargo build --release (MicStudio.exe, MicStudioUi.exe, micstudio_apo.lib) versi $version"
+# micstudio_apo.lib (staticlib) ikut dibangun: tanpa ini CMake menautkan
+# pustaka lama dan DLL di paket tidak memuat perubahan kode APO terbaru.
+cargo build --release -p micstudio-app -p micstudio-ui -p micstudio-apo; Check 'cargo build'
 
 Step 'DLL APO (CMake, Release)'
 cmake -S windows/apo/shim -B build/shim -A x64; Check 'cmake configure'
