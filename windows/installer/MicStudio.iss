@@ -69,6 +69,8 @@ Source: "{#StageDir}\MicStudioApo.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; Bobot profil Kualitas (D58), dibaca APO dari samping DLL. Integritas: hash
 ; SHA-256 dikompilasi ke DLL (yang ditandatangani), bukan tanda tangan berkas.
 Source: "{#StageDir}\MicStudioDfn.msdfn"; DestDir: "{app}"; Flags: ignoreversion
+; Lisensi komponen pihak ketiga (scripts\gen-notices.ps1).
+Source: "{#StageDir}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\MicStudioUi.exe"; Description: "Open MicStudio"; Flags: postinstall nowait skipifsilent runasoriginaluser
