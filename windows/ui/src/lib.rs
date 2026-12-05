@@ -8,6 +8,7 @@
 //!   pengembalian tampilan saat penulisan ditolak (D44), portabel dan diuji;
 //! - [`launch`]: argumen peluncuran (biasa atau autostart), diuji;
 //! - [`screens`]: isi layar Status dan Cadangan (hanya baca), diuji;
+//! - `gain` (hanya Windows): gain mic Windows di thread latar;
 //! - `app` dan `tray` (hanya Windows): jendela Slint dan ikon tray Win32.
 //!   **BELUM DIUJI DI WINDOWS** kecuali dicatat di PROGRESS.md.
 //!
@@ -23,5 +24,7 @@ pub mod store;
 
 #[cfg(windows)]
 pub mod app;
+#[cfg(windows)]
+pub mod gain;
 #[cfg(windows)]
 pub mod tray;

@@ -304,6 +304,7 @@ component ControlCard inherits Card {
 
 component Meter inherits VerticalLayout {
     in property <string> label;
+    in property <bool> available: true;
     in property <float> level; // 0..1
     in property <float> marker: -1; // 0..1, <0 = tanpa garis
     spacing: 6px;
@@ -315,6 +316,10 @@ component Meter inherits VerticalLayout {
         border-width: 1px;
         border-color: Theme.border;
         clip: true;
+        opacity: root.available ? 1 : 0.4;
+        accessible-role: progress-indicator;
+        accessible-label: root.label + " level";
+        accessible-value: root.available ? round(root.level * 100) + "%" : "not available";
         Rectangle {
             y: parent.height * (1 - root.level);
             height: parent.height * root.level;
@@ -602,6 +607,17 @@ component DynamicsPage inherits VerticalLayout {
     in property <string> comp-text;
     in property <bool> gate-on;
     in property <bool> ns-on;
+    // Volume input Windows untuk mic yang dipasangi (persen 0..100).
+    in property <bool> mic-gain-ready;
+    in-out property <float> mic-gain;
+    in property <bool> mic-gain-muted;
+    in property <string> mic-gain-note;
+    callback mic-gain-moved(float);
+    // Meter level (0..1, skala -90..0 dB) dan keterangannya.
+    in property <float> meter-in;
+    in property <float> meter-out;
+    in property <bool> meter-in-available: true;
+    in property <string> meter-note;
     callback toggle-effects;
     callback gate-moved(float);
     callback ns-moved(float);
@@ -630,11 +646,15 @@ component DynamicsPage inherits VerticalLayout {
             alignment: start;
             ControlCard {
                 label: "Mic gain";
-                value-text: "Not connected yet";
-                hint: "Hardware gain from Windows. Stays active even when effects are off. Not connected yet.";
+                value-text: !root.mic-gain-ready ? root.mic-gain-note
+                    : root.mic-gain-muted ? (round(root.mic-gain) + "%, muted in Windows")
+                    : (round(root.mic-gain) + "%");
+                hint: "Input volume of this mic in Windows, the same as in Sound settings. Stays active even when effects are off.";
                 minimum: 0;
                 maximum: 100;
-                enabled: false;
+                enabled: root.mic-gain-ready;
+                value <=> root.mic-gain;
+                moved(v) => { root.mic-gain-moved(v); }
             }
             ControlCard {
                 opacity: root.effects-on ? 1 : 0.45;
@@ -686,16 +706,18 @@ component DynamicsPage inherits VerticalLayout {
                     alignment: center;
                     Meter {
                         label: "In";
-                        level: 0;
+                        available: root.meter-in-available;
+                        level: root.meter-in-available ? root.meter-in : 0;
                         marker: root.gate-on ? (root.gate-db + 90) / 90 : -1;
                     }
                     Meter {
                         label: "Out";
-                        level: 0;
+                        level: root.meter-out;
                     }
                 }
                 Text {
-                    text: "Yellow line: gate threshold. The meters are not connected yet; they will only move while the window is open.";
+                    text: root.meter-note != "" ? root.meter-note
+                        : "In: before effects. Out: after effects. Yellow line: gate threshold. The meters only move while this page is open.";
                     font-size: 12px;
                     color: Theme.muted;
                     wrap: word-wrap;
@@ -886,6 +908,10 @@ export component AppWindow inherits Window {
     // Kartu perangkat: diisi dari pemeriksaan (nama mic tempat APO terpasang).
     in property <string> device-name: "Microphone";
     in property <string> device-note: "Checking...";
+    // Dengar mic secara langsung (D55).
+    in property <bool> listening;
+    in property <string> listen-note;
+    callback listen-toggle;
     in-out property <bool> profile-quality: false;
     // Bilah status: sambungan ke setelan yang dibaca APO.
     in property <bool> link-ok;
@@ -906,9 +932,24 @@ export component AppWindow inherits Window {
     in-out property <string> preset-error;
     // Kolom nama preset baru sedang terbuka.
     in-out property <bool> naming: false;
+    // Gain mic Windows (halaman Noise and Gate).
+    in property <bool> mic-gain-ready;
+    in-out property <float> mic-gain;
+    in property <bool> mic-gain-muted;
+    in property <string> mic-gain-note: "Reading...";
+    callback mic-gain-moved(float);
+    in property <float> meter-in;
+    in property <float> meter-out;
+    in property <bool> meter-in-available: true;
+    in property <string> meter-note;
+    // Halaman berganti (gain mic dibaca ulang saat Noise and Gate dibuka).
+    callback page-shown(int);
     // Kolom nama dibangun ulang saat halaman berganti; tutup agar ketikan
     // tidak hilang diam-diam dan kolom tidak terbuka lagi dengan teks lain.
-    changed page => { root.naming = false; }
+    changed page => {
+        root.naming = false;
+        root.page-shown(self.page);
+    }
     // Noise dan Gate
     in-out property <float> gate-db;
     in-out property <float> ns-percent;
@@ -979,6 +1020,17 @@ export component AppWindow inherits Window {
                                     color: root.effects-on ? Theme.good : Theme.warn;
                                     vertical-alignment: center;
                                 }
+                            }
+                            Button {
+                                text: root.listening ? "Stop listening" : "Listen to mic";
+                                primary: root.listening;
+                                clicked => { root.listen-toggle(); }
+                            }
+                            if root.listening || root.listen-note != "": Text {
+                                text: root.listening ? "Use headphones: speakers can cause feedback." : root.listen-note;
+                                font-size: 12px;
+                                color: root.listening ? Theme.muted : Theme.warn;
+                                wrap: word-wrap;
                             }
                         }
                     }
@@ -1106,7 +1158,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         Text {
-                            text: "Eco uses RNNoise. Quality will use a stronger model later; for now it also uses RNNoise.";
+                            text: "Eco uses RNNoise (light on CPU). Quality uses DeepFilterNet: removes typing, clicks and music better, but uses about 10% of one CPU core. Without a supported CPU, Quality falls back to Eco.";
                             font-size: 12px;
                             color: Theme.muted;
                             wrap: word-wrap;
@@ -1159,6 +1211,15 @@ export component AppWindow inherits Window {
                         comp-text: root.comp-text;
                         gate-on: root.gate-on;
                         ns-on: root.ns-on;
+                        mic-gain-ready: root.mic-gain-ready;
+                        mic-gain <=> root.mic-gain;
+                        mic-gain-muted: root.mic-gain-muted;
+                        mic-gain-note: root.mic-gain-note;
+                        mic-gain-moved(v) => { root.mic-gain-moved(v); }
+                        meter-in: root.meter-in;
+                        meter-out: root.meter-out;
+                        meter-in-available: root.meter-in-available;
+                        meter-note: root.meter-note;
                         toggle-effects => { root.toggle-effects(); }
                         gate-moved(v) => { root.gate-moved(v); }
                         ns-moved(v) => { root.ns-moved(v); }

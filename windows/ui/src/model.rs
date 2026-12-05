@@ -236,6 +236,76 @@ pub fn eq_differs(p: &Preset, base: &Preset) -> bool {
     p.eq != base.eq || p.high_pass != base.high_pass
 }
 
+/// Keadaan gain mic Windows (IAudioEndpointVolume) untuk mic yang dipasangi.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MicGain {
+    /// Belum dibaca.
+    Unknown,
+    /// MicStudio belum terpasang: tidak ada mic yang diatur.
+    NotInstalled,
+    /// Mic yang dipasangi tidak tersambung.
+    Disconnected,
+    /// Volume input Windows (skalar 0..1) dan status bisu.
+    Level { scalar: f32, muted: bool },
+    /// Windows menolak atau gagal membaca/mengatur.
+    Failed,
+}
+
+/// Tampilan slider gain mic: (aktif, persen 0..100, bisu, teks bila tidak aktif).
+pub fn mic_gain_view(g: MicGain) -> (bool, f32, bool, &'static str) {
+    match g {
+        MicGain::Level { scalar, muted } => {
+            let s = if scalar.is_finite() {
+                scalar.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (true, (s * 100.0).round(), muted, "")
+        }
+        MicGain::Unknown => (false, 0.0, false, "Reading..."),
+        MicGain::NotInstalled => (false, 0.0, false, "Not installed"),
+        MicGain::Disconnected => (false, 0.0, false, "Mic not connected"),
+        MicGain::Failed => (false, 0.0, false, "Unavailable"),
+    }
+}
+
+/// Persen slider (0..100) ke skalar Windows, dibulatkan ke 1% seperti
+/// pengaturan Sound Windows. `None` untuk NaN/Inf.
+pub fn mic_gain_scalar(percent: f32) -> Option<f32> {
+    percent
+        .is_finite()
+        .then(|| percent.round().clamp(0.0, 100.0) / 100.0)
+}
+
+/// Bawah skala meter (dB), sama dengan batas bawah ambang gate agar garis
+/// gate di meter "masuk" sejajar dengan levelnya.
+pub const METER_FLOOR_DB: f32 = -90.0;
+
+/// Puncak linear ke posisi meter 0..1 pada skala dB -90..0.
+pub fn meter_pos(linear: f32) -> f32 {
+    if !linear.is_finite() || linear <= 0.0 {
+        return 0.0;
+    }
+    let db = 20.0 * linear.log10();
+    ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)
+}
+
+/// Gerak meter: naik langsung ke puncak baru, turun paling banyak `fall`
+/// per langkah agar mudah dibaca.
+pub fn meter_step(prev: f32, target: f32, fall: f32) -> f32 {
+    let prev = if prev.is_finite() {
+        prev.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let target = if target.is_finite() {
+        target.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    target.max(prev - fall.max(0.0))
+}
+
 /// Angka dengan titik desimal (teks UI berbahasa Inggris), `decimals` digit.
 pub fn num(v: f32, decimals: usize) -> String {
     let v = if v.is_finite() { v } else { 0.0 };
@@ -359,6 +429,59 @@ pub fn freq_ticks(plot: Plot) -> Vec<(f32, String)> {
 mod tests {
     use super::*;
     use preset::builtin::builtin;
+
+    #[test]
+    fn meter_scale_matches_gate_scale_and_falls_slowly() {
+        assert_eq!(meter_pos(1.0), 1.0);
+        assert_eq!(meter_pos(0.0), 0.0);
+        assert_eq!(meter_pos(f32::NAN), 0.0);
+        assert_eq!(meter_pos(4.0), 1.0);
+        // -45 dBFS di tengah, sama dengan garis gate -45 dB ((g + 90) / 90).
+        assert!((meter_pos(10f32.powf(-45.0 / 20.0)) - 0.5).abs() < 1e-4);
+        assert_eq!(meter_step(0.2, 0.8, 0.05), 0.8);
+        assert!((meter_step(0.8, 0.0, 0.05) - 0.75).abs() < 1e-6);
+        assert_eq!(meter_step(0.02, 0.0, 0.05), 0.0);
+        assert_eq!(meter_step(f32::NAN, f32::INFINITY, 0.05), 0.0);
+    }
+
+    #[test]
+    fn mic_gain_view_and_scalar_are_bounded() {
+        assert_eq!(
+            mic_gain_view(MicGain::Level {
+                scalar: 0.734,
+                muted: true
+            }),
+            (true, 73.0, true, "")
+        );
+        for bad in [f32::NAN, f32::INFINITY, -1.0] {
+            let (on, pct, _, _) = mic_gain_view(MicGain::Level {
+                scalar: bad,
+                muted: false,
+            });
+            assert!(on && pct == 0.0, "{bad}");
+        }
+        assert_eq!(
+            mic_gain_view(MicGain::Level {
+                scalar: 3.0,
+                muted: false
+            })
+            .1,
+            100.0
+        );
+        for g in [
+            MicGain::Unknown,
+            MicGain::NotInstalled,
+            MicGain::Disconnected,
+            MicGain::Failed,
+        ] {
+            let (on, _, _, note) = mic_gain_view(g);
+            assert!(!on && !note.is_empty());
+        }
+        assert_eq!(mic_gain_scalar(42.4), Some(0.42));
+        assert_eq!(mic_gain_scalar(150.0), Some(1.0));
+        assert_eq!(mic_gain_scalar(-3.0), Some(0.0));
+        assert_eq!(mic_gain_scalar(f32::NAN), None);
+    }
 
     const PLOT: Plot = Plot {
         width: 620.0,

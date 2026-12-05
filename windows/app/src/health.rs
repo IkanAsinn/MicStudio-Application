@@ -50,19 +50,24 @@ pub fn installed_device_name<P: Platform>(
     platform: &P,
     paths: &Paths,
 ) -> io::Result<Option<String>> {
-    let state = match preset::fsio::read_limited(&paths.data_dir.join(INSTALL_STATE_FILE), 4096) {
-        Ok(b) => match InstallState::parse(&b) {
-            Some(s) => s,
-            None => return Ok(None),
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(id) = installed_endpoint_id(paths)? else {
+        return Ok(None);
     };
     Ok(platform
         .capture_endpoints()?
         .into_iter()
-        .find(|e| e.id == state.endpoint_id)
+        .find(|e| e.id == id)
         .map(|e| e.friendly_name))
+}
+
+/// ID endpoint mic yang dipasangi menurut `install.json`, atau `None` bila
+/// belum terpasang atau berkasnya rusak. Hanya baca.
+pub fn installed_endpoint_id(paths: &Paths) -> io::Result<Option<String>> {
+    match preset::fsio::read_limited(&paths.data_dir.join(INSTALL_STATE_FILE), 4096) {
+        Ok(b) => Ok(InstallState::parse(&b).map(|s| s.endpoint_id)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>> {
@@ -143,6 +148,7 @@ mod tests {
         let mut p = FakePlatform::new(&[("ep1", "HyperX Cloud III")]);
         assert_eq!(check(&p, &paths).unwrap(), vec![Issue::NotInstalled]);
         assert_eq!(installed_device_name(&p, &paths).unwrap(), None);
+        assert_eq!(installed_endpoint_id(&paths).unwrap(), None);
 
         let store = BackupStore::new(DirStorage::open(&paths.backup_dir).unwrap(), "0.1.0");
         let mut state = FolderState::new(&paths.data_dir).unwrap();
@@ -162,6 +168,10 @@ mod tests {
         assert_eq!(
             installed_device_name(&p, &paths).unwrap().as_deref(),
             Some("HyperX Cloud III")
+        );
+        assert_eq!(
+            installed_endpoint_id(&paths).unwrap().as_deref(),
+            Some("ep1")
         );
 
         // Stereo 44,1 kHz diproses (D49); rate di luar daftar tidak.

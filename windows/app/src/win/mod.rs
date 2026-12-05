@@ -7,6 +7,8 @@ pub mod autostart;
 pub mod cli;
 pub mod deploy;
 pub mod dll_acl;
+pub mod meter;
+pub mod monitor;
 pub mod notify;
 pub mod platform;
 pub mod reg;
