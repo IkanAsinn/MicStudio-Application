@@ -63,15 +63,16 @@ pub enum NsProfile {
     /// RNNoise: ringan.
     #[default]
     Hemat,
-    /// Model lebih kuat (belum dipilih; lihat DECISIONS.md). Untuk sekarang
-    /// jatuh kembali ke profil Hemat.
+    /// DeepFilterNet3-LL (D57). [`create_suppressor`] tetap memberi RNNoise:
+    /// bobot DFN dimuat pemanggil di thread kontrol lalu ditukar lewat
+    /// [`crate::handoff::SuppressorSlot`] (D58).
     Kualitas,
 }
 
 /// Buat noise suppressor untuk profil dan sample rate. Mengembalikan `None`
 /// bila tidak ada model yang cocok (rantai lalu melewati blok ini).
 pub fn create_suppressor(profile: NsProfile, sample_rate: u32) -> Option<Box<dyn NoiseSuppressor>> {
-    let _ = profile; // Kualitas belum punya model; pakai Hemat.
+    let _ = profile; // Kualitas mulai dengan RNNoise sampai model DFN siap (D58).
     #[cfg(feature = "rnnoise")]
     {
         if sample_rate == rnnoise::RNNOISE_SAMPLE_RATE {
@@ -170,6 +171,73 @@ pub mod rnnoise {
             for _ in 0..8 {
                 self.state.process_frame(&mut self.outbuf, &zero);
             }
+        }
+    }
+}
+
+#[cfg(feature = "dfn")]
+pub mod deepfilter {
+    //! DeepFilterNet3-LL (profil Kualitas) lewat crate `dfn` (D57). Model
+    //! dibagi lewat `Arc`; state per stream dibuat di `new` (thread kontrol).
+
+    use std::sync::Arc;
+
+    use super::NoiseSuppressor;
+    pub use dfn::{Model, Weights, WeightsError, MAX_BYTES as MAX_WEIGHT_BYTES};
+
+    pub const DFN_SAMPLE_RATE: u32 = dfn::SAMPLE_RATE;
+    pub const DFN_FRAME: usize = dfn::HOP;
+    /// Tunda STFT (sampel); sama dengan RNNoise sehingga profil bisa ditukar
+    /// tanpa mengubah latensi rantai.
+    pub const DFN_LATENCY: usize = dfn::LATENCY;
+    pub const DFN_NAME: &str = "deepfilternet3-ll";
+
+    pub struct DfnSuppressor {
+        d: dfn::Dfn,
+    }
+
+    impl DfnSuppressor {
+        pub fn new(model: Arc<Model>) -> Self {
+            Self {
+                d: dfn::Dfn::new(model),
+            }
+        }
+    }
+
+    impl NoiseSuppressor for DfnSuppressor {
+        fn name(&self) -> &'static str {
+            DFN_NAME
+        }
+        fn sample_rate(&self) -> u32 {
+            DFN_SAMPLE_RATE
+        }
+        fn frame_size(&self) -> usize {
+            DFN_FRAME
+        }
+        fn latency(&self) -> usize {
+            DFN_LATENCY
+        }
+        fn process_frame(&mut self, input: &[f32], output: &mut [f32]) -> f32 {
+            if input.len() != DFN_FRAME || output.len() != DFN_FRAME {
+                let n = input.len().min(output.len());
+                output[..n].copy_from_slice(&input[..n]);
+                return 0.0;
+            }
+            // `Dfn::process` sudah menyaring NaN/Inf masuk dan keluar.
+            let lsnr = self.d.process(input, output);
+            for v in output.iter_mut() {
+                *v = v.clamp(-1.0, 1.0);
+            }
+            // SNR lokal (dB, sekitar -15..35) dipetakan ke 0..1 untuk meter.
+            let p = (lsnr + 15.0) / 50.0;
+            if p.is_finite() {
+                p.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+        fn reset(&mut self) {
+            self.d.reset();
         }
     }
 }

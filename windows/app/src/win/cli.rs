@@ -76,6 +76,26 @@ fn install_window(p: &Paths) -> Result<String, String> {
     Ok(format!("{copied}\nStart menu shortcut: {}", lnk.display()))
 }
 
+/// Salin bobot profil Kualitas ke samping DLL APO (D58) dan periksa hash serta
+/// izinnya. Tanpa berkas ini profil Kualitas memakai RNNoise. BELUM DIUJI DI
+/// WINDOWS.
+fn install_model(p: &Paths) -> Result<String, String> {
+    use micstudio_apo::model::{sha256_hex, MODEL_FILE, MODEL_SHA256};
+    let dir = p.dll.parent().ok_or("program folder unknown")?;
+    let dest = dir.join(MODEL_FILE);
+    let copied = super::deploy::deploy_file(&dest, super::deploy::Kind::Model)?;
+    super::dll_acl::verify_dll(&dest)
+        .map_err(|e| format!("{} is not secure: {e}", dest.display()))?;
+    let bytes = std::fs::read(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    if !sha256_hex(&bytes).eq_ignore_ascii_case(MODEL_SHA256) {
+        return Err(format!(
+            "{} does not match this version of MicStudio",
+            dest.display()
+        ));
+    }
+    Ok(copied)
+}
+
 /// Hapus shortcut Start menu; berkas program tetap ada (D37). Galat hanya
 /// peringatan agar pelepasan registry tidak terhalang.
 fn remove_shortcut() {
@@ -207,6 +227,11 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
     match install_window(&p) {
         Ok(m) => println!("{m}"),
         Err(e) => eprintln!("Warning: Start menu shortcut not created: {e}"),
+    }
+    // Model profil Kualitas (D58): tanpa model, Quality memakai RNNoise.
+    match install_model(&p) {
+        Ok(m) => println!("{m}"),
+        Err(e) => eprintln!("Warning: Quality profile will use RNNoise (Eco): {e}"),
     }
     println!(
         "Settings can be changed without admin by {} ({}).",

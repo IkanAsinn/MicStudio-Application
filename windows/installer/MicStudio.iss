@@ -66,6 +66,9 @@ ConfirmUninstall=Remove MicStudio? Audio in all apps will drop for a few seconds
 Source: "{#StageDir}\MicStudio.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\MicStudioUi.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\MicStudioApo.dll"; DestDir: "{app}"; Flags: ignoreversion
+; Bobot profil Kualitas (D58), dibaca APO dari samping DLL. Integritas: hash
+; SHA-256 dikompilasi ke DLL (yang ditandatangani), bukan tanda tangan berkas.
+Source: "{#StageDir}\MicStudioDfn.msdfn"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\MicStudioUi.exe"; Description: "Open MicStudio"; Flags: postinstall nowait skipifsilent runasoriginaluser

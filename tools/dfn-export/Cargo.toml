@@ -1,0 +1,15 @@
+[package]
+name = "dfn-export"
+description = "Alat pengembang: ekspor bobot DeepFilterNet3 low-latency (ONNX) ke format MSDFN untuk crate dfn."
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "UNLICENSED"
+
+# Bukan anggota workspace: tract-onnx hanya dibutuhkan untuk ekspor sekali
+# jalan, tidak ikut dibangun bersama aplikasi.
+[workspace]
+
+[dependencies]
+tract-onnx = "=0.19.16"
+sha2 = "0.10"

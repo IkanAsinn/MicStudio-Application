@@ -233,6 +233,28 @@ impl Processor {
         self.ns.as_ref().map(|n| n.name())
     }
 
+    /// Tukar model noise suppression di tempat (thread audio; tanpa alokasi
+    /// dan dealokasi: isi `new` dan model lama saling ditukar, jadi `new`
+    /// berisi model lama sesudahnya). Hanya bila model baru cocok sample
+    /// rate, ukuran frame, dan **latensi** model lama, sehingga latensi rantai
+    /// tidak berubah. Sesudah ditukar, NS melewati masa pemanasan (suara asli)
+    /// lalu fade-in 10 ms. Mengembalikan `false` (tanpa perubahan) bila ditolak.
+    pub fn swap_suppressor(&mut self, new: &mut Box<dyn NoiseSuppressor>) -> bool {
+        let Some(cur) = self.ns.as_mut() else {
+            return false;
+        };
+        if new.sample_rate() != self.sample_rate
+            || new.frame_size() != self.frame
+            || new.latency() != self.ns_dry.delay()
+        {
+            return false;
+        }
+        std::mem::swap(cur, new);
+        self.ns_run_frames = 0;
+        self.ns_mix = 0.0;
+        true
+    }
+
     /// Meter bersama untuk UI.
     pub fn meters(&self) -> Arc<Meters> {
         Arc::clone(&self.meters)
