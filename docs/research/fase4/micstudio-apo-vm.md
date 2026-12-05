@@ -724,4 +724,17 @@ Paket tanpa tanda tangan `MicStudioSetup-0.1.0.exe` (42,4 MB; berisi `MicStudioD
 | Berkas model diganti nama, audio direstart, profil Kualitas | CPU 23,46% lawan Hemat 23,22%, private 7,7 MB: tetap RNNoise, audio tetap lewat (−60 dBFS). Model dikembalikan + restart audio: Kualitas aktif lagi |
 | Guard, crash, pelepasan | `pending` 0, `disabled` false sepanjang uji; crash `audiodg` 0. Pelepasan diam exit 0, folder Program Files (termasuk model) hilang, data tersisa `backups` |
 
-Belum diuji: cabut-colok mic dengan profil Kualitas, sleep/resume, mic selain 48 kHz mono (DFN berjalan di rantai 48 kHz lewat `FormatAdapter`), CPU di laptop (Lapisan 3), dan kualitas suara saat bicara di `audiodg` (hanya derau ruangan yang diukur).
+### Kualitas dari UI, ikon tray abu-abu, cabut-colok (D58, D59, 2026-12-05)
+
+Paket bertanda tangan uji `MicStudioSetup-0.1.0.exe` (44,5 MB) dari commit `0c97a21` (D59). Pemasangan baru (efek mati, preset Flat). Pengguna login di konsol VM. UI digerakkan lewat UI Automation sebagai pengguna biasa (`guest-ui.ps1`, scratchpad). Pengukuran CPU memakai `guest-q.ps1 -Phase measure`, tanpa menulis `active.json`.
+
+| Uji | Hasil |
+| --- | --- |
+| Pilih profil dari UI | Halaman Noise and Gate: kekuatan NS 100 (slider, RangeValue), tombol "Quality profile" lalu `active.json` `profile=kualitas`; "Eco profile" lalu `profile=hemat`. Teks petunjuk profil tampil utuh. Pilihan Quality tetap setelah proses UI dimatikan dan dibuka ulang (tombol Quality tersorot, `profile=kualitas`) |
+| DFN benar-benar aktif dari pilihan UI | CPU `audiodg` 35,41% (Quality) lawan 23,53% (Eco) satu core, private 18,5 lawan 7,9 MB; sama dengan uji `cpu` sebelumnya. Derau ruangan gain 0: Quality −61,1, Eco −104,8 dBFS (pola yang sama dengan sebelumnya) |
+| Ikon tray (D59) | Saklar Efek di UI: on = ikon berwarna, off = abu-abu, on lagi = berwarna (tangkapan layar taskbar). Menu tray "Effects on" (keyboard di menu Win32): off lalu on, ikon dan label saklar di jendela ikut berubah, `effects_enabled` di `active.json` sesuai |
+| Cabut-colok PnP 5 siklus, profil Quality, UI ditutup | Endpoint hilang lalu kembali dalam 1 s, level sesudah −58,9 … −60,9 dBFS (pola Quality), PID `audiodg` tetap, crash 0, `pending` 0. Sesudahnya CPU 35,69% dan private 18,6 MB: DFN terpasang lagi setelah stream dibuka ulang |
+| Cabut-colok saat UI terbuka | Windows menolak menonaktifkan perangkat ("Generic failure") karena meter UI membuka stream; tidak ada crash, audio tetap. Ini perilaku PnP lunak, bukan cabut fisik |
+| Pelepasan | exit 0, Program Files hilang, data tersisa `backups`, crash 0 |
+
+Belum diuji: sleep/resume dengan Kualitas, mic selain 48 kHz mono (DFN berjalan di rantai 48 kHz lewat `FormatAdapter`), CPU di laptop (Lapisan 3), kualitas suara saat bicara di `audiodg` (hanya derau ruangan yang diukur), dan status fallback ke Eco di UI (UI belum menampilkan apakah model dipakai).
