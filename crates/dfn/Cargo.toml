@@ -1,0 +1,19 @@
+[package]
+name = "dfn"
+description = "Prototipe inferensi DeepFilterNet3 low-latency (profil Kualitas) tanpa alokasi di jalur audio."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# Sudah dipakai salinan nnnoiseless (D8); rencana FFT dibuat di `new`.
+realfft = "3.5"
+
+[features]
+# Ukur waktu per bagian (alat pengembang).
+profile = []
+
+[dev-dependencies]
+hound.workspace = true

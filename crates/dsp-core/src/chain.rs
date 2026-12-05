@@ -143,6 +143,10 @@ pub struct Processor {
     /// [`NS_WARMUP_FRAMES`], keluaran RNNoise masih memuat audio lama dan
     /// dibuang.
     ns_run_frames: u8,
+    /// Pertukaran suppressor diminta: campuran NS diturunkan ke 0 (suara
+    /// asli) dulu agar penukaran tidak melompat (lihat
+    /// [`Processor::prepare_suppressor_swap`]).
+    ns_fade_out: bool,
     smooth_t: f32,
     gain_coef: f32,
 
@@ -206,6 +210,7 @@ impl Processor {
             needs_reset: true,
             // State RNNoise baru: tidak ada audio lama.
             ns_run_frames: NS_WARMUP_FRAMES,
+            ns_fade_out: false,
             smooth_t,
             gain_coef: crate::util::time_coef(PARAM_SMOOTH_MS, sample_rate as f32),
             meters: Arc::new(Meters::default()),
@@ -231,6 +236,42 @@ impl Processor {
     /// Nama model noise suppression aktif, atau `None` bila tidak ada.
     pub fn suppressor_name(&self) -> Option<&'static str> {
         self.ns.as_ref().map(|n| n.name())
+    }
+
+    /// Tukar model noise suppression di tempat (thread audio; tanpa alokasi
+    /// dan dealokasi: isi `new` dan model lama saling ditukar, jadi `new`
+    /// berisi model lama sesudahnya). Hanya bila model baru cocok sample
+    /// rate, ukuran frame, dan **latensi** model lama, sehingga latensi rantai
+    /// tidak berubah. Sesudah ditukar, NS melewati masa pemanasan (suara asli)
+    /// lalu fade-in 10 ms. Mengembalikan `false` (tanpa perubahan) bila ditolak.
+    pub fn swap_suppressor(&mut self, new: &mut Box<dyn NoiseSuppressor>) -> bool {
+        self.ns_fade_out = false;
+        let Some(cur) = self.ns.as_mut() else {
+            return false;
+        };
+        if new.sample_rate() != self.sample_rate
+            || new.frame_size() != self.frame
+            || new.latency() != self.ns_dry.delay()
+        {
+            return false;
+        }
+        std::mem::swap(cur, new);
+        self.ns_run_frames = 0;
+        self.ns_mix = 0.0;
+        true
+    }
+
+    /// Minta pertukaran suppressor. Mengembalikan `true` bila keluaran sudah
+    /// berupa suara asli (campuran NS 0, NS tidak berjalan, atau masih dalam
+    /// masa pemanasan) sehingga [`Self::swap_suppressor`] tidak menimbulkan
+    /// lompatan. Bila `false`, campuran NS diturunkan ke 0 selama satu frame
+    /// (10 ms) pada pemrosesan berikutnya; panggil lagi sesudahnya.
+    pub fn prepare_suppressor_swap(&mut self) -> bool {
+        if self.ns.is_none() || self.ns_mix <= 0.0 || self.ns_run_frames <= NS_WARMUP_FRAMES {
+            return true;
+        }
+        self.ns_fade_out = true;
+        false
     }
 
     /// Meter bersama untuk UI.
@@ -478,16 +519,18 @@ impl Processor {
                 self.ns_mix = 0.0;
             }
             let step = 1.0 / self.frame as f32;
+            // Menunggu pertukaran suppressor: turun ke suara asli.
+            let target = if self.ns_fade_out { 0.0 } else { strength };
             for (s, &n) in self.work.iter_mut().zip(self.ns_out.iter()) {
                 let d = self.ns_dry.process(*s);
                 if !fresh {
                     *s = d;
                     continue;
                 }
-                if self.ns_mix < strength {
-                    self.ns_mix = (self.ns_mix + step).min(strength);
-                } else if self.ns_mix > strength {
-                    self.ns_mix = (self.ns_mix - step).max(strength);
+                if self.ns_mix < target {
+                    self.ns_mix = (self.ns_mix + step).min(target);
+                } else if self.ns_mix > target {
+                    self.ns_mix = (self.ns_mix - step).max(target);
                 }
                 *s = d + (n - d) * self.ns_mix;
             }

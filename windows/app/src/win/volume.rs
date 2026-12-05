@@ -32,6 +32,23 @@ pub fn get_mic_gain(en: &IMMDeviceEnumerator, id: &str) -> io::Result<f32> {
     })
 }
 
+/// Skalar volume mic 0..1 dan apakah mic dibisukan di Windows.
+pub fn get_mic_gain_and_mute(en: &IMMDeviceEnumerator, id: &str) -> io::Result<(f32, bool)> {
+    let v = endpoint_volume(en, id)?;
+    // SAFETY: panggilan COM standar.
+    let s = unsafe { v.GetMasterVolumeLevelScalar() }.map_err(com_err)?;
+    // SAFETY: panggilan COM standar.
+    let muted = unsafe { v.GetMute() }.map_err(com_err)?.as_bool();
+    Ok((
+        if s.is_finite() {
+            s.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        muted,
+    ))
+}
+
 /// Atur skalar volume mic. Nilai di-clamp ke 0..1; NaN ditolak.
 pub fn set_mic_gain(en: &IMMDeviceEnumerator, id: &str, scalar: f32) -> io::Result<()> {
     if !scalar.is_finite() {

@@ -183,3 +183,59 @@ fn format_adapter_does_not_allocate() {
         assert_eq!(n, 0, "{rate} Hz {ch} kanal: {n} alokasi");
     }
 }
+
+/// Penukaran ke DFN dan kembali ke RNNoise lewat `SuppressorSlot`, lalu
+/// pemrosesan dengan DFN: semua tanpa alokasi/dealokasi di thread audio.
+#[cfg(feature = "dfn")]
+#[test]
+fn suppressor_swap_and_dfn_processing_do_not_allocate() {
+    use dsp_core::handoff::SuppressorSlot;
+    use dsp_core::ns::deepfilter::{DfnSuppressor, Model, Weights, DFN_NAME};
+    use std::sync::Arc;
+
+    let w = Weights::parse(&dfn::synthetic_weights(9)).unwrap();
+    let model = Arc::new(Model::new(w));
+    let mut proc = Processor::new(48_000, NsProfile::Kualitas).unwrap();
+    let lat = proc.latency();
+    proc.set_params(&full_params());
+    proc.set_effects_enabled(true);
+    let slot = SuppressorSlot::new();
+    let mut buf = vec![0.0f32; 441];
+    let mut seed = 7u32;
+    let mut fill = |b: &mut [f32]| {
+        for v in b.iter_mut() {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            *v = (seed as f32 / u32::MAX as f32 - 0.5) * 0.2;
+        }
+    };
+    slot.offer(Box::new(DfnSuppressor::new(model)))
+        .ok()
+        .unwrap();
+    let n = watched(|| {
+        for _ in 0..50 {
+            fill(&mut buf);
+            slot.poll(&mut proc);
+            proc.process(&mut buf);
+        }
+    });
+    assert_eq!(n, 0, "alokasi saat tukar/proses DFN");
+    assert_eq!(proc.suppressor_name(), Some(DFN_NAME));
+    assert_eq!(proc.latency(), lat);
+    let r = slot.take_retired().unwrap();
+    assert!(r.accepted);
+    assert_eq!(r.model.name(), "rnnoise");
+    // Kembali ke RNNoise.
+    slot.offer(r.model).ok().unwrap();
+    let n = watched(|| {
+        for _ in 0..10 {
+            fill(&mut buf);
+            slot.poll(&mut proc);
+            proc.process(&mut buf);
+        }
+    });
+    assert_eq!(n, 0);
+    assert_eq!(proc.suppressor_name(), Some("rnnoise"));
+    assert!(buf.iter().all(|v| v.is_finite()));
+}

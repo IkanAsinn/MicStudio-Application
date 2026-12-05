@@ -357,8 +357,56 @@ pub fn backup_rows(list: &[SnapshotInfo], offset_secs: i64) -> Vec<Row> {
         .collect()
 }
 
+/// Kesiapan profil Kualitas di PC ini (D60): hasil pemeriksaan yang sama
+/// dengan APO sebelum memuat model DeepFilterNet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QualityCheck {
+    /// Belum diperiksa atau siap dipakai: tanpa catatan.
+    Ready,
+    /// CPU tanpa AVX2/FMA/F16C.
+    NoCpu,
+    /// Berkas model tidak ada atau tak terbaca.
+    Missing,
+    /// Berkas model tidak sama dengan yang dikirim pemasang.
+    Damaged,
+    /// Lokasi pemasangan tidak diketahui.
+    Unknown,
+}
+
+/// Catatan di bawah pilihan profil; kosong bila Kualitas bisa dipakai.
+pub fn quality_note(q: &QualityCheck) -> String {
+    let why = match q {
+        QualityCheck::Ready => return String::new(),
+        QualityCheck::NoCpu => "this CPU lacks AVX2/FMA/F16C",
+        QualityCheck::Missing => {
+            "the noise model file is missing. Reinstall MicStudio to restore it"
+        }
+        QualityCheck::Damaged => {
+            "the noise model file is damaged or changed. Reinstall MicStudio to restore it"
+        }
+        QualityCheck::Unknown => "the install folder could not be found",
+    };
+    format!("Quality is not available on this PC: {why}. Eco (RNNoise) is used instead.")
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn quality_note_only_when_unavailable() {
+        assert_eq!(quality_note(&QualityCheck::Ready), "");
+        for q in [
+            QualityCheck::NoCpu,
+            QualityCheck::Missing,
+            QualityCheck::Damaged,
+            QualityCheck::Unknown,
+        ] {
+            let n = quality_note(&q);
+            assert!(n.starts_with("Quality is not available"), "{n}");
+            assert!(n.ends_with("Eco (RNNoise) is used instead."), "{n}");
+        }
+        assert!(quality_note(&QualityCheck::Damaged).contains("Reinstall"));
+    }
     use super::*;
 
     #[test]

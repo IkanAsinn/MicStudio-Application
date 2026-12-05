@@ -1037,6 +1037,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dfn"
+version = "0.1.0"
+dependencies = [
+ "hound",
+ "realfft",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1156,6 +1164,7 @@ dependencies = [
 name = "dsp-core"
 version = "0.1.0"
 dependencies = [
+ "dfn",
  "hound",
  "nnnoiseless 0.5.2",
  "nnnoiseless 0.5.2-micstudio.1",
@@ -2664,10 +2673,12 @@ dependencies = [
 name = "micstudio-apo"
 version = "0.1.0"
 dependencies = [
+ "dfn",
  "dsp-core",
  "preset",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

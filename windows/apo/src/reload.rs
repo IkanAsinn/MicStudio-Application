@@ -14,8 +14,10 @@
 //! menunggu thread itu, sehingga tidak ada kode DLL yang masih berjalan saat
 //! DLL boleh dibongkar.
 //!
-//! Yang diterapkan ulang: parameter rantai dan saklar Efek. Profil noise
-//! suppression dan penanda inisialisasi tetap dari saat stream dibuka.
+//! Yang diterapkan ulang: parameter rantai, saklar Efek, dan profil noise
+//! suppression (D58: model ditukar lewat `SuppressorSlot`; bobot DFN dimuat
+//! di thread ini, di luar lock). Penanda inisialisasi tetap dari saat stream
+//! dibuka.
 //! BELUM DIUJI DI WINDOWS.
 
 use std::path::{Path, PathBuf};
@@ -193,6 +195,33 @@ fn watch(generation: u64) {
         if s.generation != generation {
             return;
         }
+        // Profil noise suppression: muat model DFN (sekali per proses) di luar
+        // lock bila ada instance yang memintanya, lalu tawarkan model.
+        // SAFETY (kedua blok): entri terdaftar dan lock dipegang.
+        let need = s
+            .entries
+            .iter()
+            .any(|e| unsafe { &*(e.apo as *const MsApo) }.wants_quality_model());
+        let model = if need {
+            drop(s);
+            let m = std::panic::catch_unwind(crate::model::get_or_load)
+                .ok()
+                .and_then(Result::ok);
+            s = lock();
+            if s.generation != generation {
+                return;
+            }
+            m
+        } else {
+            None
+        };
+        for e in &s.entries {
+            let a = unsafe { &*(e.apo as *const MsApo) };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                a.service_ns(model.as_ref())
+            }));
+        }
+        drop(model);
         s = WAKE
             .wait_timeout(s, POLL_INTERVAL)
             .unwrap_or_else(PoisonError::into_inner)

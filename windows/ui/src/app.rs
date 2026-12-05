@@ -26,11 +26,14 @@ use slint::{
 };
 
 use crate::controller::{Commit, Controller};
+use crate::gain;
 use crate::launch::Launch;
 use crate::model::{self, Plot};
-use crate::screens::{self, Backups, Row};
+use crate::screens::{self, Backups, QualityCheck, Row};
 use crate::store::Link;
 use crate::tray::{self, Action, Menu, Tray};
+use micstudio_app::win::meter::LevelMeter;
+use micstudio_app::win::monitor::Monitor;
 
 slint::include_modules!();
 
@@ -89,7 +92,21 @@ thread_local! {
     static ACTIONS: RefCell<VecDeque<Action>> = const { RefCell::new(VecDeque::new()) };
     /// Titik EQ yang sedang diseret.
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
+    /// Dengar mic secara langsung (D55); berhenti saat jendela ditutup.
+    static MONITOR: RefCell<Option<Monitor>> = const { RefCell::new(None) };
+    /// Pemeriksa berkala: monitor berhenti sendiri (mis. perangkat dicabut).
+    static MONITOR_WATCH: Timer = Timer::default();
+    /// Meter level mic; dibuka hanya selama halaman Noise and Gate terlihat.
+    static METER: RefCell<Option<LevelMeter>> = const { RefCell::new(None) };
+    /// Meter gagal dibuka; dicoba lagi saat halaman dibuka ulang.
+    static METER_FAILED: Cell<bool> = const { Cell::new(false) };
+    static METER_TIMER: Timer = Timer::default();
 }
+
+/// Interval gambar meter (sekitar 30 kali per detik).
+const METER_TICK: Duration = Duration::from_millis(33);
+/// Turun penuh dalam sekitar 1,5 detik.
+const METER_FALL: f32 = 0.022;
 
 /// Jarak maksimum (piksel) dari titik EQ agar tekanan dianggap mengenainya.
 const NODE_HIT_RADIUS: f32 = 14.0;
@@ -249,7 +266,7 @@ fn update_tray(c: &Controller) {
     APP.with(|a| {
         if let Ok(a) = a.try_borrow() {
             if let Some(t) = a.as_ref().and_then(|a| a.tray.as_ref()) {
-                t.set_tip(&tray_tip(c));
+                t.set_state(&tray_tip(c), c.effects_active());
             }
         }
     });
@@ -298,6 +315,8 @@ struct Checks {
     device: (String, String),
     backups: Backups,
     offset_secs: i64,
+    /// Kesiapan profil Kualitas (D60).
+    quality: QualityCheck,
 }
 
 /// Selisih zona waktu lokal saat ini (detik, termasuk musim panas).
@@ -339,6 +358,182 @@ fn list_backups(dir: &std::path::Path) -> Backups {
     }
 }
 
+/// Mulai atau hentikan "Listen to mic". Gagal memulai ditampilkan di bawah
+/// tombol; tidak ada yang ditulis ke disk.
+fn toggle_listen(ui: &AppWindow) {
+    if MONITOR.with(|m| m.borrow_mut().take()).is_some() {
+        MONITOR_WATCH.with(|t| t.stop());
+        ui.set_listening(false);
+        ui.set_listen_note("".into());
+        return;
+    }
+    let id = micstudio_app::paths::system_paths().and_then(|p| {
+        micstudio_app::health::installed_endpoint_id(&p)
+            .ok()
+            .flatten()
+    });
+    let Some(id) = id else {
+        ui.set_listen_note("MicStudio is not installed on a mic yet.".into());
+        return;
+    };
+    match Monitor::start(&id) {
+        Ok(m) => {
+            MONITOR.with(|c| *c.borrow_mut() = Some(m));
+            ui.set_listening(true);
+            ui.set_listen_note("".into());
+            let weak = ui.as_weak();
+            MONITOR_WATCH.with(|t| {
+                t.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+                    let stopped = MONITOR.with(|c| {
+                        let mut c = c.borrow_mut();
+                        let dead = c.as_ref().is_some_and(|m| !m.running());
+                        if dead {
+                            *c = None;
+                        }
+                        dead || c.is_none()
+                    });
+                    if stopped {
+                        MONITOR_WATCH.with(|t| t.stop());
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_listening(false);
+                            ui.set_listen_note(
+                                "Listening stopped: the mic or output device changed.".into(),
+                            );
+                        }
+                    }
+                });
+            });
+        }
+        Err(e) => {
+            ui.set_listening(false);
+            ui.set_listen_note(format!("Could not start listening ({e}).").into());
+        }
+    }
+}
+
+/// Mulai menggerakkan meter (halaman Noise and Gate dibuka).
+fn start_meter(ui: &AppWindow) {
+    METER_FAILED.set(false);
+    ui.set_meter_note("".into());
+    let weak = ui.as_weak();
+    METER_TIMER.with(|t| t.start(TimerMode::Repeated, METER_TICK, move || meter_tick(&weak)));
+}
+
+/// Tutup stream meter dan hentikan gambarnya.
+fn stop_meter() {
+    METER_TIMER.with(|t| t.stop());
+    drop(METER.with(|m| m.borrow_mut().take()));
+}
+
+fn meter_tick(weak: &slint::Weak<AppWindow>) {
+    let Some(ui) = weak.upgrade() else {
+        stop_meter();
+        return;
+    };
+    if ui.get_page() != 1 {
+        stop_meter();
+        return;
+    }
+    // Jendela diminimalkan: lepas mic, buka lagi saat terlihat.
+    if ui.window().is_minimized() || !ui.window().is_visible() {
+        drop(METER.with(|m| m.borrow_mut().take()));
+        ui.set_meter_in(0.0);
+        ui.set_meter_out(0.0);
+        return;
+    }
+    if METER.with(|m| m.borrow().is_none()) {
+        if METER_FAILED.get() {
+            return;
+        }
+        let id = micstudio_app::paths::system_paths().and_then(|p| {
+            micstudio_app::health::installed_endpoint_id(&p)
+                .ok()
+                .flatten()
+        });
+        let note = match id.as_deref().map(LevelMeter::start) {
+            None => Some("The meters need MicStudio installed on a mic.".to_owned()),
+            Some(Err(e)) => Some(format!("The meters could not start ({e}).")),
+            Some(Ok(m)) => {
+                let raw = m.has_input();
+                METER.with(|c| *c.borrow_mut() = Some(m));
+                ui.set_meter_in_available(raw);
+                ui.set_meter_note(if raw {
+                    "".into()
+                } else {
+                    "In: not available, this mic has no raw mode. Out: after effects. Yellow line: gate threshold.".into()
+                });
+                None
+            }
+        };
+        if let Some(n) = note {
+            METER_FAILED.set(true);
+            ui.set_meter_note(n.into());
+            return;
+        }
+    }
+    let peaks = METER.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.as_ref() {
+            Some(x) if x.running() => Some(x.take_peaks()),
+            _ => {
+                *m = None;
+                None
+            }
+        }
+    });
+    match peaks {
+        Some((input, output)) => {
+            let i = input.map_or(0.0, model::meter_pos);
+            ui.set_meter_in(model::meter_step(ui.get_meter_in(), i, METER_FALL));
+            ui.set_meter_out(model::meter_step(
+                ui.get_meter_out(),
+                model::meter_pos(output),
+                METER_FALL,
+            ));
+        }
+        None => {
+            METER_FAILED.set(true);
+            ui.set_meter_in(0.0);
+            ui.set_meter_out(0.0);
+            ui.set_meter_note(
+                "The meters stopped: the mic changed. Open this page again to retry.".into(),
+            );
+        }
+    }
+}
+
+/// Hentikan "Listen to mic" (jendela ditutup atau aplikasi keluar).
+fn stop_listen() {
+    MONITOR_WATCH.with(|t| t.stop());
+    drop(MONITOR.with(|m| m.borrow_mut().take()));
+}
+
+/// Hasil thread gain mic ke jendela (bila masih terbuka).
+fn gain_report() -> gain::Report {
+    Box::new(|g, set_value| {
+        let _ = slint::invoke_from_event_loop(move || {
+            APP.with(|a| {
+                let Ok(a) = a.try_borrow() else {
+                    return;
+                };
+                if let Some(ui) = a.as_ref().and_then(|app| app.window.as_ref()) {
+                    show_mic_gain(ui, g, set_value);
+                }
+            });
+        });
+    })
+}
+
+fn show_mic_gain(ui: &AppWindow, g: model::MicGain, set_value: bool) {
+    let (ready, percent, muted, note) = model::mic_gain_view(g);
+    ui.set_mic_gain_ready(ready);
+    ui.set_mic_gain_muted(muted);
+    ui.set_mic_gain_note(note.into());
+    if ready && set_value {
+        ui.set_mic_gain(percent);
+    }
+}
+
 /// Dijalankan di thread latar: COM (MTA) dan registry tidak menyentuh loop
 /// Slint. Tidak ada yang ditulis.
 fn run_checks() -> Checks {
@@ -349,6 +544,7 @@ fn run_checks() -> Checks {
             device: screens::device_card_unknown(),
             backups: Backups::Failed("system folder unknown".into()),
             offset_secs,
+            quality: QualityCheck::Unknown,
         };
     };
     let checked = micstudio_app::win::platform::WinPlatform::new().and_then(|pl| {
@@ -374,6 +570,20 @@ fn run_checks() -> Checks {
         device,
         backups: list_backups(&p.backup_dir),
         offset_secs,
+        quality: quality_check(&p.dll),
+    }
+}
+
+/// Pemeriksaan yang sama dengan APO sebelum memuat model DeepFilterNet
+/// (CPU, berkas di samping DLL, hash). Membaca sekitar 39 MB; thread latar.
+fn quality_check(dll: &std::path::Path) -> QualityCheck {
+    use micstudio_apo::model::{check_file, path_beside, ModelError};
+    match check_file(&path_beside(dll)) {
+        Ok(()) => QualityCheck::Ready,
+        Err(ModelError::NoSimd) => QualityCheck::NoCpu,
+        Err(ModelError::Read) => QualityCheck::Missing,
+        Err(ModelError::Hash | ModelError::Parse(_)) => QualityCheck::Damaged,
+        Err(ModelError::NoPath) => QualityCheck::Unknown,
     }
 }
 
@@ -393,6 +603,7 @@ fn show_checks(ui: &AppWindow, c: Checks) {
     ui.set_device_name(c.device.0.into());
     ui.set_device_note(c.device.1.into());
     ui.set_status_summary(screens::status_summary(&c.status).into());
+    ui.set_quality_note(screens::quality_note(&c.quality).into());
     ui.set_status_rows(rows_model(c.status));
     match screens::backup_empty(&c.backups) {
         Some((title, body)) => {
@@ -431,6 +642,7 @@ fn start_checks(ui: &AppWindow) {
                 device: screens::device_card_unknown(),
                 backups: Backups::Failed(e.to_string()),
                 offset_secs: 0,
+                quality: QualityCheck::Ready,
             },
         );
     }
@@ -717,8 +929,35 @@ fn build_window(ctrl: &Shared, timer: &Rc<Timer>) -> Result<AppWindow, slint::Pl
         if let Some(ui) = weak.upgrade() {
             start_checks(&ui);
         }
+        gain::read(gain_report);
     });
     start_checks(&ui);
+
+    // Gain mic Windows: dibaca saat jendela dan halaman Noise and Gate dibuka
+    // (bisa diubah di pengaturan Sound Windows), ditulis saat slider digeser.
+    ui.on_mic_gain_moved(|v| {
+        if let Some(s) = model::mic_gain_scalar(v) {
+            gain::set(s, gain_report);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_listen_toggle(move || {
+        if let Some(ui) = weak.upgrade() {
+            toggle_listen(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_page_shown(move |page| {
+        if page == 1 {
+            gain::read(gain_report);
+            if let Some(ui) = weak.upgrade() {
+                start_meter(&ui);
+            }
+        } else {
+            stop_meter();
+        }
+    });
+    gain::read(gain_report);
 
     ui.window().on_close_requested(|| {
         close_window();
@@ -798,8 +1037,10 @@ fn close_window() {
         // Perbandingan A/B hanya berlaku selama jendela terbuka; yang sedang
         // didengar tetap dipakai.
         c.ab_end();
+        stop_listen();
+        stop_meter();
         if let Some(t) = &app.tray {
-            t.set_tip(&tray_tip(&c));
+            t.set_state(&tray_tip(&c), c.effects_active());
         }
         app.tray.is_some()
     });
@@ -903,7 +1144,7 @@ fn handle(a: Action) {
                 show_all(ui, &c);
             }
             if let Some(t) = &app.tray {
-                t.set_tip(&tray_tip(&c));
+                t.set_state(&tray_tip(&c), c.effects_active());
             }
         }),
     }
@@ -936,12 +1177,14 @@ pub fn run(launch: Launch) -> Result<(), String> {
     }
     let ctrl: Shared = Rc::new(RefCell::new(Controller::load(active_path())));
     let tip = tray_tip(&ctrl.borrow());
+    let active = ctrl.borrow().effects_active();
     let tray = Tray::install(
         tray::Handler {
             menu: Box::new(tray_menu),
             action: Box::new(queue_action),
         },
         &tip,
+        active,
     )
     .ok();
     if tray.is_none() && launch == Launch::Autostart {
@@ -962,6 +1205,8 @@ pub fn run(launch: Launch) -> Result<(), String> {
     }
     let result = slint::run_event_loop_until_quit().map_err(|e| e.to_string());
     // Keluar: tulis sisa perubahan, lepas jendela, lalu ikon tray.
+    stop_listen();
+    stop_meter();
     let app = APP.with(|a| a.borrow_mut().take());
     if let Some(app) = app {
         app.timer.stop();

@@ -333,6 +333,12 @@ impl Controller {
     }
 
     /// Ringkasan untuk tray: nama preset aktif dan apakah efek berjalan.
+    /// Efek benar-benar berjalan (terpasang, setelan terbaca, saklar aktif):
+    /// ikon tray berwarna; selain itu abu-abu.
+    pub fn effects_active(&self) -> bool {
+        matches!(self.link, Link::Saved | Link::Loaded) && self.effects_on
+    }
+
     pub fn tray_status(&self) -> String {
         match self.link {
             Link::NotInstalled => "Not installed".into(),

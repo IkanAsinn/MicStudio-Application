@@ -709,3 +709,42 @@ Paket tanpa tanda tangan dari build perbaikan, dipasang bersih di VM, lalu diuji
 | Akhir | Pelepasan bersih (folder, CLSID, entri Apps, CLSID di FxProperties hilang), folder preset uji dihapus, 0 crash audiodg. Level mic sesudahnya −70 sampai −96 dBFS per detik (derau ruangan, tidak senyap) |
 
 Belum diuji di VM: pesan saat DLL lama gagal dikembalikan (butuh rename yang gagal saat rollback, sulit dipicu) dan A/B saat penulisan gagal (dicakup tes `failed_write_ends_ab_compare`).
+
+## Profil Kualitas DFN3-LL (D58, 2026-12-05)
+
+Paket tanpa tanda tangan `MicStudioSetup-0.1.0.exe` (42,4 MB; berisi `MicStudioDfn.msdfn` 38,96 MB), build belum di-commit dari cabang `dev-ui-tray`. VM 2 CPU logis (Ryzen 5 4600H), Cloud III 48 kHz mono, pengguna login. Skrip `guest-q.ps1` (scratchpad). Konfigurasi uji: gain +12, NS kekuatan 1, tanpa high-pass, gate, kompresor, atau limiter; `active.json` ditulis pengguna non-admin.
+
+| Uji | Hasil |
+| --- | --- |
+| Pasang diam | exit 0 dalam 15 s. `Program Files\MicStudio` berisi `MicStudioDfn.msdfn` dengan SHA-256 `1114d58b…0e25` (= `MODEL_SHA256`), hak tulis hanya SYSTEM dan Administrators. Log `--install`: "Quality noise model used as is" (salin, izin, dan hash D58 berjalan di Windows). Health check `[]`, "DLL permissions: secure" |
+| CPU `audiodg` (persen satu core, 60 s per run, bergantian) | Hemat 25,46 / 23,36 / 22,52 (rata-rata 23,78%); Kualitas 35,20 / 33,75 / 34,86 (rata-rata 34,60%). Selisih 10,8 poin, sejalan dengan 9,6–9,8% di laptop (VM menambah beban). Model benar-benar dimuat dan dipakai: `GetModuleHandleExW` menemukan folder DLL dan hash diterima |
+| Memori `audiodg` | Private 7,8–8,0 MB (Hemat) lawan 18,6 MB (Kualitas); working set 21 lawan 32 MB. Tambahan sekitar 10,7 MB sesuai perkiraan model int8 bersama |
+| Level keluaran (derau ruangan saja, tanpa bicara) | Hemat −65,6 … −81,8 dBFS, Kualitas −46,3 … −47,1 dBFS (tanpa efek dengan gain +12 sekitar −43). Sejalan dengan evaluasi offline: pada bingkai paling sunyi DFN meredam lebih sedikit daripada RNNoise secara broadband (offline 5–13 dB lawan 12–17 dB), terutama derau frekuensi rendah; konfigurasi uji tanpa high-pass |
+| Ganti profil saat stream terbuka (50 s; Kualitas t=10, Hemat t=25, Kualitas t=40) | Level berpindah ke pola Kualitas sekitar 3 s setelah tulis (termasuk memuat model), ke Hemat sekitar 2 s; stream tidak putus (`mic_hold` exit 0, tanpa galat). Diulang sesudah restart audio: sama |
+| Berkas model diganti nama, audio direstart, profil Kualitas | CPU 23,46% lawan Hemat 23,22%, private 7,7 MB: tetap RNNoise, audio tetap lewat (−60 dBFS). Model dikembalikan + restart audio: Kualitas aktif lagi |
+| Guard, crash, pelepasan | `pending` 0, `disabled` false sepanjang uji; crash `audiodg` 0. Pelepasan diam exit 0, folder Program Files (termasuk model) hilang, data tersisa `backups` |
+
+### Kualitas dari UI, ikon tray abu-abu, cabut-colok (D58, D59, 2026-12-05)
+
+Paket bertanda tangan uji `MicStudioSetup-0.1.0.exe` (44,5 MB) dari commit `0c97a21` (D59). Pemasangan baru (efek mati, preset Flat). Pengguna login di konsol VM. UI digerakkan lewat UI Automation sebagai pengguna biasa (`guest-ui.ps1`, scratchpad). Pengukuran CPU memakai `guest-q.ps1 -Phase measure`, tanpa menulis `active.json`.
+
+| Uji | Hasil |
+| --- | --- |
+| Pilih profil dari UI | Halaman Noise and Gate: kekuatan NS 100 (slider, RangeValue), tombol "Quality profile" lalu `active.json` `profile=kualitas`; "Eco profile" lalu `profile=hemat`. Teks petunjuk profil tampil utuh. Pilihan Quality tetap setelah proses UI dimatikan dan dibuka ulang (tombol Quality tersorot, `profile=kualitas`) |
+| DFN benar-benar aktif dari pilihan UI | CPU `audiodg` 35,41% (Quality) lawan 23,53% (Eco) satu core, private 18,5 lawan 7,9 MB; sama dengan uji `cpu` sebelumnya. Derau ruangan gain 0: Quality −61,1, Eco −104,8 dBFS (pola yang sama dengan sebelumnya) |
+| Ikon tray (D59) | Saklar Efek di UI: on = ikon berwarna, off = abu-abu, on lagi = berwarna (tangkapan layar taskbar). Menu tray "Effects on" (keyboard di menu Win32): off lalu on, ikon dan label saklar di jendela ikut berubah, `effects_enabled` di `active.json` sesuai |
+| Cabut-colok PnP 5 siklus, profil Quality, UI ditutup | Endpoint hilang lalu kembali dalam 1 s, level sesudah −58,9 … −60,9 dBFS (pola Quality), PID `audiodg` tetap, crash 0, `pending` 0. Sesudahnya CPU 35,69% dan private 18,6 MB: DFN terpasang lagi setelah stream dibuka ulang |
+| Cabut-colok saat UI terbuka | Windows menolak menonaktifkan perangkat ("Generic failure") karena meter UI membuka stream; tidak ada crash, audio tetap. Ini perilaku PnP lunak, bukan cabut fisik |
+| Pelepasan | exit 0, Program Files hilang, data tersisa `backups`, crash 0 |
+
+### Catatan fallback Quality di UI dan sleep/resume dengan Quality (D60, 2026-12-05)
+
+Paket bertanda tangan uji dari working tree D60 (di atas `e88d447`), pemasangan baru, pengguna login.
+
+| Uji | Hasil |
+| --- | --- |
+| Catatan fallback di bawah pilihan profil (UI dibuka ulang tiap langkah; berkas diubah oleh admin) | Model utuh: tanpa catatan. Model diganti nama: "Quality is not available on this PC: the noise model file is missing. Reinstall MicStudio to restore it. Eco (RNNoise) is used instead." (warna peringatan, tangkapan layar). Satu byte model diubah: "...the noise model file is damaged or changed. Reinstall...". Model dikembalikan: catatan hilang. Alasan CPU (tanpa AVX2/FMA/F16C) tidak bisa diuji di VM ini; hanya tes portabel |
+| Sleep/resume, profil Quality dipilih dari UI, efek dan NS 100 aktif | Sebelum tidur: `audiodg` 35,05% satu core, private 18,6 MB, −60,1 dBFS. Guest masuk S1 dan VMware men-suspend VM (sama dengan 2026-12-03); dilanjutkan dengan `vmrun start`, pengguna login ulang. Stream yang terbuka melewati tidur berhenti dengan `AUDCLNT_E_DEVICE_INVALIDATED` (USB terlepas), crash 0, `pending` 0. Sesudah resume: `profile=kualitas` tetap, UI tetap berjalan dengan saklar "Effects on", stream baru 33,61% satu core, private 18,5 MB, −60,1 dBFS: DFN dimuat lagi di stream baru |
+| Pelepasan | exit 0, crash 0 |
+
+Belum diuji: mic selain 48 kHz mono (DFN berjalan di rantai 48 kHz lewat `FormatAdapter`), CPU di laptop (Lapisan 3), kualitas suara saat bicara di `audiodg` (hanya derau ruangan yang diukur), tidur S3/Modern Standby yang sesungguhnya (VM hanya S1 yang menjadi suspend).

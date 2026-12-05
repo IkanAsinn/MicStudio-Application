@@ -11,11 +11,16 @@ license.workspace = true
 default = ["rnnoise"]
 # Noise suppression RNNoise (profil Hemat) lewat crate Rust murni nnnoiseless.
 rnnoise = ["dep:nnnoiseless"]
+# DeepFilterNet3-LL (profil Kualitas, D57/D58). Bobot dimuat pemanggil.
+dfn = ["dep:dfn"]
 
 [dependencies]
 nnnoiseless = { workspace = true, optional = true }
+dfn = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Bobot sintetis untuk tes fitur `dfn`.
+dfn.workspace = true
 proptest.workspace = true
 hound.workspace = true
 # Crate asli dari crates.io, hanya untuk membandingkan keluaran salinan (D8).

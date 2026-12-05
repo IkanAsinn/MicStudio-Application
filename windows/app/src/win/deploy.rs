@@ -60,6 +60,8 @@ pub enum Kind {
     Dll,
     /// Jendela dan tray (`MicStudioUi.exe`), tujuan shortcut Start menu (D51).
     Window,
+    /// Bobot profil Kualitas (`MicStudioDfn.msdfn`, D58), dibaca APO.
+    Model,
 }
 
 impl Kind {
@@ -67,6 +69,7 @@ impl Kind {
         match self {
             Kind::Dll => "APO DLL",
             Kind::Window => "MicStudio window",
+            Kind::Model => "Quality noise model",
         }
     }
 
@@ -76,6 +79,9 @@ impl Kind {
                 "it may still be loaded by audiodg: run --uninstall --restart-audio, then retry"
             }
             Kind::Window => "it may still be running: close MicStudio from the tray, then retry",
+            Kind::Model => {
+                "it may still be open in audiodg: run --uninstall --restart-audio, then retry"
+            }
         }
     }
 }

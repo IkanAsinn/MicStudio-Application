@@ -19,10 +19,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use dsp_core::exchange::{self, ParamReceiver, ParamSender};
+use dsp_core::handoff::SuppressorSlot;
+use dsp_core::ns::deepfilter::{DfnSuppressor, Model};
+use dsp_core::ns::rnnoise::RnnoiseSuppressor;
 use dsp_core::{
     format_supported, ChainParams, CompiledParams, FormatAdapter, NsProfile, Processor,
 };
 use preset::{decide_active, ActiveDecision};
+use std::sync::Arc;
 
 use crate::init_guard::{FileMarker, GuardDecision, InitGuard, ProcessState};
 use crate::install_state::{InstallState, INSTALL_STATE_FILE};
@@ -105,6 +109,18 @@ struct RtState {
     adapter: Option<FormatAdapter>,
 }
 
+/// Keadaan pergantian profil noise suppression (sisi kontrol).
+struct NsCtl {
+    /// Profil yang diminta `active.json`.
+    want: NsProfile,
+    /// Model yang sedang dipakai thread audio (Hemat = RNNoise).
+    have: NsProfile,
+    /// Model yang sedang ditawarkan lewat `ns_slot`.
+    offered: Option<NsProfile>,
+    /// Rantai punya NS yang bisa ditukar (RNNoise 48 kHz, efek diizinkan).
+    swappable: bool,
+}
+
 /// Objek APO yang dipegang shim C++ (pointer opak).
 pub struct MsApo {
     rt: UnsafeCell<Option<RtState>>,
@@ -123,6 +139,10 @@ pub struct MsApo {
     /// `active.json` berlaku tanpa membuka ulang stream.
     effects_allowed: bool,
     poisoned: AtomicBool,
+    /// Serah-terima model NS ke thread audio (pergantian profil, D58).
+    ns_slot: SuppressorSlot,
+    /// Sisi kontrol pergantian profil; hanya thread pemantau dan tes.
+    ns_ctl: Mutex<NsCtl>,
     guard_path: Option<PathBuf>,
     /// Terdaftar di pemantau `active.json` (`reload`), hanya dari `msapo_open`.
     reloading: bool,
@@ -188,6 +208,7 @@ impl MsApo {
             (None, true) => processor.latency() as u32,
         };
         let (tx, rx) = exchange::channel(compiled);
+        let swappable = allowed && !unsupported && processor.suppressor_name() == Some("rnnoise");
         Some(Self {
             rt: UnsafeCell::new(Some(RtState {
                 processor,
@@ -202,6 +223,13 @@ impl MsApo {
             effects_wanted: AtomicBool::new(effects),
             effects_allowed: allowed,
             poisoned: AtomicBool::new(false),
+            ns_slot: SuppressorSlot::new(),
+            ns_ctl: Mutex::new(NsCtl {
+                want: profile,
+                have: NsProfile::Hemat,
+                offered: None,
+                swappable,
+            }),
             guard_path: None,
             reloading: false,
         })
@@ -229,6 +257,8 @@ impl MsApo {
         if let Some(c) = rt.rx.latest() {
             rt.processor.apply_compiled(c);
         }
+        // Model NS baru dari thread pemantau (tanpa alokasi/lock).
+        self.ns_slot.poll(&mut rt.processor);
         let want = self.effects_wanted.load(Ordering::Relaxed) && self.effects_allowed;
         if rt.processor.effects_enabled() != want {
             rt.processor.set_effects_enabled(want);
@@ -245,6 +275,55 @@ impl MsApo {
         MSAPO_OK
     }
 
+    /// Perlu model DFN (profil Kualitas diminta, belum terpasang).
+    pub(crate) fn wants_quality_model(&self) -> bool {
+        self.ns_ctl.lock().is_ok_and(|n| {
+            n.swappable && n.want == NsProfile::Kualitas && n.have != NsProfile::Kualitas
+        })
+    }
+
+    /// Thread pemantau: kumpulkan hasil pertukaran dan tawarkan model yang
+    /// sesuai profil. `model` = bobot DFN bila sudah dimuat. Tanpa model,
+    /// profil Kualitas tetap memakai RNNoise (fail-safe, bukan fail-closed).
+    pub(crate) fn service_ns(&self, model: Option<&Arc<Model>>) {
+        let Ok(mut n) = self.ns_ctl.lock() else {
+            return;
+        };
+        if let Some(r) = self.ns_slot.take_retired() {
+            if r.accepted {
+                if let Some(p) = n.offered {
+                    n.have = p;
+                }
+            }
+            n.offered = None;
+            // Model lama (atau yang ditolak) dibebaskan di sini, bukan di
+            // thread audio.
+            drop(r.model);
+        }
+        if !n.swappable || n.offered.is_some() || self.ns_slot.busy() || n.want == n.have {
+            return;
+        }
+        let next: Box<dyn dsp_core::NoiseSuppressor> = match n.want {
+            NsProfile::Kualitas => match model {
+                Some(m) => Box::new(DfnSuppressor::new(Arc::clone(m))),
+                None => return,
+            },
+            NsProfile::Hemat => Box::new(RnnoiseSuppressor::new()),
+        };
+        if self.ns_slot.offer(next).is_ok() {
+            n.offered = Some(n.want);
+        }
+    }
+
+    /// Profil yang sedang dipakai thread audio (tes).
+    #[doc(hidden)]
+    pub fn active_ns_profile(&self) -> NsProfile {
+        self.ns_ctl
+            .lock()
+            .map(|n| n.have)
+            .unwrap_or(NsProfile::Hemat)
+    }
+
     /// Berkas konfigurasi hilang saat stream berjalan: efek dimatikan.
     pub(crate) fn disable_effects(&self) {
         self.effects_wanted.store(false, Ordering::Relaxed);
@@ -255,8 +334,11 @@ impl MsApo {
             ActiveDecision::Apply {
                 params,
                 effects_enabled,
-                ..
+                profile,
             } => {
+                if let Ok(mut n) = self.ns_ctl.lock() {
+                    n.want = profile;
+                }
                 // Kompilasi (trigonometri) di thread kontrol, bukan audio.
                 let c = CompiledParams::compile(&params, self.chain_rate);
                 match self.tx.lock() {
@@ -919,6 +1001,113 @@ mod tests {
             msapo_close(h, 1);
             assert_eq!(crate::reload::status(), (0, false));
         }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn active_profile(profile: preset::Profile) -> Vec<u8> {
+        let p = preset::builtin("voice-boost").unwrap().preset;
+        preset::ActiveConfig::new(p, true, profile)
+            .to_json()
+            .unwrap()
+    }
+
+    /// D58: profil Kualitas memuat model DFN di thread pemantau lalu menukar
+    /// Berkas model hilang atau salah: kegagalan diingat, tetapi dicoba lagi
+    /// begitu berkasnya berubah (mis. dipasang ulang tanpa restart audio).
+    #[test]
+    fn model_failure_retries_only_after_file_changes() {
+        use crate::model::{get_or_load, last_error, set_source_for_tests, ModelError};
+        let _lock = open_test_lock();
+        let d = std::env::temp_dir().join(format!("micstudio-apo-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let weights = dfn::synthetic_weights(13);
+        let p = d.join(crate::model::MODEL_FILE);
+        set_source_for_tests(Some(p.clone()), &crate::model::sha256_hex(&weights), true);
+
+        assert_eq!(get_or_load().err(), Some(ModelError::Read));
+        assert_eq!(get_or_load().err(), Some(ModelError::Read));
+        std::fs::write(&p, b"berkas lain").unwrap();
+        assert_eq!(get_or_load().err(), Some(ModelError::Hash));
+        assert_eq!(last_error(), Some(ModelError::Hash));
+        std::fs::write(&p, &weights).unwrap();
+        let m = get_or_load().expect("berkas benar dimuat setelah berubah");
+        assert_eq!(last_error(), None);
+        drop(m);
+
+        set_source_for_tests(None, "", false);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// RNNoise -> DFN saat stream berjalan, dan kembali ke RNNoise saat profil
+    /// diganti. Berkas model yang hash-nya salah: tetap RNNoise.
+    #[test]
+    fn quality_profile_swaps_to_dfn_and_back_while_open() {
+        let _lock = open_test_lock();
+        let d = std::env::temp_dir().join(format!("micstudio-apo-dfn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(GUARD_DIR)).unwrap();
+        let weights = dfn::synthetic_weights(11);
+        let model_path = d.join(crate::model::MODEL_FILE);
+        std::fs::write(&model_path, &weights).unwrap();
+        let hash = crate::model::sha256_hex(&weights);
+        crate::model::set_source_for_tests(Some(model_path.clone()), &hash, true);
+        write_active(&d, active_profile(preset::Profile::Kualitas));
+        let ep = "{0.0.1.00000000}.{cloud3}";
+        write_install_state(&d, ep);
+        let ds = d.to_str().unwrap();
+        let input: Vec<f32> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let mut out = vec![0.0f32; 480];
+        let run_until = |h: *mut MsApo, want: NsProfile, out: &mut [f32]| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while unsafe { (*h).active_ns_profile() } != want {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "profil tidak berganti"
+                );
+                // Thread audio: pertukaran terjadi di awal panggilan proses.
+                unsafe { (*h).process_raw(input.as_ptr(), out.as_mut_ptr(), 480) };
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        unsafe {
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
+            assert!(!h.is_null());
+            // Mulai dengan RNNoise, lalu DFN setelah model dimuat.
+            run_until(h, NsProfile::Kualitas, &mut out);
+            let latency = (*h).latency_frames;
+            for _ in 0..20 {
+                (*h).process_raw(input.as_ptr(), out.as_mut_ptr(), 480);
+            }
+            assert!(out.iter().all(|v| v.is_finite()));
+            assert_eq!((*h).latency_frames, latency);
+            assert_eq!(crate::model::last_error(), None);
+            // Kembali ke Hemat tanpa membuka ulang stream.
+            write_active(&d, active_profile(preset::Profile::Hemat));
+            run_until(h, NsProfile::Hemat, &mut out);
+            msapo_close(h, 1);
+
+            // Hash tidak cocok: model ditolak, profil Kualitas tetap RNNoise.
+            crate::model::set_source_for_tests(Some(model_path.clone()), &"0".repeat(64), true);
+            write_active(&d, active_profile(preset::Profile::Kualitas));
+            let h = msapo_open(48_000, 1, ds.as_ptr(), ds.len(), ep.as_ptr(), ep.len());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while crate::model::last_error().is_none() {
+                assert!(std::time::Instant::now() < deadline, "model tidak dicoba");
+                (*h).process_raw(input.as_ptr(), out.as_mut_ptr(), 480);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(
+                crate::model::last_error(),
+                Some(crate::model::ModelError::Hash)
+            );
+            for _ in 0..20 {
+                (*h).process_raw(input.as_ptr(), out.as_mut_ptr(), 480);
+            }
+            assert_eq!((*h).active_ns_profile(), NsProfile::Hemat);
+            msapo_close(h, 1);
+        }
+        crate::model::set_source_for_tests(None, "", false);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

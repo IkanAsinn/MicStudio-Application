@@ -13,7 +13,12 @@ license.workspace = true
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-dsp-core = { workspace = true, features = ["rnnoise"] }
+dsp-core = { workspace = true, features = ["rnnoise", "dfn"] }
+sha2.workspace = true
 preset.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# Bobot sintetis untuk tes profil Kualitas.
+dfn.workspace = true

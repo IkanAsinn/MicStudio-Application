@@ -1,8 +1,9 @@
 [workspace]
-exclude = ["fuzz"]
+exclude = ["fuzz", "tools/dfn-export"]
 resolver = "2"
 members = [
     "crates/dsp-core",
+    "crates/dfn",
     "crates/preset",
     "crates/backup",
     "crates/dsp-cli",
@@ -23,6 +24,7 @@ license = "UNLICENSED"
 
 [workspace.dependencies]
 dsp-core = { path = "crates/dsp-core", default-features = false }
+dfn = { path = "crates/dfn" }
 preset = { path = "crates/preset" }
 backup = { path = "crates/backup" }
 micstudio-apo = { path = "windows/apo" }
