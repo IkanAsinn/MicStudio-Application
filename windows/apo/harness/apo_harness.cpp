@@ -567,7 +567,7 @@ void TestLockErrors() {
 // boleh dibongkar sesudahnya.
 void TestCycles(int n, const wchar_t* endpoint, const std::string& label) {
     const auto formats = ProcessFormats();
-    SIZE_T base = 0;
+    SIZE_T base = 0, mid = 0;
     int fails = 0;
     std::string first;
     // `kWarmup` siklus pertama hanya memanaskan heap; memori diukur sesudahnya.
@@ -588,16 +588,24 @@ void TestCycles(int n, const wchar_t* endpoint, const std::string& label) {
         if (!AllFinite(y) && fails++ == 0) first = "keluaran bukan bilangan";
         a.Close();
         if (i == kWarmup - 1) base = PrivateBytes();
+        if (i == kWarmup + n / 2 - 1) mid = PrivateBytes();
     }
-    // Paruh kedua dibandingkan dengan paruh pertama: heap yang sudah hangat
-    // tidak boleh terus tumbuh (kebocoran per siklus). Uji di host: 5.000
-    // sampai 100.000 siklus tumbuh 1,4-2,9 MB total, mendatar (fragmentasi).
+    // Heap yang sudah hangat tidak boleh terus tumbuh (kebocoran per siklus).
+    // Uji di host: 5.000 sampai 100.000 siklus tumbuh 1,4-2,9 MB total,
+    // mendatar (fragmentasi). Satu pengukuran saja berisik: di CI, kode yang
+    // sama memberi -1,04 sampai +1,13 MB (lonjakan heap sekali waktu). Kebocoran
+    // per siklus menumbuhkan KEDUA paruh; lonjakan sekali hanya satu paruh. Batas
+    // 0,5 MB per paruh tetap menangkap kebocoran >= ~512 byte per siklus.
     const SIZE_T end = PrivateBytes();
-    const double growMb = base ? (static_cast<double>(end) - static_cast<double>(base)) / (1024.0 * 1024.0) : 0;
+    const auto mb = [](SIZE_T from, SIZE_T to) {
+        return (static_cast<double>(to) - static_cast<double>(from)) / (1024.0 * 1024.0);
+    };
+    const double grow1 = base && mid ? mb(base, mid) : 0, grow2 = mid ? mb(mid, end) : 0;
+    const bool leak = grow1 >= 0.5 && grow2 >= 0.5;
     const HRESULT unload = g_dll.canUnload();
-    Report(fails == 0 && growMb < 1.0 && unload == S_OK, Fmt("siklus: %d kali %s (+%d pemanasan)", n, label.c_str(), kWarmup),
-           Fmt("gagal=%d %s; memori sesudah pemanasan %+.2f MB; DllCanUnloadNow=0x%08lX", fails, first.c_str(), growMb,
-               unload));
+    Report(fails == 0 && !leak && unload == S_OK, Fmt("siklus: %d kali %s (+%d pemanasan)", n, label.c_str(), kWarmup),
+           Fmt("gagal=%d %s; memori sesudah pemanasan %+.2f MB (paruh %+.2f / %+.2f); DllCanUnloadNow=0x%08lX", fails,
+               first.c_str(), grow1 + grow2, grow1, grow2, unload));
 }
 
 // ---------------------------------------------------------------------------
