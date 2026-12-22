@@ -16,7 +16,7 @@ Prioritas, berurutan: **aman, hasil suara bagus, hemat daya**. Waktu pengembanga
 
 ## Arsitektur singkat
 
-- Pengiriman suara: **APO (Audio Processing Object)** sebagai endpoint effect (EFX, `,7`, beserta daftar mode EFX) pada satu endpoint mic pilihan pengguna (hasil riset Fase 4, DECISIONS D35; generik sejak D48), berjalan di `audiodg.exe` mode user. Tanpa virtual cable, tanpa driver kernel. Equalizer APO hanya jalur sementara/cadangan.
+- Pengiriman suara: **APO (Audio Processing Object)** sebagai endpoint effect (EFX, `,7`, beserta daftar mode EFX) pada mic yang dipilih pengguna, satu atau lebih (hasil riset Fase 4, DECISIONS D35; generik sejak D48; beberapa mic sejak D62), berjalan di `audiodg.exe` mode user. Tanpa virtual cable, tanpa driver kernel. Equalizer APO hanya jalur sementara/cadangan.
 - Inti DSP di Rust (`dsp-core`), dipakai app uji, harness, dan APO. Shim C++ tipis untuk COM.
 - Rantai: gain, high-pass, noise suppression, gate, EQ, kompresor, limiter. Noise suppression modular (RNNoise untuk profil Hemat, model lebih kuat untuk Kualitas).
 - Rantai: mono, 48 kHz, frame 10 ms. Mic stereo/array dan rate lain (8–192 kHz) disesuaikan lewat penggabungan kanal dan resampling (D49).
@@ -27,7 +27,7 @@ Prioritas, berurutan: **aman, hasil suara bagus, hemat daya**. Waktu pengembanga
 - Jalur proses audio: tanpa alokasi memori, tanpa lock, tanpa panic. `catch_unwind` di batas FFI. Tangani NaN/Inf dan denormal, clamp semua nilai.
 - Parser (preset, impor, cadangan) ketat, nilai dibatasi rentangnya, dan di-fuzz. File preset tidak pernah mengeksekusi apa pun.
 - Dilarang: driver kernel, test-signing, menurunkan Secure Boot, telemetri, menulis audio ke disk atau jaringan, memuat plugin VST ke dalam APO.
-- Uninstaller ditulis dan diuji sebelum installer. CLSID berbeda untuk debug dan rilis. Registrasi hanya ke satu endpoint. Pemasangan pertama dalam mode bypass.
+- Uninstaller ditulis dan diuji sebelum installer. CLSID berbeda untuk debug dan rilis. Registrasi hanya ke mic yang dipilih pengguna (mic default saat pemasangan pertama, lalu ditambah satu per satu; D62), tidak pernah ke semua mic secara otomatis. Pemasangan pertama dalam mode bypass.
 
 ## Batas lingkungan
 

@@ -2,6 +2,19 @@
 
 Langkah berurutan yang harus dilakukan sendiri di Windows, karena cloud (Linux) tidak bisa menguji COM/APO, registry, perangkat audio, installer, dan UI. **Jangan lompat lapisan**: lanjut ke langkah berikut hanya bila langkah sebelumnya lolos. Kode Windows yang belum tercatat terbukti di VM (`docs/research/fase4/micstudio-apo-vm.md`, `PROGRESS.md`) tetap dianggap **belum diuji di Windows**.
 
+
+## Uji VM D62: beberapa mic (belum dijalankan)
+
+Dari snapshot clean, dengan HyperX dan EarPods bisa disambungkan bergantian. Ekspor `FxProperties` kedua mic sebelum mulai.
+
+1. Pasang v0.1.0 dengan HyperX, nyalakan efek dan ubah setelan. Cabut HyperX, sambungkan EarPods, lalu jalankan paket baru. Harapan: pembaruan berhasil, setelan utuh.
+2. Buka jendela. Harapan: kartu menyebut HyperX dan EarPods, status tidak hijau, tombol "Add this mic" ada.
+3. Tolak UAC sekali (pesan jelas, tidak ada yang berubah), lalu klik lagi dan setujui. Harapan: `--status` menampilkan dua mic, setelan utuh, efek terdengar di EarPods.
+4. Tukar headset beberapa kali dengan jendela terbuka. Harapan: kartu, gain, dan meter mengikuti dalam sekitar satu detik; tanpa UAC dan tanpa restart audio. Sambungkan keduanya dan rekam bersamaan; crash 0.
+5. Ubah Audio enhancements ke Off untuk mic yang dipakai, lalu Check again. Harapan: baris "Audio enhancements is off in Windows". Bila tidak muncul, bandingkan ekspor registry sebelum/sesudah dan perbaiki `enhancements_off` di `win/platform.rs`.
+6. Mic dengan efek pabrikan sebagai default: tidak ada tombol tambah, `--install --endpoint` ditolak.
+7. `--uninstall --endpoint <EarPods> --restart-audio`: HyperX tetap bekerja. Lalu `--uninstall --restart-audio`: `FxProperties` kedua mic identik dengan ekspor awal.
+
 ## Serah terima (status 2026-11-30, untuk sesi berikutnya)
 
 Sesi sebelumnya berjalan di cloud; uji Windows dijalankan pemilik repo di VM. Sesi berikutnya bisa berjalan lokal di host (Claude Desktop).
