@@ -393,7 +393,7 @@ pub extern "C" fn msapo_is_debug_clsid() -> i32 {
 /// `dir` (UTF-8, biasanya `C:\ProgramData\MicStudio`). Dipanggil dari
 /// LockForProcess. Mengembalikan null (shim lalu menyalin audio apa adanya)
 /// bila format tidak didukung, atau bila `endpoint` (UTF-8, dari
-/// `IMMDevice::GetId`) bukan endpoint yang tercatat di `install.json`:
+/// `IMMDevice::GetId`) bukan salah satu mic yang tercatat di `install.json`:
 /// FxProperties bisa ditulis pengguna biasa, jadi CLSID kita bisa muncul di
 /// endpoint lain, dan di sana APO tidak boleh berbuat apa pun.
 ///
@@ -802,14 +802,21 @@ mod tests {
     }
 
     fn write_install_state(d: &Path, endpoint: &str) {
+        write_install_states(d, &[endpoint]);
+    }
+
+    fn write_install_states(d: &Path, endpoints: &[&str]) {
         let st = InstallState {
-            format: crate::install_state::INSTALL_FORMAT.into(),
-            version: crate::install_state::INSTALL_VERSION,
-            endpoint_id: endpoint.into(),
             clsid: crate::clsid::current().into(),
-            created_modes: true,
+            endpoints: endpoints
+                .iter()
+                .map(|id| crate::install_state::InstalledEndpoint {
+                    id: (*id).into(),
+                    created_modes: true,
+                })
+                .collect(),
         };
-        std::fs::write(d.join(INSTALL_STATE_FILE), serde_json::to_vec(&st).unwrap()).unwrap();
+        std::fs::write(d.join(INSTALL_STATE_FILE), st.to_json().unwrap()).unwrap();
     }
 
     /// Pemicu crash uji hanya berkas biasa di `guard`; folder atau berkas di
@@ -870,7 +877,17 @@ mod tests {
         assert!(!guard_path(&d).exists());
         let h = open(ours);
         assert!(!h.is_null());
-        unsafe { msapo_close(h, 1) };
+        // Dua mic pilihan pengguna (D62) terbuka bersamaan; mic ketiga tidak.
+        let second = "{0.0.1.00000000}.{earpods}";
+        assert!(open(second).is_null());
+        write_install_states(&d, &[ours, second]);
+        let h2 = open(second);
+        assert!(!h2.is_null());
+        assert!(open("{0.0.1.00000000}.{webcam}").is_null());
+        unsafe {
+            msapo_close(h, 1);
+            msapo_close(h2, 1);
+        }
         // install.json rusak: null.
         std::fs::write(d.join(INSTALL_STATE_FILE), b"{rusak").unwrap();
         assert!(open(ours).is_null());

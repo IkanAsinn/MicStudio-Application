@@ -106,6 +106,32 @@ fn remove_shortcut() {
     }
 }
 
+/// `--uninstall --endpoint ID`: lepas dari satu mic (D62). Setelan, autostart,
+/// dan mic lain tidak berubah. BELUM DIUJI DI WINDOWS.
+pub fn uninstall_endpoint(endpoint: &str, restart_audio: bool) -> R {
+    let p = paths()?;
+    let mut platform = WinPlatform::new()?;
+    if data_dir_missing(&p) {
+        return Err("MicStudio is not installed".into());
+    }
+    let _lock = super::secure_dir::prepare(&p)?;
+    let backups = store(&p)?;
+    let mut state = folder_state(&p)?;
+    let r = install::uninstall_endpoint(
+        &mut Context {
+            platform: &mut platform,
+            backups: &backups,
+            state: &mut state,
+            paths: &p,
+            clsid: micstudio_apo::clsid::current(),
+            now_unix: now(),
+        },
+        endpoint,
+    )?;
+    println!("{r:#?}");
+    finish_audio(restart_audio)
+}
+
 pub fn uninstall(restart_audio: bool) -> R {
     let p = paths()?;
     let mut platform = WinPlatform::new()?;
@@ -181,14 +207,14 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
     let mut platform = WinPlatform::new()?;
     // Pemeriksaan baca-saja lebih dulu: bila mic tidak ada atau ada efek lain,
     // gagal sebelum DLL disalin atau folder data dibuat.
-    // Pembaruan tanpa --endpoint memakai mic dari pemasangan sebelumnya.
+    // Pembaruan tanpa --endpoint memakai semua mic dari pemasangan sebelumnya.
     // `install.json` hanya dipercaya bila folder data lolos pemeriksaan
     // baca-saja (milik admin, bukan link); folder belum dikunci di sini.
     let recorded = super::secure_dir::check_readonly(&p)
         .ok()
-        .and_then(|()| install::read_install_state(&p))
-        .map(|s| s.endpoint_id);
-    install::preflight(&platform, endpoint, recorded.as_deref(), clsid)?;
+        .and_then(|()| install::read_install_state(&p));
+    let recorded = install::recorded_ids(recorded.as_ref());
+    install::preflight(&platform, endpoint, &recorded, clsid)?;
     // Salin DLL dari samping MicStudio.exe ke Program Files dengan izin aman (D37).
     println!("{}", super::deploy::deploy_dll(&p.dll)?);
     // DLL dimuat ke audiodg.exe: tolak bila pengguna non-admin bisa menulisnya.
@@ -237,7 +263,11 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
         "Settings can be changed without admin by {} ({}).",
         user.name, user.sid
     );
-    println!("APO installed in bypass mode (effects off). Turn effects on from the app.");
+    if r.settings_kept {
+        println!("Your settings were kept.");
+    } else {
+        println!("APO installed in bypass mode (effects off). Turn effects on from the app.");
+    }
     finish_audio(restart_audio)
 }
 
@@ -260,7 +290,8 @@ pub fn restore_last_good() -> R {
     // Endpoint yang tercatat saat pemasangan; tanpa catatan, mic default
     // Windows (sama dengan `--install` tanpa `--endpoint`, D48).
     let endpoint = match install::read_install_state(&p) {
-        Some(st) => st.endpoint_id,
+        // Snapshot memuat registrasi satu mic: yang pertama dipasangi.
+        Some(st) => st.endpoints[0].id.clone(),
         None => platform.default_capture_endpoint()?.unwrap_or_default(),
     };
     let mut reg = EndpointRegistry {
@@ -319,6 +350,13 @@ pub fn status() -> R {
             })
             .is_disabled();
             println!("APO turned off automatically: {disabled}");
+            for id in install::recorded_ids(install::read_install_state(&p).as_ref()) {
+                let name = platform.endpoint_name(&id).ok().flatten();
+                println!(
+                    "MicStudio is set up on: {} | {id}",
+                    name.as_deref().unwrap_or("unknown name")
+                );
+            }
             println!("Health check: {:?}", crate::health::check(&platform, &p)?);
         }
         Err(e) => println!("Data folder NOT SECURE, contents not read: {e}"),
