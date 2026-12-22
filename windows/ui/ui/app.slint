@@ -908,6 +908,13 @@ export component AppWindow inherits Window {
     // Kartu perangkat: diisi dari pemeriksaan (nama mic tempat APO terpasang).
     in property <string> device-name: "Microphone";
     in property <string> device-note: "Checking...";
+    // Efek sampai ke mic yang tersambung (src/screens.rs, `MicCard::ready`).
+    in property <bool> mic-ready: true;
+    // Tawaran menambah mic yang sedang dipakai Windows (D62); kosong = tidak ada.
+    in property <string> add-mic-note;
+    in property <string> add-mic-error;
+    in property <bool> adding-mic;
+    callback add-mic;
     // Dengar mic secara langsung (D55).
     in property <bool> listening;
     in property <string> listen-note;
@@ -1008,18 +1015,18 @@ export component AppWindow inherits Window {
                             padding: 12px;
                             spacing: 4px;
                             Text { text: root.device-name; font-weight: 600; color: Theme.text; wrap: word-wrap; }
-                            Text { text: root.device-note; font-size: 12px; color: Theme.muted; }
+                            Text { text: root.device-note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
                             HorizontalLayout {
                                 spacing: 6px;
                                 padding-top: 4px;
                                 alignment: start;
                                 Dot {
-                                    tone: root.effects-on ? Theme.good : Theme.warn;
+                                    tone: root.effects-on && root.mic-ready ? Theme.good : Theme.warn;
                                 }
                                 Text {
-                                    text: root.effects-on ? "Effects on" : "Effects off";
+                                    text: !root.effects-on ? "Effects off" : root.mic-ready ? "Effects on" : "On, but not reaching a mic";
                                     font-size: 12px;
-                                    color: root.effects-on ? Theme.good : Theme.warn;
+                                    color: root.effects-on && root.mic-ready ? Theme.good : Theme.warn;
                                     vertical-alignment: center;
                                 }
                             }
@@ -1032,6 +1039,18 @@ export component AppWindow inherits Window {
                                 text: root.listening ? "Use headphones: speakers can cause feedback." : root.listen-note;
                                 font-size: 12px;
                                 color: root.listening ? Theme.muted : Theme.warn;
+                                wrap: word-wrap;
+                            }
+                            if root.add-mic-note != "": Button {
+                                text: root.adding-mic ? "Adding..." : "Add this mic";
+                                primary: true;
+                                enabled: !root.adding-mic;
+                                clicked => { root.add-mic(); }
+                            }
+                            if root.add-mic-note != "" || root.add-mic-error != "": Text {
+                                text: root.add-mic-error != "" && !root.adding-mic ? root.add-mic-error : root.add-mic-note;
+                                font-size: 12px;
+                                color: root.add-mic-error != "" && !root.adding-mic ? Theme.warn : Theme.muted;
                                 wrap: word-wrap;
                             }
                         }
@@ -1263,10 +1282,10 @@ export component AppWindow inherits Window {
                 padding-right: 16px;
                 spacing: 6px;
                 Dot {
-                    tone: root.link-ok ? Theme.good : Theme.warn;
+                    tone: root.link-ok && root.mic-ready ? Theme.good : Theme.warn;
                 }
                 Text {
-                    text: root.link-text;
+                    text: root.link-ok && !root.mic-ready ? "Settings are saved, but they are not reaching a mic right now. See the mic card or Status and Repair." : root.link-text;
                     font-size: 12px;
                     color: Theme.muted;
                     vertical-alignment: center;
