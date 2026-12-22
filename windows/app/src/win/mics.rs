@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_HIDE};
 
 use super::platform::{endpoint_guid, WinPlatform};
 use crate::health::{self, Mics};
+use crate::install::AddOutcome;
 
 /// Batas tunggu `--install` (termasuk restart layanan audio).
 const ADD_TIMEOUT: Duration = Duration::from_secs(180);
@@ -37,8 +38,9 @@ pub fn read() -> io::Result<Mics> {
 
 /// Pasang MicStudio juga ke mic `endpoint` lewat `MicStudio.exe` di Program
 /// Files dengan izin admin (UAC), lalu tunggu selesai. Memblok: panggil dari
-/// thread latar. Akun jendela tetap menjadi akun yang boleh mengubah setelan.
-pub fn add(endpoint: &str) -> Result<(), String> {
+/// thread latar. Tanpa `--user-sid`: akun yang boleh mengubah setelan tidak
+/// berubah, juga bila jendela ini milik akun lain.
+pub fn add(endpoint: &str) -> Result<AddOutcome, String> {
     // Id masuk ke baris perintah: hanya bentuk `{0.0.1.00000000}.{guid}`.
     if !matches!(endpoint_guid(endpoint), Some(("Capture", _))) {
         return Err("invalid mic id".into());
@@ -55,10 +57,9 @@ pub fn add(endpoint: &str) -> Result<(), String> {
     // Yang dijalankan sebagai admin tidak boleh bisa diganti pengguna biasa.
     super::dll_acl::verify_dll(&exe)
         .map_err(|e| format!("{} is not secure: {e}", exe.display()))?;
-    let sid = super::user_sid::current()?.sid;
     let file = super::wide(exe.to_str().ok_or("invalid program path")?);
     let args = super::wide(&format!(
-        "--install --endpoint \"{endpoint}\" --user-sid {sid} --restart-audio"
+        "--install --endpoint \"{endpoint}\" --restart-audio"
     ));
 
     // SAFETY: panggilan Win32 standar; string berakhiran nol hidup sampai
@@ -96,7 +97,7 @@ pub fn add(endpoint: &str) -> Result<(), String> {
 ///
 /// # Safety
 /// `process` handle proses yang valid dan dimiliki pemanggil.
-unsafe fn wait(process: HANDLE) -> Result<(), String> {
+unsafe fn wait(process: HANDLE) -> Result<AddOutcome, String> {
     let mut code = 0u32;
     // SAFETY: dijamin pemanggil.
     unsafe {
@@ -104,10 +105,9 @@ unsafe fn wait(process: HANDLE) -> Result<(), String> {
         let read = done.then(|| GetExitCodeProcess(process, &mut code));
         let _ = CloseHandle(process);
         match read {
-            Some(Ok(())) if code == 0 => Ok(()),
-            Some(Ok(())) => Err(format!("the installer reported an error (exit {code})")),
+            Some(Ok(())) => AddOutcome::from_exit(Some(code)),
             Some(Err(e)) => Err(e.to_string()),
-            None => Err("the installer is taking too long".into()),
+            None => AddOutcome::from_exit(None),
         }
     }
 }

@@ -41,6 +41,8 @@ pub enum Issue {
     /// Format mic (rate, kanal) tidak bisa diproses APO: audio lewat tanpa
     /// efek (D49).
     FormatUnsupported {
+        id: String,
+        name: String,
         rate: u32,
         channels: u32,
     },
@@ -155,7 +157,16 @@ pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>>
         }
         if let Some((rate, channels)) = platform.capture_format(id)? {
             if micstudio_apo::ffi::msapo_format_supported(rate, channels) != 1 {
-                issues.push(Issue::FormatUnsupported { rate, channels });
+                let name = active
+                    .iter()
+                    .find(|a| a.id.eq_ignore_ascii_case(id))
+                    .map_or_else(String::new, |a| a.friendly_name.clone());
+                issues.push(Issue::FormatUnsupported {
+                    id: id.clone(),
+                    name,
+                    rate,
+                    channels,
+                });
             }
         }
     }
@@ -243,6 +254,8 @@ mod tests {
         assert_eq!(
             check(&p, &paths).unwrap(),
             vec![Issue::FormatUnsupported {
+                id: "ep1".into(),
+                name: "HyperX Cloud III".into(),
                 rate: 47_000,
                 channels: 2
             }]

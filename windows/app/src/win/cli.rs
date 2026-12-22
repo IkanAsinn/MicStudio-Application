@@ -13,6 +13,24 @@ use crate::paths::system_paths;
 
 type R = Result<(), Box<dyn Error>>;
 
+/// Perintahnya sudah selesai, tetapi layanan audio gagal direstart. Punya kode
+/// keluar sendiri agar jendela dan Setup tidak menyebutnya gagal terpasang.
+#[derive(Debug)]
+pub struct AudioNotRestarted(String);
+
+impl std::fmt::Display for AudioNotRestarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the changes were made, but restarting the audio service failed: {}. \
+             Restart Windows to apply them",
+            self.0
+        )
+    }
+}
+
+impl Error for AudioNotRestarted {}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -52,7 +70,7 @@ fn finish_audio(restart_audio: bool) -> R {
         return Ok(());
     }
     println!("Restarting the Windows audio service (audio drops for a few seconds)...");
-    super::audiosrv::restart().map_err(|e| format!("restarting the audio service failed: {e}"))?;
+    super::audiosrv::restart().map_err(AudioNotRestarted)?;
     println!("The audio service is running again.");
     Ok(())
 }
@@ -199,11 +217,6 @@ pub fn uninstall(restart_audio: bool) -> R {
 pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bool) -> R {
     let p = paths()?;
     let clsid = micstudio_apo::clsid::current();
-    // Akun yang boleh menulis setelan (D42); divalidasi sebelum apa pun berubah.
-    let user = match user_sid {
-        Some(s) => super::user_sid::validate(s)?,
-        None => super::user_sid::current()?,
-    };
     let mut platform = WinPlatform::new()?;
     // Pemeriksaan baca-saja lebih dulu: bila mic tidak ada atau ada efek lain,
     // gagal sebelum DLL disalin atau folder data dibuat.
@@ -214,6 +227,17 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
         .ok()
         .and_then(|()| install::read_install_state(&p));
     let recorded = install::recorded_ids(recorded.as_ref());
+    // Akun yang boleh menulis setelan (D42); divalidasi sebelum apa pun berubah.
+    // Menambah mic tanpa --user-sid tidak mengubah akun itu: `None`.
+    let keep_user = endpoint.is_some()
+        && user_sid.is_none()
+        && !recorded.is_empty()
+        && super::secure_dir::user_dir_exists(&p);
+    let user = match user_sid {
+        Some(s) => Some(super::user_sid::validate(s)?),
+        None if keep_user => None,
+        None => Some(super::user_sid::current()?),
+    };
     install::preflight(&platform, endpoint, &recorded, clsid)?;
     // Salin DLL dari samping MicStudio.exe ke Program Files dengan izin aman (D37).
     println!("{}", super::deploy::deploy_dll(&p.dll)?);
@@ -229,7 +253,13 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
     let _lock = super::secure_dir::prepare(&p)?;
     // Folder pengguna: dibuat admin saja; hak pengguna dipasang setelah
     // `active.json` awal ditulis (D42).
-    let user_dir = super::secure_dir::open_user_dir(&p, &user.sid)?;
+    let user_dir = match &user {
+        Some(u) => Some(super::secure_dir::open_user_dir(&p, &u.sid)?),
+        None => {
+            super::secure_dir::check_user_dir(&p)?;
+            None
+        }
+    };
     let backups = store(&p)?;
     let mut state = folder_state(&p)?;
     let mut ctx = Context {
@@ -246,8 +276,13 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
         // berganti) dan tautan tanaman diganti; isi yang sah dipertahankan.
         install::rewrite_active(&p, true).map_err(|e| format!("active.json: {e}"))?;
     }
-    user_dir.grant()?;
+    if let Some(d) = user_dir {
+        d.grant()?;
+    }
     println!("{r:#?}");
+    for (_, why) in &r.skipped {
+        eprintln!("Warning: a mic was not updated: {why}");
+    }
     // Shortcut Start menu "MicStudio" (D51). Kegagalan hanya peringatan: APO
     // sudah terpasang dan jendela tetap bisa dibuka langsung.
     match install_window(&p) {
@@ -259,10 +294,13 @@ pub fn install(endpoint: Option<&str>, user_sid: Option<&str>, restart_audio: bo
         Ok(m) => println!("{m}"),
         Err(e) => eprintln!("Warning: Quality profile will use RNNoise (Eco): {e}"),
     }
-    println!(
-        "Settings can be changed without admin by {} ({}).",
-        user.name, user.sid
-    );
+    match &user {
+        Some(u) => println!(
+            "Settings can be changed without admin by {} ({}).",
+            u.name, u.sid
+        ),
+        None => println!("The account allowed to change settings is unchanged."),
+    }
     if r.settings_kept {
         println!("Your settings were kept.");
     } else {

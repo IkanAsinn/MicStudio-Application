@@ -169,7 +169,11 @@ fn run(cmd: Command) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("failed: {e}");
-            ExitCode::FAILURE
+            if e.is::<cli::AudioNotRestarted>() {
+                ExitCode::from(micstudio_app::install::EXIT_AUDIO_NOT_RESTARTED)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

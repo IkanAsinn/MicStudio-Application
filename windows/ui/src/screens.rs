@@ -7,6 +7,7 @@
 
 use backup::{ItemKind, SnapshotInfo, SnapshotKind};
 use micstudio_app::health::{AddMic, Issue, Mics};
+use micstudio_app::install::AddOutcome;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -64,11 +65,10 @@ pub struct MicCard {
 /// Efek tidak bisa berjalan di mic `id` karena masalah ini.
 fn blocks(i: &Issue, id: &str) -> bool {
     match i {
-        Issue::RegistrationMissing(x) | Issue::EnhancementsOff(x) => x.eq_ignore_ascii_case(id),
-        Issue::ComServerMissing
-        | Issue::GuardDirMissing
-        | Issue::ApoDisabledByGuard
-        | Issue::FormatUnsupported { .. } => true,
+        Issue::RegistrationMissing(x)
+        | Issue::EnhancementsOff(x)
+        | Issue::FormatUnsupported { id: x, .. } => x.eq_ignore_ascii_case(id),
+        Issue::ComServerMissing | Issue::GuardDirMissing | Issue::ApoDisabledByGuard => true,
         _ => false,
     }
 }
@@ -171,6 +171,20 @@ pub fn audio_error(e: &str) -> String {
         )
 }
 
+/// Pesan setelah "Add this mic"; kosong bila tidak ada yang perlu dikatakan.
+pub fn add_mic_message(r: &Result<AddOutcome, String>) -> String {
+    match r {
+        Ok(AddOutcome::Added) => String::new(),
+        Ok(AddOutcome::AudioNotRestarted) => {
+            "The mic was added, but Windows audio could not be restarted. Restart Windows to get effects.".into()
+        }
+        Ok(AddOutcome::StillRunning) => {
+            "Setup is still running. Wait a moment, then use Check again in Status and Repair.".into()
+        }
+        Err(e) => format!("The mic was not added: {e}."),
+    }
+}
+
 /// Baris pemeriksaan dari hasil health check. Setiap pemeriksaan selalu
 /// tampil (hijau bila lolos), agar jelas apa saja yang diperiksa.
 pub fn status_rows(issues: &[Issue], mics: &Mics) -> Vec<Row> {
@@ -184,7 +198,9 @@ pub fn status_rows(issues: &[Issue], mics: &Mics) -> Vec<Row> {
     if issues.contains(&Issue::InstallStateCorrupt) {
         return vec![row(
             "Install record is damaged",
-            format!("install.json cannot be read. {FIX_INSTALL}"),
+            // `--install` saja menolak bila lebih dari satu mic masih memuat
+            // CLSID kita tanpa catatan yang bisa dipercaya.
+            format!("install.json cannot be read. First remove as admin: MicStudio --uninstall. Then set up again. {FIX_INSTALL} Effects start off again and other mics must be added again; saved presets stay."),
             Tone::Bad,
         )];
     }
@@ -278,15 +294,20 @@ pub fn status_rows(issues: &[Issue], mics: &Mics) -> Vec<Row> {
         ));
     }
 
-    if let Some((rate, channels)) = issues.iter().find_map(|i| match i {
-        Issue::FormatUnsupported { rate, channels } => Some((*rate, *channels)),
-        _ => None,
-    }) {
-        out.push(row(
-            "Mic format is not supported",
-            format!("{channels} channel(s) at {rate} Hz. Audio passes through without effects."),
-            Tone::Warn,
-        ));
+    for i in issues {
+        if let Issue::FormatUnsupported {
+            name,
+            rate,
+            channels,
+            ..
+        } = i
+        {
+            out.push(row(
+                "Mic format is not supported",
+                format!("{name}: {channels} channel(s) at {rate} Hz. Audio passes through without effects."),
+                Tone::Warn,
+            ));
+        }
     }
 
     let others: Vec<&str> = issues
@@ -633,6 +654,8 @@ mod tests {
     fn unsupported_format_is_never_green() {
         let rows = status_rows(
             &[Issue::FormatUnsupported {
+                id: "ep".into(),
+                name: "Mic".into(),
                 rate: 47_000,
                 channels: 2,
             }],
@@ -693,6 +716,17 @@ mod tests {
         }
         // Masalah di mic lain tidak menandai mic yang sedang dipakai.
         assert!(mic_card(&[Issue::EnhancementsOff("x".into())], &on("Mic")).ready);
+        let format = |id: &str| Issue::FormatUnsupported {
+            id: id.into(),
+            name: "Webcam".into(),
+            rate: 47_000,
+            channels: 2,
+        };
+        assert!(mic_card(&[format("x")], &on("Mic")).ready);
+        assert!(!mic_card(&[format("ep")], &on("Mic")).ready);
+        assert!(status_rows(&[format("x")], &on("Mic"))
+            .iter()
+            .any(|r| r.note.starts_with("Webcam:")));
         assert!(!mic_card_unknown().ready);
     }
 
@@ -727,6 +761,21 @@ mod tests {
                 assert!(!r.title.contains("Cloud"), "{}", r.title);
             }
         }
+    }
+
+    /// "not added" hanya bila memang gagal terpasang.
+    #[test]
+    fn add_result_is_reported_as_it_happened() {
+        assert_eq!(add_mic_message(&Ok(AddOutcome::Added)), "");
+        assert!(add_mic_message(&Ok(AddOutcome::AudioNotRestarted)).contains("was added"));
+        assert!(!add_mic_message(&Ok(AddOutcome::StillRunning)).contains("not added"));
+        assert!(add_mic_message(&Err("x".into())).contains("not added: x"));
+    }
+
+    #[test]
+    fn damaged_record_advice_uninstalls_first() {
+        let n = &status_rows(&[Issue::InstallStateCorrupt], &Mics::default())[0].note;
+        assert!(n.find("--uninstall").unwrap() < n.find("--install").unwrap());
     }
 
     #[test]

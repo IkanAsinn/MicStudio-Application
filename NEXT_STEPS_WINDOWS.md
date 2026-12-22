@@ -14,6 +14,9 @@ Dari snapshot clean, dengan HyperX dan EarPods bisa disambungkan bergantian. Eks
 5. Ubah Audio enhancements ke Off untuk mic yang dipakai, lalu Check again. Harapan: baris "Audio enhancements is off in Windows". Bila tidak muncul, bandingkan ekspor registry sebelum/sesudah dan perbaiki `enhancements_off` di `win/platform.rs`.
 6. Mic dengan efek pabrikan sebagai default: tidak ada tombol tambah, `--install --endpoint` ditolak.
 7. `--uninstall --endpoint <EarPods> --restart-audio`: HyperX tetap bekerja. Lalu `--uninstall --restart-audio`: `FxProperties` kedua mic identik dengan ekspor awal.
+8. Dengan dua akun Windows: pasang dari akun A, lalu "Add this mic" dari akun B. Harapan: `icacls C:\ProgramData\MicStudio\user` tidak berubah dan akun A masih bisa mengubah setelan.
+9. Hapus nilai `,7` MicStudio dari kedua mic lalu jalankan Setup lagi dengan mic lain sebagai default. Harapan: kedua mic lama terpasang kembali, mic default tidak disentuh, setelan utuh.
+10. Klik "Listen to mic" dan buka Noise and Gate saat `Restart-Service Audiosrv -Force` berjalan. Harapan: jendela tetap merespons, dan klik kedua saat "Starting..." membatalkan.
 
 ## Serah terima (status 2026-11-30, untuk sesi berikutnya)
 
