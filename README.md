@@ -10,9 +10,9 @@ Aplikasi Windows untuk mic apa pun (diuji terutama dengan HyperX Cloud III USB, 
 
 ## Unduh
 
-**[MicStudioSetup-0.1.0.exe](https://github.com/IkanAsinn/MicStudio-Application/releases/download/v0.1.0/MicStudioSetup-0.1.0.exe)** (Windows 11 x64, 42,5 MB; Windows 10 belum diuji). Catatan rilis, cara pasang, dan hash SHA-256 ada di halaman [rilis v0.1.0](https://github.com/IkanAsinn/MicStudio-Application/releases/tag/v0.1.0); semua rilis di [Releases](https://github.com/IkanAsinn/MicStudio-Application/releases).
+Ambil `MicStudioSetup-<versi>.exe` dari **[Releases](https://github.com/IkanAsinn/MicStudio-Application/releases)** (Windows 11 x64; Windows 10 belum diuji). Catatan rilis, cara pasang, dan hash SHA-256 ada di halaman rilisnya.
 
-- Pemasang ditandatangani sertifikat uji sendiri, jadi Windows SmartScreen bisa menampilkan "Unknown publisher".
+- Mulai v0.2.0 paket dibuat GitHub Actions dan **tidak ditandatangani** (v0.1.0 memakai sertifikat uji sendiri), jadi Windows SmartScreen menampilkan "Unknown publisher". Cocokkan hash SHA-256 sebelum menjalankannya.
 - Pemasangan pertama memasang MicStudio ke **mic default Windows**; efek awalnya mati, nyalakan dari jendela MicStudio atau tray.
 - Profil Quality butuh CPU dengan AVX2/FMA/F16C; tanpa itu dipakai Eco.
 - Lisensi komponen pihak ketiga: [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt).
