@@ -4,7 +4,8 @@
 //! - `--install [--endpoint ID] [--user-sid SID] [--restart-audio]`  pasang APO
 //!   (admin, mode bypass). `--user-sid`: akun yang boleh mengubah setelan
 //!   tanpa admin (D42); bawaan: akun yang menjalankan pemasang.
-//! - `--uninstall [--restart-audio]`  lepas APO, pulihkan registry dari pre-install
+//! - `--uninstall [--endpoint ID] [--restart-audio]`  lepas APO dari semua mic,
+//!   atau hanya dari satu mic (D62)
 //!
 //! `--restart-audio` me-restart layanan audio Windows setelahnya agar
 //! perubahan langsung berlaku (suara semua aplikasi terputus beberapa detik).
@@ -26,6 +27,8 @@ enum Command {
         restart_audio: bool,
     },
     Uninstall {
+        /// Hanya mic ini (D62); `None` = pelepasan penuh.
+        endpoint: Option<String>,
         restart_audio: bool,
     },
     RestoreLastGood,
@@ -37,6 +40,8 @@ enum Command {
 
 const RESTART_AUDIO: &str = "--restart-audio";
 const INSTALL_USAGE: &str = "usage: --install [--endpoint ID] [--user-sid SID] [--restart-audio]";
+
+const UNINSTALL_USAGE: &str = "usage: --uninstall [--endpoint ID] [--restart-audio]";
 
 /// Nilai opsi: tidak kosong, bukan opsi lain, dan dibatasi panjangnya.
 fn option_value(v: Option<&str>, max: usize) -> Option<String> {
@@ -74,12 +79,22 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             }
         }
         Some("--uninstall") => {
-            let restart_audio = match it.next() {
-                None => false,
-                Some(RESTART_AUDIO) => true,
-                Some(_) => return Err("usage: --uninstall [--restart-audio]".into()),
-            };
-            Command::Uninstall { restart_audio }
+            let mut endpoint = None;
+            let mut restart_audio = false;
+            while let Some(a) = it.next() {
+                match a {
+                    "--endpoint" if endpoint.is_none() => {
+                        endpoint =
+                            Some(option_value(it.next(), 256).ok_or(UNINSTALL_USAGE.to_string())?)
+                    }
+                    RESTART_AUDIO if !restart_audio => restart_audio = true,
+                    _ => return Err(UNINSTALL_USAGE.into()),
+                }
+            }
+            Command::Uninstall {
+                endpoint,
+                restart_audio,
+            }
         }
         Some("--restore-last-good") => Command::RestoreLastGood,
         Some("--repair") => Command::Repair,
@@ -95,12 +110,15 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
 
 const HELP: &str = "MicStudio
   --install [--endpoint ID] [--user-sid SID] [--restart-audio]
-                              install the APO on one mic (bypass mode); without
-                              --endpoint: the Windows default mic
+                              install the APO. First install: on --endpoint, or
+                              the Windows default mic, with effects off. Later:
+                              --endpoint adds that mic and keeps your settings;
+                              without it every mic already set up is updated
   --user-sid SID              account allowed to change settings without admin
                               (default: the account running the installer)
-  --uninstall [--restart-audio]
-                              remove the APO and restore the registry from the pre-install backup
+  --uninstall [--endpoint ID] [--restart-audio]
+                              remove the APO from all mics, with its settings;
+                              with --endpoint: only from that mic
   --restart-audio             afterwards, restart the Windows audio service so
                               changes apply right away (audio in every app
                               drops for a few seconds)
@@ -133,7 +151,14 @@ fn run(cmd: Command) -> ExitCode {
             user_sid,
             restart_audio,
         } => cli::install(endpoint.as_deref(), user_sid.as_deref(), restart_audio),
-        Command::Uninstall { restart_audio } => cli::uninstall(restart_audio),
+        Command::Uninstall {
+            endpoint: Some(id),
+            restart_audio,
+        } => cli::uninstall_endpoint(&id, restart_audio),
+        Command::Uninstall {
+            endpoint: None,
+            restart_audio,
+        } => cli::uninstall(restart_audio),
         Command::RestoreLastGood => cli::restore_last_good(),
         Command::Repair => cli::repair(),
         Command::Status => cli::status(),
@@ -144,7 +169,11 @@ fn run(cmd: Command) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("failed: {e}");
-            ExitCode::FAILURE
+            if e.is::<cli::AudioNotRestarted>() {
+                ExitCode::from(micstudio_app::install::EXIT_AUDIO_NOT_RESTARTED)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -187,6 +216,7 @@ mod tests {
         assert_eq!(
             parse_args(&a(&["--uninstall"])),
             Ok(Command::Uninstall {
+                endpoint: None,
                 restart_audio: false
             })
         );
@@ -234,16 +264,28 @@ mod tests {
         assert_eq!(
             parse_args(&a(&["--uninstall", "--restart-audio"])),
             Ok(Command::Uninstall {
+                endpoint: None,
                 restart_audio: true
             })
         );
+        assert_eq!(
+            parse_args(&a(&["--uninstall", "--endpoint", "{x}"])),
+            Ok(Command::Uninstall {
+                endpoint: Some("{x}".into()),
+                restart_audio: false
+            })
+        );
+        // Nilai yang hilang tidak boleh menjadi pelepasan penuh.
+        assert!(parse_args(&a(&["--uninstall", "--endpoint"])).is_err());
+        assert!(parse_args(&a(&["--uninstall", "--endpoint", "--restart-audio"])).is_err());
         // Opsi ganda, nilai yang hilang, dan opsi di perintah lain ditolak.
         for bad in [
             &["--install", "--restart-audio", "--restart-audio"][..],
             &["--install", "--endpoint", "{x}", "--endpoint", "{y}"],
             &["--install", "--endpoint", "--restart-audio"],
             &["--uninstall", "--restart-audio", "--restart-audio"],
-            &["--uninstall", "--endpoint", "{x}"],
+            &["--uninstall", "--endpoint", "{x}", "--endpoint", "{y}"],
+            &["--repair", "--endpoint", "{x}"],
             &["--install", "--user-sid"],
             &["--install", "--user-sid", "--restart-audio"],
             &[

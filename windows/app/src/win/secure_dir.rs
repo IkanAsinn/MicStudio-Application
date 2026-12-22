@@ -585,6 +585,19 @@ pub fn open_user_dir(p: &Paths, sid: &str) -> io::Result<UserDir> {
     })
 }
 
+/// Folder pengguna sudah ada (tanpa mengikuti tautan).
+pub fn user_dir_exists(p: &Paths) -> bool {
+    std::fs::symlink_metadata(p.data_dir.join(micstudio_apo::ffi::USER_DIR))
+        .is_ok_and(|m| m.is_dir())
+}
+
+/// Periksa folder pengguna yang sudah ada tanpa mengubah izinnya: akun yang
+/// boleh mengubah setelan tetap. BELUM DIUJI DI WINDOWS.
+pub fn check_user_dir(p: &Paths) -> io::Result<()> {
+    let path = p.data_dir.join(micstudio_apo::ffi::USER_DIR);
+    verify(&open_nofollow(&path, 0, false)?, &path, true)
+}
+
 impl UserDir {
     /// Pasang hak pengguna pada folder yang baru dibuat. Merambat ke isinya
     /// aman di sini: hanya admin yang bisa menulis ke folder itu sejak dibuat,

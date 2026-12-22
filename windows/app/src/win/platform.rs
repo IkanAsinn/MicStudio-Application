@@ -39,6 +39,10 @@ use super::{com_init, reg};
 use crate::install::{Endpoint, Platform, READ_FX_VALUES, WRITABLE_FX_VALUES};
 
 const MMDEVICES_AUDIO: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio";
+/// `PKEY_AudioEndpoint_Disable_SysFx` (mmdeviceapi.h) di FxProperties: DWORD 1
+/// berarti efek sistem ("Audio enhancements") dimatikan untuk endpoint ini.
+/// https://learn.microsoft.com/windows/win32/coreaudio/pkey-audioendpoint-disable-sysfx
+const DISABLE_SYSFX: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
 const APO_REGISTRY: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
 
 /// IID `IAudioProcessingObject`; sama dengan `APOInterface0` milik Equalizer
@@ -177,14 +181,9 @@ impl Platform for WinPlatform {
             for i in 0..n {
                 let dev = col.Item(i).map_err(com_err)?;
                 let id = pwstr_to_string(dev.GetId().map_err(com_err)?);
-                let store = dev.OpenPropertyStore(STGM_READ).map_err(com_err)?;
-                let pv = store.GetValue(&PKEY_Device_FriendlyName).map_err(com_err)?;
-                let name = PropVariantToStringAlloc(&pv)
-                    .map(pwstr_to_string)
-                    .unwrap_or_default();
                 out.push(Endpoint {
                     id,
-                    friendly_name: name,
+                    friendly_name: friendly_name(&dev)?,
                 });
             }
         }
@@ -235,6 +234,24 @@ impl Platform for WinPlatform {
                 Err(e) => Err(com_err(e)),
             }
         }
+    }
+
+    /// Belum diuji di Windows. Property store endpoint tetap terbaca saat
+    /// perangkat dicabut.
+    fn endpoint_name(&self, endpoint_id: &str) -> io::Result<Option<String>> {
+        let name = friendly_name(&device(&self.enumerator, endpoint_id)?)?;
+        Ok((!name.is_empty()).then_some(name))
+    }
+
+    /// Belum diuji di Windows: apakah pilihan Off di Settings Windows 11
+    /// menulis nilai ini belum dibuktikan. Nilai tidak ada atau berbentuk
+    /// lain dianggap "tidak dimatikan".
+    fn enhancements_off(&self, endpoint_id: &str) -> io::Result<bool> {
+        let Some(key) = reg::open(HKEY_LOCAL_MACHINE, &fx_path(endpoint_id)?, KEY_READ)? else {
+            return Ok(false);
+        };
+        Ok(reg::get_raw(&key, DISABLE_SYSFX)?
+            .is_some_and(|(ty, b)| ty == REG_DWORD && b == 1u32.to_le_bytes()))
     }
 
     fn all_endpoint_ids(&self) -> io::Result<Vec<String>> {
@@ -417,6 +434,18 @@ impl Platform for WinPlatform {
             }
         }
         Ok(removed)
+    }
+}
+
+/// Nama tampilan perangkat (kosong bila tidak berupa teks).
+fn friendly_name(dev: &windows::Win32::Media::Audio::IMMDevice) -> io::Result<String> {
+    // SAFETY: pemanggilan COM standar; objek dilepas oleh Drop.
+    unsafe {
+        let store = dev.OpenPropertyStore(STGM_READ).map_err(com_err)?;
+        let pv = store.GetValue(&PKEY_Device_FriendlyName).map_err(com_err)?;
+        Ok(PropVariantToStringAlloc(&pv)
+            .map(pwstr_to_string)
+            .unwrap_or_default())
     }
 }
 

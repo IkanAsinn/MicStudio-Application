@@ -51,4 +51,4 @@ Mono, 48 kHz, frame 10 ms (480 sampel):
 
 ## Pemasangan
 
-Pelepas ditulis dan diuji lebih dulu. Pemasang: pilih tepat satu endpoint, tolak bila ada APO lain, buat snapshot `pre-install`, tulis `active.json` dengan efek mati (bypass), daftarkan COM dengan CLSID sesuai profil build (debug/rilis berbeda), tulis FxProperties, verifikasi, dan rollback otomatis bila satu langkah gagal.
+Pelepas ditulis dan diuji lebih dulu. Pemasang: pilih mic (pertama: satu; mic berikutnya ditambah satu per satu, D62), tolak bila ada APO lain, buat snapshot `pre-install`, tulis `active.json` dengan efek mati (bypass), daftarkan COM dengan CLSID sesuai profil build (debug/rilis berbeda), tulis FxProperties, verifikasi, dan rollback otomatis bila satu langkah gagal.

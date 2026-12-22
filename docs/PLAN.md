@@ -129,7 +129,7 @@ Tujuan pengujian: risiko kecil di laptop. Cloud dan CI menutup bug kode dan inpu
 2. Pasang dalam **mode bypass**: APO termuat, suara lewat tanpa diubah.
 3. Pakai normal beberapa hari, pantau Event Viewer untuk crash `audiodg.exe`.
 4. Aktifkan blok satu per satu: EQ, lalu gate, lalu noise suppression.
-5. Pasang hanya ke satu endpoint mic (pilihan pengguna, atau mic default Windows; D48).
+5. Pasang hanya ke mic yang dipilih pengguna: mic default Windows atau pilihan pengguna saat pertama (D48), lalu mic lain satu per satu (D62).
 
 **Batas cloud:** Lingkungan Claude Code cloud adalah Linux. Lapisan 0 dan tuning suara (kirim sampel rekaman, terima WAV hasil proses) bisa di sana; Lapisan 1 butuh runner Windows; Lapisan 2 dan 3 butuh Windows asli. Benchmark CPU di cloud hanya relatif, angka final diukur di laptop.
 
@@ -201,7 +201,7 @@ Penyebab dicari di Event Viewer (Application, faulting application `audiodg.exe`
 - DLL APO dimuat proses sistem berhak tinggi: preset di `ProgramData` dengan hak tulis terbatas, parser sederhana, semua nilai dibatasi rentangnya, tanpa memuat plugin VST ke dalam APO.
 - Jangan aktifkan test-signing atau menurunkan Secure Boot di PC harian. Jika pemuatan APO membutuhkannya, jalur itu ditolak.
 - Audio tidak pernah ditulis ke disk atau dikirim ke jaringan; tanpa telemetri. File yang rentan rusak dicadangkan otomatis (lihat Cadangan otomatis).
-- Tulis dan uji uninstaller sebelum installer. CLSID berbeda untuk build debug dan rilis. Pasang hanya ke satu endpoint.
+- Tulis dan uji uninstaller sebelum installer. CLSID berbeda untuk build debug dan rilis. Pasang hanya ke mic yang dipilih pengguna (D62).
 
 **Hasil bagus**
 

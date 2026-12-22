@@ -9,9 +9,10 @@ use micstudio_apo::ffi::{active_path, guard_path, GUARD_DIR};
 use micstudio_apo::init_guard::{FileMarker, InitGuard};
 
 use crate::install::{
-    has_value, our_slot_clsid, our_slots, InstallState, Paths, Platform, EFX_PROCESSING_MODES,
-    INSTALL_STATE_FILE,
+    foreign_slots, has_value, our_slot_clsid, our_slots, preflight, recorded_ids, Endpoint,
+    InstallError, InstallState, Paths, Platform, EFX_PROCESSING_MODES, INSTALL_STATE_FILE,
 };
+use micstudio_apo::install_state::MAX_INSTALL_STATE_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Issue {
@@ -19,14 +20,18 @@ pub enum Issue {
     NotInstalled,
     /// Catatan pemasangan rusak.
     InstallStateCorrupt,
-    /// Endpoint yang dipasangi tidak aktif (headset dicabut?).
+    /// Tidak satu pun mic yang dipasangi tersambung (headset dicabut?). Satu
+    /// entri per mic. Mic yang dicabut saat mic lain tersambung bukan masalah.
     EndpointAbsent(String),
     /// Nilai EFX atau mode EFX hilang/berubah, mis. setelah update driver,
     /// atau dihapus pengguna biasa (FxProperties bisa ditulis tanpa admin).
     RegistrationMissing(String),
     /// CLSID MicStudio ada di endpoint lain (capture atau render). APO
-    /// menolak dimuat di sana; bersihkan dengan `--uninstall` lalu `--install`.
+    /// menolak dimuat di sana; bersihkan dengan `--uninstall --endpoint`.
     RegisteredOnOtherEndpoint(String),
+    /// "Audio enhancements" mic ini Off di pengaturan Windows: efek MicStudio
+    /// terdaftar tetapi tidak dimuat.
+    EnhancementsOff(String),
     ComServerMissing,
     /// Penanda inisialisasi mematikan APO setelah kegagalan berulang.
     ApoDisabledByGuard,
@@ -36,6 +41,8 @@ pub enum Issue {
     /// Format mic (rate, kanal) tidak bisa diproses APO: audio lewat tanpa
     /// efek (D49).
     FormatUnsupported {
+        id: String,
+        name: String,
         rate: u32,
         channels: u32,
     },
@@ -43,65 +50,128 @@ pub enum Issue {
     ActiveConfigInvalid(String),
 }
 
-/// Nama mic tempat APO terpasang, untuk ditampilkan UI: endpoint di
-/// `install.json` dicocokkan dengan endpoint capture yang aktif. `None` bila
-/// belum terpasang, catatan rusak, atau endpoint itu tidak aktif.
-pub fn installed_device_name<P: Platform>(
-    platform: &P,
-    paths: &Paths,
-) -> io::Result<Option<String>> {
-    let Some(id) = installed_endpoint_id(paths)? else {
-        return Ok(None);
-    };
-    Ok(platform
-        .capture_endpoints()?
-        .into_iter()
-        .find(|e| e.id == id)
-        .map(|e| e.friendly_name))
-}
-
-/// ID endpoint mic yang dipasangi menurut `install.json`, atau `None` bila
-/// belum terpasang atau berkasnya rusak. Hanya baca.
-pub fn installed_endpoint_id(paths: &Paths) -> io::Result<Option<String>> {
-    match preset::fsio::read_limited(&paths.data_dir.join(INSTALL_STATE_FILE), 4096) {
-        Ok(b) => Ok(InstallState::parse(&b).map(|s| s.endpoint_id)),
+/// `install.json`: `Ok(None)` belum terpasang, `Ok(Some(None))` rusak.
+fn read_state(paths: &Paths) -> io::Result<Option<Option<InstallState>>> {
+    match preset::fsio::read_limited(
+        &paths.data_dir.join(INSTALL_STATE_FILE),
+        MAX_INSTALL_STATE_BYTES,
+    ) {
+        Ok(b) => Ok(Some(InstallState::parse(&b))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
 
+/// Bisa tidaknya MicStudio ditambahkan ke mic default Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddMic {
+    Possible,
+    /// Mic sudah memakai efek lain (mis. dari pabrikan laptop).
+    ForeignEffect,
+    /// Alasan lain dari [`preflight`].
+    Refused(String),
+}
+
+/// Mic yang dipasangi dibanding mic yang sedang dipakai Windows (D62).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Mics {
+    pub installed: bool,
+    /// Mic yang dipasangi dan sedang tersambung; mic default Windows
+    /// diutamakan. Inilah yang ditampilkan, diukur, dan diatur gain-nya.
+    pub current: Option<Endpoint>,
+    /// Nama mic yang dipasangi tetapi tidak tersambung (bila terbaca).
+    pub unplugged: Vec<String>,
+    /// Mic default Windows, bila MicStudio tidak terpasang di sana.
+    pub uncovered_default: Option<(Endpoint, AddMic)>,
+}
+
+/// Hanya membaca; `clsid` = CLSID profil build ini.
+pub fn mics<P: Platform>(platform: &P, paths: &Paths, clsid: &str) -> io::Result<Mics> {
+    let Some(state) = read_state(paths)?.flatten() else {
+        return Ok(Mics::default());
+    };
+    let active = platform.capture_endpoints()?;
+    let default = platform
+        .default_capture_endpoint()?
+        .and_then(|id| active.iter().find(|e| e.id == id));
+    let current = default
+        .filter(|e| state.endpoint(&e.id).is_some())
+        .or_else(|| active.iter().find(|e| state.endpoint(&e.id).is_some()))
+        .cloned();
+    let unplugged = state
+        .endpoints
+        .iter()
+        .filter(|e| !active.iter().any(|a| a.id.eq_ignore_ascii_case(&e.id)))
+        .filter_map(|e| platform.endpoint_name(&e.id).ok().flatten())
+        .collect();
+    let uncovered_default = match default {
+        Some(e) if state.endpoint(&e.id).is_none() => {
+            let fx = platform.read_fx(&e.id)?;
+            let add = if !foreign_slots(&fx).is_empty() {
+                AddMic::ForeignEffect
+            } else {
+                match preflight(platform, Some(&e.id), &recorded_ids(Some(&state)), clsid) {
+                    Ok(_) => AddMic::Possible,
+                    Err(InstallError::Io(e)) => return Err(e),
+                    Err(e) => AddMic::Refused(e.to_string()),
+                }
+            };
+            Some((e.clone(), add))
+        }
+        _ => None,
+    };
+    Ok(Mics {
+        installed: true,
+        current,
+        unplugged,
+        uncovered_default,
+    })
+}
+
 pub fn check<P: Platform>(platform: &P, paths: &Paths) -> io::Result<Vec<Issue>> {
     let mut issues = Vec::new();
-    let state = match preset::fsio::read_limited(&paths.data_dir.join(INSTALL_STATE_FILE), 4096) {
-        Ok(b) => match InstallState::parse(&b) {
-            Some(s) => s,
-            None => return Ok(vec![Issue::InstallStateCorrupt]),
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![Issue::NotInstalled]),
-        Err(e) => return Err(e),
+    let state = match read_state(paths)? {
+        Some(Some(s)) => s,
+        Some(None) => return Ok(vec![Issue::InstallStateCorrupt]),
+        None => return Ok(vec![Issue::NotInstalled]),
     };
-    if platform
-        .capture_endpoints()?
+    let active = platform.capture_endpoints()?;
+    let (connected, absent): (Vec<_>, Vec<_>) = state
+        .endpoints
         .iter()
-        .any(|e| e.id == state.endpoint_id)
-    {
-        let fx = platform.read_fx(&state.endpoint_id)?;
+        .map(|e| &e.id)
+        .partition(|id| active.iter().any(|a| a.id.eq_ignore_ascii_case(id)));
+    if connected.is_empty() {
+        issues.extend(absent.into_iter().cloned().map(Issue::EndpointAbsent));
+    }
+    for id in connected {
+        let fx = platform.read_fx(id)?;
         let ok = our_slot_clsid(&fx) == Some(state.clsid.as_str())
             && has_value(&fx, EFX_PROCESSING_MODES)
             && our_slots(&fx).len() == 1;
         if !ok {
-            issues.push(Issue::RegistrationMissing(state.endpoint_id.clone()));
+            issues.push(Issue::RegistrationMissing(id.clone()));
         }
-        if let Some((rate, channels)) = platform.capture_format(&state.endpoint_id)? {
+        if platform.enhancements_off(id)? {
+            issues.push(Issue::EnhancementsOff(id.clone()));
+        }
+        if let Some((rate, channels)) = platform.capture_format(id)? {
             if micstudio_apo::ffi::msapo_format_supported(rate, channels) != 1 {
-                issues.push(Issue::FormatUnsupported { rate, channels });
+                let name = active
+                    .iter()
+                    .find(|a| a.id.eq_ignore_ascii_case(id))
+                    .map_or_else(String::new, |a| a.friendly_name.clone());
+                issues.push(Issue::FormatUnsupported {
+                    id: id.clone(),
+                    name,
+                    rate,
+                    channels,
+                });
             }
         }
-    } else {
-        issues.push(Issue::EndpointAbsent(state.endpoint_id.clone()));
     }
     for id in platform.all_endpoint_ids()? {
-        if id != state.endpoint_id && !our_slots(&platform.read_fx(&id)?).is_empty() {
+        if state.endpoint(&id).is_none() && !our_slots(&platform.read_fx(&id)?).is_empty() {
             issues.push(Issue::RegisteredOnOtherEndpoint(id));
         }
     }
@@ -147,8 +217,8 @@ mod tests {
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         let mut p = FakePlatform::new(&[("ep1", "HyperX Cloud III")]);
         assert_eq!(check(&p, &paths).unwrap(), vec![Issue::NotInstalled]);
-        assert_eq!(installed_device_name(&p, &paths).unwrap(), None);
-        assert_eq!(installed_endpoint_id(&paths).unwrap(), None);
+        let clsid = micstudio_apo::clsid::CLSID_RELEASE;
+        assert_eq!(mics(&p, &paths, clsid).unwrap(), Mics::default());
 
         let store = BackupStore::new(DirStorage::open(&paths.backup_dir).unwrap(), "0.1.0");
         let mut state = FolderState::new(&paths.data_dir).unwrap();
@@ -165,14 +235,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(check(&p, &paths).unwrap(), Vec::<Issue>::new());
+        let m = mics(&p, &paths, clsid).unwrap();
+        assert_eq!(m.current.unwrap().friendly_name, "HyperX Cloud III");
+        assert_eq!(m.uncovered_default, None);
+
+        // Audio enhancements Off di pengaturan Windows.
+        p.enhancements_off.push("ep1".into());
         assert_eq!(
-            installed_device_name(&p, &paths).unwrap().as_deref(),
-            Some("HyperX Cloud III")
+            check(&p, &paths).unwrap(),
+            vec![Issue::EnhancementsOff("ep1".into())]
         );
-        assert_eq!(
-            installed_endpoint_id(&paths).unwrap().as_deref(),
-            Some("ep1")
-        );
+        p.enhancements_off.clear();
 
         // Stereo 44,1 kHz diproses (D49); rate di luar daftar tidak.
         p.formats.insert("ep1".into(), (44_100, 2));
@@ -181,6 +254,8 @@ mod tests {
         assert_eq!(
             check(&p, &paths).unwrap(),
             vec![Issue::FormatUnsupported {
+                id: "ep1".into(),
+                name: "HyperX Cloud III".into(),
                 rate: 47_000,
                 channels: 2
             }]
@@ -215,7 +290,79 @@ mod tests {
         assert!(check(&p, &paths)
             .unwrap()
             .contains(&Issue::EndpointAbsent("ep1".into())));
-        assert_eq!(installed_device_name(&p, &paths).unwrap(), None);
+        assert_eq!(mics(&p, &paths, clsid).unwrap().current, None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Laporan pengguna 2026-12-22: MicStudio terpasang di HyperX, lalu
+    /// headset diganti EarPods.
+    #[test]
+    fn swapping_headsets_is_explained_then_covered() {
+        let root = std::env::temp_dir().join(format!("micstudio-mics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths {
+            data_dir: root.join("d"),
+            backup_dir: root.join("d/b"),
+            dll: root.join("x.dll"),
+        };
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let clsid = micstudio_apo::clsid::CLSID_RELEASE;
+        let store = BackupStore::new(DirStorage::open(&paths.backup_dir).unwrap(), "0.1.0");
+        let add = |p: &mut FakePlatform, ep: Option<&str>| {
+            let mut state = FolderState::new(&paths.data_dir).unwrap();
+            install(
+                &mut Context {
+                    platform: p,
+                    backups: &store,
+                    state: &mut state,
+                    paths: &paths,
+                    clsid,
+                    now_unix: 1,
+                },
+                ep,
+            )
+            .unwrap();
+        };
+        let mut p = FakePlatform::new(&[("hx", "HyperX"), ("ear", "EarPods"), ("rt", "Realtek")]);
+        add(&mut p, None);
+
+        // HyperX dicabut, Windows pindah ke EarPods.
+        let hx = p.endpoints.remove(0);
+        p.others.push("hx".into());
+        p.default = Some("ear".into());
+        assert_eq!(
+            check(&p, &paths).unwrap(),
+            vec![Issue::EndpointAbsent("hx".into())]
+        );
+        let m = mics(&p, &paths, clsid).unwrap();
+        assert_eq!(m.current, None);
+        let (e, a) = m.uncovered_default.unwrap();
+        assert_eq!((e.id.as_str(), a), ("ear", AddMic::Possible));
+
+        // Mic laptop dengan efek pabrikan tidak ditawarkan.
+        p.default = Some("rt".into());
+        p.reg.insert(
+            format!("ep:rt:{}", crate::install::FX_COMPOSITE_MODE_EFFECT_CLSID),
+            "{vendor}".into(),
+        );
+        let m = mics(&p, &paths, clsid).unwrap();
+        assert_eq!(m.uncovered_default.unwrap().1, AddMic::ForeignEffect);
+
+        // EarPods ditambahkan: semua hijau walau HyperX masih dicabut.
+        p.default = Some("ear".into());
+        add(&mut p, Some("ear"));
+        assert_eq!(check(&p, &paths).unwrap(), Vec::<Issue>::new());
+        let m = mics(&p, &paths, clsid).unwrap();
+        assert_eq!(m.current.unwrap().id, "ear");
+        assert_eq!(m.uncovered_default, None);
+
+        // Keduanya tersambung: mic default Windows yang dipakai.
+        p.others.clear();
+        p.endpoints.insert(0, hx);
+        assert_eq!(mics(&p, &paths, clsid).unwrap().current.unwrap().id, "ear");
+        p.default = Some("hx".into());
+        assert_eq!(mics(&p, &paths, clsid).unwrap().current.unwrap().id, "hx");
+        assert_eq!(check(&p, &paths).unwrap(), Vec::<Issue>::new());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

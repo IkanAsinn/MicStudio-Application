@@ -205,7 +205,12 @@ begin
   begin
     Code := RunMicStudio(ExpandConstant('{app}\MicStudio.exe'), '--install --restart-audio',
                          ExpandConstant('{tmp}\micstudio-install.log'), Tail);
-    if Code <> 0 then
+    // 3 = terpasang, tetapi layanan audio gagal direstart
+    // (EXIT_AUDIO_NOT_RESTARTED di windows/app/src/install.rs).
+    if Code = 3 then
+      SuppressibleMsgBox('MicStudio was installed, but Windows audio could not be restarted. ' +
+        'Restart Windows to finish.', mbInformation, MB_OK, IDOK)
+    else if Code <> 0 then
       SuppressibleMsgBox('MicStudio was copied, but could not be added to your microphone ' +
         '(exit code ' + IntToStr(Code) + '):' + #13#10#13#10 + Tail + #13#10 +
         'Plug in your mic and run Setup again (for a first install, make it the Windows ' +

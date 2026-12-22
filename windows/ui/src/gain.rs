@@ -5,13 +5,13 @@
 //! Thread UI Slint/winit memakai COM STA; panggilan IAudioEndpointVolume
 //! dijalankan di thread MTA terpisah agar tidak bentrok dan tidak menahan
 //! jendela. Geseran slider yang menumpuk digabung: hanya nilai terakhir yang
-//! diterapkan. Endpoint dibaca ulang dari `install.json` tiap kali, jadi
-//! pemasangan ulang di mic lain langsung diikuti.
+//! diterapkan. Mic yang dipakai (`health::mics`) dibaca ulang tiap kali, jadi
+//! pergantian headset langsung diikuti.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
-use micstudio_app::install::Platform;
+use micstudio_app::health::{self, Mics};
 use micstudio_app::win::platform::WinPlatform;
 use micstudio_app::win::volume;
 
@@ -87,16 +87,14 @@ fn apply(p: &WinPlatform, target: Option<f32>) -> MicGain {
     let Some(paths) = micstudio_app::paths::system_paths() else {
         return MicGain::Failed;
     };
-    let id = match micstudio_app::health::installed_endpoint_id(&paths) {
-        Ok(Some(id)) => id,
-        Ok(None) => return MicGain::NotInstalled,
+    let id = match health::mics(p, &paths, micstudio_apo::clsid::current()) {
+        Ok(Mics {
+            current: Some(e), ..
+        }) => e.id,
+        Ok(m) if m.installed => return MicGain::Disconnected,
+        Ok(_) => return MicGain::NotInstalled,
         Err(_) => return MicGain::Failed,
     };
-    match p.capture_endpoints() {
-        Ok(eps) if eps.iter().any(|e| e.id == id) => {}
-        Ok(_) => return MicGain::Disconnected,
-        Err(_) => return MicGain::Failed,
-    }
     if let Some(v) = target {
         if volume::set_mic_gain(p.enumerator(), &id, v).is_err() {
             return MicGain::Failed;

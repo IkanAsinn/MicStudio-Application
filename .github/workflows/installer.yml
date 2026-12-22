@@ -1,0 +1,104 @@
+# Paket pemasang MicStudio (D63).
+# - PR ke main dan jalan manual: MicStudioSetup-<versi>.exe sebagai artifact
+#   untuk dicoba; tidak ada rilis.
+# - Tag v<versi>: paket yang sama diterbitkan sebagai pre-release di GitHub,
+#   dengan catatan dari docs/releases/v<versi>.md.
+# Paket TIDAK ditandatangani: sertifikat hanya ada di PC pemilik repo (D53).
+# Workflow ini hanya membangun; ia tidak menguji APO di Windows sungguhan.
+name: installer
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag cocok dengan versi dan catatan rilis ada
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([0-9.]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$v") { throw "tag $env:GITHUB_REF_NAME tidak cocok dengan versi $v di Cargo.toml" }
+          if (-not (Test-Path "docs/releases/v$v.md")) { throw "docs/releases/v$v.md tidak ada" }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache model profil Quality
+        id: model
+        uses: actions/cache@v4
+        with:
+          path: target/dfn/dfn3_ll.msdfn
+          key: dfn3-ll-${{ hashFiles('tools/dfn-export/src/main.rs', 'windows/apo/src/model.rs') }}
+      # Arsip resmi DeepFilterNet; dfn-export memeriksa SHA-256 tiap ONNX dan
+      # build-installer.ps1 memeriksa SHA-256 hasilnya.
+      - name: Buat model profil Quality
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = Join-Path $env:RUNNER_TEMP 'dfn'
+          New-Item -ItemType Directory -Force $dir, target/dfn | Out-Null
+          Set-Location $dir
+          Invoke-WebRequest 'https://github.com/Rikorose/DeepFilterNet/raw/v0.5.6/models/DeepFilterNet3_ll_onnx.tar.gz' -OutFile model.tar.gz
+          tar -xzf model.tar.gz
+          $onnx = (Get-ChildItem $dir -Recurse -Filter enc.onnx | Select-Object -First 1).DirectoryName
+          if (-not $onnx) { throw 'enc.onnx tidak ada di arsip' }
+          Set-Location $env:GITHUB_WORKSPACE
+          cargo run --release --manifest-path tools/dfn-export/Cargo.toml --target-dir "$env:RUNNER_TEMP/dfn-export" -- $onnx target/dfn/dfn3_ll.msdfn
+      - name: Inno Setup 6
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup gagal dipasang' }
+          }
+      - name: Bangun paket
+        run: ./scripts/build-installer.ps1
+      - name: Hash SHA-256
+        run: |
+          $exe = Get-Item target/installer/MicStudioSetup-*.exe
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content target/installer/SHA256SUMS.txt "$hash  $($exe.Name)"
+          Copy-Item THIRD-PARTY-NOTICES.txt target/installer/
+          "``$hash  $($exe.Name)``" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MicStudioSetup
+          path: |
+            target/installer/MicStudioSetup-*.exe
+            target/installer/SHA256SUMS.txt
+            target/installer/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MicStudioSetup
+          path: dist
+      - name: Terbitkan pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          { cat "docs/releases/$GITHUB_REF_NAME.md"; printf '\nSHA-256:\n```\n%s\n```\n' "$(cat dist/SHA256SUMS.txt)"; } > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --prerelease \
+            --title "MicStudio ${GITHUB_REF_NAME#v}" --notes-file notes.md

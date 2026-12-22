@@ -6,7 +6,8 @@
 //! layar menyebut perintahnya.
 
 use backup::{ItemKind, SnapshotInfo, SnapshotKind};
-use micstudio_app::health::Issue;
+use micstudio_app::health::{AddMic, Issue, Mics};
+use micstudio_app::install::AddOutcome;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -48,32 +49,145 @@ fn row(title: impl Into<String>, note: impl Into<String>, tone: Tone) -> Row {
 const FIX_INSTALL: &str =
     "Fix as admin: MicStudio --install --user-sid <SID of this account> --restart-audio.";
 
-/// Kartu perangkat di panel kiri: (nama, keterangan). `name` = nama mic
-/// tempat APO terpasang (`health::installed_device_name`); tidak ada nama
-/// perangkat yang ditanam, karena pemasang bisa diarahkan ke mic mana pun
-/// lewat `--endpoint`.
-pub fn device_card(issues: &[Issue], name: Option<&str>) -> (String, String) {
-    let (t, d) = if issues.contains(&Issue::NotInstalled) {
-        ("No mic set up", "MicStudio is not installed")
-    } else if issues.contains(&Issue::InstallStateCorrupt) {
-        ("Unknown mic", "Install record is damaged")
-    } else if issues.iter().any(|i| matches!(i, Issue::EndpointAbsent(_))) {
-        ("Mic not connected", "Plug in the headset")
-    } else {
-        (name.unwrap_or("Microphone"), "Connected")
+/// Kartu perangkat di panel kiri. Tidak ada nama perangkat yang ditanam:
+/// semuanya dari endpoint Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MicCard {
+    pub name: String,
+    pub note: String,
+    /// Efek benar-benar sampai ke mic yang tersambung. `false` membuat status
+    /// "Effects on" dan bilah bawah tidak hijau.
+    pub ready: bool,
+    /// Mic yang bisa ditambahkan dengan satu klik: (id endpoint, penjelasan).
+    pub add: Option<(String, String)>,
+}
+
+/// Efek tidak bisa berjalan di mic `id` karena masalah ini.
+fn blocks(i: &Issue, id: &str) -> bool {
+    match i {
+        Issue::RegistrationMissing(x)
+        | Issue::EnhancementsOff(x)
+        | Issue::FormatUnsupported { id: x, .. } => x.eq_ignore_ascii_case(id),
+        Issue::ComServerMissing | Issue::GuardDirMissing | Issue::ApoDisabledByGuard => true,
+        _ => false,
+    }
+}
+
+pub fn mic_card(issues: &[Issue], mics: &Mics) -> MicCard {
+    let card = |name: &str, note: String, ready| MicCard {
+        name: name.into(),
+        note,
+        ready,
+        add: None,
     };
-    (t.into(), d.into())
+    if issues.contains(&Issue::NotInstalled) {
+        return card("No mic set up", "MicStudio is not installed".into(), false);
+    }
+    if issues.contains(&Issue::InstallStateCorrupt) {
+        return card("Unknown mic", "Install record is damaged".into(), false);
+    }
+    let other = mics.uncovered_default.as_ref();
+    let mut c = match (&mics.current, other) {
+        (Some(e), _) => {
+            let blocked = issues.iter().any(|i| blocks(i, &e.id));
+            let note = if issues.contains(&Issue::EnhancementsOff(e.id.clone())) {
+                "Connected, but Windows has Audio enhancements off for this mic.".into()
+            } else if blocked {
+                "Connected, but effects cannot run. See Status and Repair.".into()
+            } else if let Some((d, _)) = other {
+                format!(
+                    "Connected. Windows is using {} by default, without effects.",
+                    d.friendly_name
+                )
+            } else {
+                "Connected".into()
+            };
+            card(&e.friendly_name, note, !blocked)
+        }
+        (None, d) => {
+            let mut parts = Vec::new();
+            if !mics.unplugged.is_empty() {
+                parts.push(format!("MicStudio is on {}.", mics.unplugged.join(", ")));
+            }
+            parts.push(match d {
+                Some((d, _)) => {
+                    format!("Windows is using {}, without effects.", d.friendly_name)
+                }
+                None => "Plug in the headset.".into(),
+            });
+            card("Mic not connected", parts.join(" "), false)
+        }
+    };
+    c.add = match other {
+        Some((d, AddMic::Possible)) => Some((
+            d.id.clone(),
+            format!(
+                "Add MicStudio to {}. Asks for admin, and audio in all apps drops for a few seconds.",
+                d.friendly_name
+            ),
+        )),
+        _ => None,
+    };
+    c
 }
 
 /// Kartu perangkat bila pemeriksaan gagal dijalankan. (Sebelum selesai,
 /// jendela menampilkan nilai bawaan di `app.slint`: "Checking...".)
-pub fn device_card_unknown() -> (String, String) {
-    ("Microphone".into(), "Status unknown".into())
+pub fn mic_card_unknown() -> MicCard {
+    MicCard {
+        name: "Microphone".into(),
+        note: "Status unknown".into(),
+        ready: false,
+        add: None,
+    }
+}
+
+/// Galat WASAPI saat membuka mic (Listen to mic, meter) dalam kalimat biasa.
+/// `e` = teks galat Windows, yang memuat HRESULT.
+pub fn audio_error(e: &str) -> String {
+    let known = [
+        // AUDCLNT_E_DEVICE_INVALIDATED
+        (
+            "88890004",
+            "The mic was disconnected or changed. Try again.",
+        ),
+        // AUDCLNT_E_DEVICE_IN_USE
+        ("8889000A", "Another app is using the device exclusively."),
+        // E_ACCESSDENIED
+        (
+            "80070005",
+            "Windows is blocking mic access. Check Settings, Privacy and security, Microphone.",
+        ),
+        // ERROR_NOT_FOUND
+        ("80070490", "No speakers or headphones were found."),
+    ];
+    let upper = e.to_uppercase();
+    known
+        .iter()
+        .find(|(code, _)| upper.contains(code))
+        .map_or_else(
+            || format!("The mic could not be opened ({e})."),
+            |(_, t)| (*t).into(),
+        )
+}
+
+/// Pesan setelah "Add this mic"; kosong bila tidak ada yang perlu dikatakan.
+pub fn add_mic_message(r: &Result<AddOutcome, String>) -> String {
+    match r {
+        Ok(AddOutcome::Added) => String::new(),
+        Ok(AddOutcome::AudioNotRestarted) => {
+            "The mic was added, but Windows audio could not be restarted. Restart Windows to get effects.".into()
+        }
+        Ok(AddOutcome::StillRunning) => {
+            "Setup is still running. Wait a moment, then use Check again in Status and Repair.".into()
+        }
+        Err(e) => format!("The mic was not added: {e}."),
+    }
 }
 
 /// Baris pemeriksaan dari hasil health check. Setiap pemeriksaan selalu
 /// tampil (hijau bila lolos), agar jelas apa saja yang diperiksa.
-pub fn status_rows(issues: &[Issue], name: Option<&str>) -> Vec<Row> {
+pub fn status_rows(issues: &[Issue], mics: &Mics) -> Vec<Row> {
     if issues.contains(&Issue::NotInstalled) {
         return vec![row(
             "MicStudio is not installed",
@@ -84,56 +198,116 @@ pub fn status_rows(issues: &[Issue], name: Option<&str>) -> Vec<Row> {
     if issues.contains(&Issue::InstallStateCorrupt) {
         return vec![row(
             "Install record is damaged",
-            format!("install.json cannot be read. {FIX_INSTALL}"),
+            // `--install` saja menolak bila lebih dari satu mic masih memuat
+            // CLSID kita tanpa catatan yang bisa dipercaya.
+            format!("install.json cannot be read. First remove as admin: MicStudio --uninstall. Then set up again. {FIX_INSTALL} Effects start off again and other mics must be added again; saved presets stay."),
             Tone::Bad,
         )];
     }
     let mut out = Vec::new();
 
-    let absent = issues.iter().find_map(|i| match i {
-        Issue::EndpointAbsent(id) => Some(id.clone()),
+    let absent = issues.iter().any(|i| matches!(i, Issue::EndpointAbsent(_)));
+    let missing = issues.iter().find_map(|i| match i {
+        Issue::RegistrationMissing(id) => Some(id),
         _ => None,
     });
-    let missing = issues
-        .iter()
-        .any(|i| matches!(i, Issue::RegistrationMissing(_)));
     let com = issues.contains(&Issue::ComServerMissing);
-    out.push(if let Some(id) = absent {
-        row(
-            "Mic is not connected",
-            format!("The endpoint it was installed on is not active ({id}). Plug in the headset."),
-            Tone::Warn,
-        )
-    } else if missing || com {
-        let what = match (missing, com) {
-            (true, true) => "Effect registration and COM server are missing",
-            (true, false) => {
-                "Effect registration on the mic is missing, e.g. after a driver update"
-            }
-            _ => "APO COM server is missing",
-        };
+    let mut names: Vec<&str> = mics
+        .current
+        .iter()
+        .map(|e| e.friendly_name.as_str())
+        .collect();
+    names.extend(mics.unplugged.iter().map(String::as_str));
+    out.push(if let Some(id) = missing {
         row(
             "APO not found on the mic",
-            format!("{what}. The mic still works, without effects. {FIX_INSTALL}"),
+            format!(
+                "Effect registration on the mic is missing, e.g. after a driver update. The mic still works, without effects. Fix as admin: MicStudio --install --endpoint \"{id}\" --user-sid <SID of this account> --restart-audio."
+            ),
             Tone::Bad,
+        )
+    } else if com {
+        row(
+            "APO not found on the mic",
+            format!("APO COM server is missing. The mic still works, without effects. {FIX_INSTALL}"),
+            Tone::Bad,
+        )
+    } else if absent {
+        row(
+            "No mic with MicStudio is connected",
+            if names.is_empty() {
+                "Plug in the headset MicStudio was set up on.".to_string()
+            } else {
+                format!("MicStudio is set up on: {}.", names.join(", "))
+            },
+            Tone::Warn,
         )
     } else {
         row(
-            format!("APO installed on {}", name.unwrap_or("the mic")),
-            "Endpoint effect is registered and the COM server is present.",
+            format!(
+                "APO installed on {}",
+                mics.current
+                    .as_ref()
+                    .map_or("the mic", |e| e.friendly_name.as_str())
+            ),
+            if mics.unplugged.is_empty() {
+                "Endpoint effect is registered and the COM server is present.".to_string()
+            } else {
+                format!(
+                    "Endpoint effect is registered and the COM server is present. Also set up, not connected: {}.",
+                    mics.unplugged.join(", ")
+                )
+            },
             Tone::Good,
         )
     });
 
-    if let Some((rate, channels)) = issues.iter().find_map(|i| match i {
-        Issue::FormatUnsupported { rate, channels } => Some((*rate, *channels)),
-        _ => None,
-    }) {
+    if let Some((d, add)) = &mics.uncovered_default {
+        let why = match add {
+            AddMic::Possible => {
+                "Use Add this mic on the left to get effects there too.".to_string()
+            }
+            AddMic::ForeignEffect => {
+                "It already has effects from another maker, so MicStudio leaves it alone.".into()
+            }
+            AddMic::Refused(e) => format!("It cannot be added: {e}."),
+        };
         out.push(row(
-            "Mic format is not supported",
-            format!("{channels} channel(s) at {rate} Hz. Audio passes through without effects."),
-            Tone::Warn,
+            format!("Windows is using {} by default", d.friendly_name),
+            format!("MicStudio is not on that mic. {why}"),
+            if mics.current.is_none() {
+                Tone::Warn
+            } else {
+                Tone::Muted
+            },
         ));
+    }
+
+    if issues
+        .iter()
+        .any(|i| matches!(i, Issue::EnhancementsOff(_)))
+    {
+        out.push(row(
+            "Audio enhancements is off in Windows",
+            "Effects do not run while it is off. Open Settings, System, Sound, choose your mic, then set Audio enhancements to Device Default Effects.",
+            Tone::Bad,
+        ));
+    }
+
+    for i in issues {
+        if let Issue::FormatUnsupported {
+            name,
+            rate,
+            channels,
+            ..
+        } = i
+        {
+            out.push(row(
+                "Mic format is not supported",
+                format!("{name}: {channels} channel(s) at {rate} Hz. Audio passes through without effects."),
+                Tone::Warn,
+            ));
+        }
     }
 
     let others: Vec<&str> = issues
@@ -145,7 +319,7 @@ pub fn status_rows(issues: &[Issue], name: Option<&str>) -> Vec<Row> {
         .collect();
     out.push(if others.is_empty() {
         row(
-            "Only on one endpoint",
+            "Only on the mics you chose",
             "The APO is not registered on any other device.",
             Tone::Good,
         )
@@ -153,7 +327,7 @@ pub fn status_rows(issues: &[Issue], name: Option<&str>) -> Vec<Row> {
         row(
             "APO registered on another device",
             format!(
-                "{} (the APO refuses to run there). Clean up as admin: MicStudio --uninstall, then --install.",
+                "{} (the APO refuses to run there). Clean up as admin: MicStudio --uninstall --endpoint \"<that id>\" --restart-audio.",
                 others.join(", ")
             ),
             Tone::Warn,
@@ -213,7 +387,8 @@ pub fn status_summary(rows: &[Row]) -> String {
     let bad = rows.iter().filter(|r| r.tone == Tone::Bad).count();
     let warn = rows.iter().filter(|r| r.tone == Tone::Warn).count();
     match (bad, warn) {
-        (0, 0) if rows.iter().all(|r| r.tone == Tone::Good) => "All checks passed.".into(),
+        // Baris netral (keterangan) tidak membatalkan hasil yang baik.
+        (0, 0) if rows.iter().any(|r| r.tone == Tone::Good) => "All checks passed.".into(),
         (0, 0) => String::new(),
         (0, w) => format!("{w} {}.", plural(w, "warning", "warnings")),
         (b, 0) => format!("{b} {} to fix.", plural(b, "problem", "problems")),
@@ -408,10 +583,36 @@ mod tests {
         assert!(quality_note(&QualityCheck::Damaged).contains("Reinstall"));
     }
     use super::*;
+    use micstudio_app::install::Endpoint;
+
+    fn ep(id: &str, name: &str) -> Endpoint {
+        Endpoint {
+            id: id.into(),
+            friendly_name: name.into(),
+        }
+    }
+
+    fn on(name: &str) -> Mics {
+        Mics {
+            installed: true,
+            current: Some(ep("ep", name)),
+            ..Mics::default()
+        }
+    }
+
+    /// Mic default Windows adalah `name`, tempat MicStudio tidak terpasang.
+    fn uncovered(name: &str, add: AddMic) -> Mics {
+        Mics {
+            installed: true,
+            unplugged: vec!["HyperX".into()],
+            uncovered_default: Some((ep("ear", name), add)),
+            ..Mics::default()
+        }
+    }
 
     #[test]
     fn healthy_install_shows_every_check_green() {
-        let rows = status_rows(&[], Some("Headset Microphone (EarPods)"));
+        let rows = status_rows(&[], &on("Headset Microphone (EarPods)"));
         assert_eq!(
             rows[0].title,
             "APO installed on Headset Microphone (EarPods)"
@@ -423,7 +624,7 @@ mod tests {
 
     #[test]
     fn not_installed_is_a_single_neutral_row() {
-        let rows = status_rows(&[Issue::NotInstalled], None);
+        let rows = status_rows(&[Issue::NotInstalled], &Mics::default());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tone, Tone::Muted);
         assert_eq!(status_summary(&rows), "");
@@ -438,7 +639,7 @@ mod tests {
                 Issue::ActiveConfigInvalid("rusak".into()),
                 Issue::RegisteredOnOtherEndpoint("r1".into()),
             ],
-            None,
+            &on("Mic"),
         );
         assert_eq!(rows[0].tone, Tone::Bad);
         assert!(rows[0].note.contains("--install"));
@@ -453,10 +654,12 @@ mod tests {
     fn unsupported_format_is_never_green() {
         let rows = status_rows(
             &[Issue::FormatUnsupported {
+                id: "ep".into(),
+                name: "Mic".into(),
                 rate: 47_000,
                 channels: 2,
             }],
-            Some("Mic"),
+            &on("Mic"),
         );
         assert!(rows
             .iter()
@@ -466,28 +669,121 @@ mod tests {
 
     #[test]
     fn absent_headset_is_a_warning_not_a_failure() {
-        let rows = status_rows(&[Issue::EndpointAbsent("ep".into())], None);
+        let rows = status_rows(&[Issue::EndpointAbsent("ep".into())], &Mics::default());
         assert_eq!(rows[0].tone, Tone::Warn);
+    }
+
+    /// Laporan pengguna 2026-12-22: HyperX dicabut, EarPods dipakai.
+    #[test]
+    fn swapped_headset_names_both_mics_and_offers_to_add() {
+        let issues = [Issue::EndpointAbsent("hx".into())];
+        let m = uncovered("EarPods", AddMic::Possible);
+        let c = mic_card(&issues, &m);
+        assert!(!c.ready);
+        assert_eq!(c.name, "Mic not connected");
+        assert_eq!(
+            c.note,
+            "MicStudio is on HyperX. Windows is using EarPods, without effects."
+        );
+        assert_eq!(c.add.as_ref().unwrap().0, "ear");
+        let rows = status_rows(&issues, &m);
+        assert!(rows[0].note.contains("HyperX"));
+        assert!(rows[1].title.contains("EarPods") && rows[1].tone == Tone::Warn);
+
+        let c = mic_card(&issues, &uncovered("Realtek", AddMic::ForeignEffect));
+        assert_eq!(c.add, None);
+        assert!(!c.ready);
+    }
+
+    #[test]
+    fn effects_are_never_reported_ready_when_blocked() {
+        assert!(mic_card(&[], &on("Mic")).ready);
+        for i in [
+            Issue::EnhancementsOff("ep".into()),
+            Issue::RegistrationMissing("ep".into()),
+            Issue::ComServerMissing,
+            Issue::GuardDirMissing,
+            Issue::ApoDisabledByGuard,
+            Issue::NotInstalled,
+            Issue::InstallStateCorrupt,
+        ] {
+            assert!(
+                !mic_card(std::slice::from_ref(&i), &on("Mic")).ready,
+                "{i:?}"
+            );
+            let rows = status_rows(&[i], &on("Mic"));
+            assert_ne!(status_summary(&rows), "All checks passed.");
+        }
+        // Masalah di mic lain tidak menandai mic yang sedang dipakai.
+        assert!(mic_card(&[Issue::EnhancementsOff("x".into())], &on("Mic")).ready);
+        let format = |id: &str| Issue::FormatUnsupported {
+            id: id.into(),
+            name: "Webcam".into(),
+            rate: 47_000,
+            channels: 2,
+        };
+        assert!(mic_card(&[format("x")], &on("Mic")).ready);
+        assert!(!mic_card(&[format("ep")], &on("Mic")).ready);
+        assert!(status_rows(&[format("x")], &on("Mic"))
+            .iter()
+            .any(|r| r.note.starts_with("Webcam:")));
+        assert!(!mic_card_unknown().ready);
+    }
+
+    /// Mic terpasang tersambung, tetapi Windows memakai mic lain sebagai
+    /// default: keterangan saja (aplikasi bisa memilih mic sendiri).
+    #[test]
+    fn other_default_mic_is_information_when_ours_is_connected() {
+        let m = Mics {
+            current: Some(ep("hx", "HyperX")),
+            unplugged: vec![],
+            ..uncovered("Webcam", AddMic::Possible)
+        };
+        let c = mic_card(&[], &m);
+        assert!(c.ready && c.add.is_some() && c.note.contains("Webcam"));
+        assert_eq!(status_summary(&status_rows(&[], &m)), "All checks passed.");
     }
 
     #[test]
     fn device_card_never_names_a_fixed_headset() {
-        let ep = Some("Headset Microphone (EarPods)");
-        assert_eq!(device_card(&[], ep).0, "Headset Microphone (EarPods)");
-        assert_eq!(device_card(&[], None).0, "Microphone");
-        assert_eq!(device_card(&[Issue::NotInstalled], ep).0, "No mic set up");
-        let (t, d) = device_card(&[Issue::EndpointAbsent("ep".into())], ep);
+        assert_eq!(mic_card(&[], &on("EarPods")).name, "EarPods");
         assert_eq!(
-            (t.as_str(), d.as_str()),
-            ("Mic not connected", "Plug in the headset")
+            mic_card(&[Issue::NotInstalled], &Mics::default()).name,
+            "No mic set up"
         );
-        for r in status_rows(&[], None)
-            .iter()
-            .chain(&status_rows(&[Issue::EndpointAbsent("ep".into())], None))
-            .chain(&status_rows(&[Issue::ComServerMissing], None))
-        {
-            assert!(!r.title.contains("Cloud"), "{}", r.title);
+        let c = mic_card(&[Issue::EndpointAbsent("ep".into())], &Mics::default());
+        assert_eq!(
+            (c.name.as_str(), c.note.as_str()),
+            ("Mic not connected", "Plug in the headset.")
+        );
+        for i in [Issue::EndpointAbsent("ep".into()), Issue::ComServerMissing] {
+            for r in status_rows(&[i], &Mics::default()) {
+                assert!(!r.title.contains("Cloud"), "{}", r.title);
+            }
         }
+    }
+
+    /// "not added" hanya bila memang gagal terpasang.
+    #[test]
+    fn add_result_is_reported_as_it_happened() {
+        assert_eq!(add_mic_message(&Ok(AddOutcome::Added)), "");
+        assert!(add_mic_message(&Ok(AddOutcome::AudioNotRestarted)).contains("was added"));
+        assert!(!add_mic_message(&Ok(AddOutcome::StillRunning)).contains("not added"));
+        assert!(add_mic_message(&Err("x".into())).contains("not added: x"));
+    }
+
+    #[test]
+    fn damaged_record_advice_uninstalls_first() {
+        let n = &status_rows(&[Issue::InstallStateCorrupt], &Mics::default())[0].note;
+        assert!(n.find("--uninstall").unwrap() < n.find("--install").unwrap());
+    }
+
+    #[test]
+    fn audio_errors_are_plain_sentences() {
+        let t = audio_error("(0x88890004)");
+        assert!(t.contains("disconnected") && !t.contains("0x"));
+        assert!(audio_error("Access is denied. (0x80070005)").contains("Privacy"));
+        assert!(audio_error("aneh (0x1)").contains("0x1"));
     }
 
     #[test]

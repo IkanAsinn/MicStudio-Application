@@ -11,7 +11,9 @@
 //!   menaikkan `pending` dan menyimpannya *sebelum* pemrosesan dimulai.
 //!   Instance berikutnya di proses yang sama hanya memeriksa status nonaktif.
 //! - `UnlockForProcess` (berhenti normal) -> [`InitGuard::end`] dengan
-//!   `clean = true`: proses ini terbukti berjalan, `pending` kembali ke 0.
+//!   `clean = true`: bila ini instance terakhir yang berjalan, `pending`
+//!   kembali ke 0. Selama instance lain (mis. mic kedua, D62) masih berjalan,
+//!   hitungan dipertahankan agar crash dari instance itu tetap tercatat.
 //! - Bila `audiodg.exe` crash sebelum ada penutupan bersih, `pending` tetap
 //!   naik. Setelah [`MAX_PENDING`] proses berturut-turut seperti itu, APO
 //!   melewatkan audio apa adanya sampai pengguna menekan "Perbaiki" di
@@ -144,12 +146,12 @@ impl<M: MarkerStore> InitGuard<M> {
     }
 
     /// Akhir satu instance yang mendapat `Proceed`. `clean = true` berarti
-    /// penutupan normal (`UnlockForProcess`): proses ini berjalan, jadi
-    /// `pending` dikembalikan ke 0. `clean = false` (instance gagal atau
-    /// dibongkar tanpa Unlock) tidak mengubah berkas.
+    /// penutupan normal (`UnlockForProcess`): bila tidak ada instance lain
+    /// yang masih berjalan, `pending` dikembalikan ke 0. `clean = false`
+    /// (instance gagal atau dibongkar tanpa Unlock) tidak mengubah berkas.
     pub fn end(&self, proc_state: &mut ProcessState, clean: bool) -> io::Result<()> {
         proc_state.active = proc_state.active.saturating_sub(1);
-        if !clean || !proc_state.counted {
+        if !clean || !proc_state.counted || proc_state.active > 0 {
             return Ok(());
         }
         let mut state = match self.store.load()? {
@@ -280,7 +282,7 @@ mod tests {
         assert_eq!(pending(&m), 2);
     }
 
-    /// Satu stream selesai normal: proses sehat, `pending` 0, dan stream
+    /// Semua stream selesai normal: proses sehat, `pending` 0, dan stream
     /// berikutnya di proses yang sama dihitung lagi.
     #[test]
     fn clean_end_resets_and_later_crash_still_counts() {
@@ -290,9 +292,29 @@ mod tests {
         g.begin(&mut p);
         g.begin(&mut p);
         g.end(&mut p, true).unwrap();
+        g.end(&mut p, true).unwrap();
         assert_eq!(pending(&m), 0);
         g.begin(&mut p);
         assert_eq!(pending(&m), 1);
+    }
+
+    /// Dua mic: yang satu ditutup normal, yang lain lalu membuat proses
+    /// crash. Crash itu tetap dihitung, sehingga APO akhirnya mati sendiri.
+    #[test]
+    fn closing_one_mic_does_not_hide_crashes_of_the_other() {
+        let m = Mem::default();
+        let g = InitGuard::new(&m);
+        for _ in 0..MAX_PENDING {
+            let mut p = ProcessState::new();
+            assert_eq!(g.begin(&mut p), GuardDecision::Proceed);
+            assert_eq!(g.begin(&mut p), GuardDecision::Proceed);
+            g.end(&mut p, true).unwrap(); // lalu crash
+        }
+        assert!(matches!(
+            g.begin(&mut ProcessState::new()),
+            GuardDecision::Bypass(_)
+        ));
+        assert!(g.is_disabled());
     }
 
     #[test]

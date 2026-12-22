@@ -8,6 +8,7 @@ pub mod cli;
 pub mod deploy;
 pub mod dll_acl;
 pub mod meter;
+pub mod mics;
 pub mod monitor;
 pub mod notify;
 pub mod platform;
